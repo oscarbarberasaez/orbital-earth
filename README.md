@@ -37,12 +37,14 @@ lit by the Moon with its cities, the sunrise. Rendered with `examples/render_orb
 | ![Sun glint on the Southern Ocean](docs/images/orbit_glint.jpg) | ![Dusk over eastern Canada](docs/images/orbit_dusk.jpg) |
 | ![Night over North Africa, moonlit, its cities](docs/images/orbit_night.jpg) | ![Sunrise](docs/images/orbit_sunrise.jpg) |
 | ![Hawaii](docs/images/hawaii.jpg) | ![Limb](docs/images/limb.jpg) |
-| ![Isaac target over the Earth](docs/images/isaac.jpg) | ![The disc from 20 000 km](docs/images/disc.jpg) |
+| ![The disc from 20 000 km](docs/images/disc.jpg) | ![A model of the Jason-3 satellite rendered in Isaac Sim over Europe](docs/images/isaac.jpg) |
 | [![A satellite rendered in Blender over the Earth](docs/images/blender.jpg)](docs/media/blender_demo_720p.mp4) | [![A tumbling satellite simulated in MuJoCo, seen by a chaser](docs/images/mujoco.jpg)](docs/media/mujoco_demo_720p.mp4) |
 
-*Last row: a satellite rendered in Blender (Cycles, with the Earth's light) and a tumbling
-satellite simulated in MuJoCo seen from a chaser closing in along its orbit, both composed over
-the Earth by `examples/compose.py` (click for the videos; see [docs/assets.md](docs/assets.md)).*
+*Last three: a model of the Jason-3 satellite rendered in Isaac Sim (RTX) over Brittany and
+the English Channel, with the Earth composed in the loop by `examples/isaac_render_target.py`;
+a satellite rendered in Blender (Cycles, with the Earth's light) and a tumbling satellite
+simulated in MuJoCo seen from a chaser closing in along its orbit, both composed over the Earth
+by `examples/compose.py` (click for the videos; see [docs/assets.md](docs/assets.md)).*
 
 ## How it works in one paragraph
 
