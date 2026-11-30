@@ -1,0 +1,369 @@
+"""Camera look: linear radiance to 8-bit sRGB as a camera would show it, and its exposure.
+
+- `camera_look`: after dividing by the white and the white balance, a soft toe, glare of the
+  brightest parts (a bloom up to `GLARE_KNEE` times the white, a lens's veiling glare beyond:
+  the solar disc), slight vignetting and the ACES filmic curve (Narkowicz 2015 fit).
+- `meter`: the white of one image from its content. "average": the median luminance of the lit
+  background goes to `MID_GREY` before the curve, letting the brightest clouds clip, as in
+  astronaut photographs; with almost no lit background (the Earth out of the field), the
+  target's highlights go to `TARGET_LEVEL`; "highlights": the 99.9th percentile is the white.
+  A wide band of saturated colour above the white (the orange layer of a twilight limb) raises
+  the white so that it stays at `COLOUR_LEVEL`.
+- `earth_white`: the metering, never darker than `METER_CAP` times the sunlit-Earth exposure
+  `sun_white` (a white proportional to the Sun's cosine at the ground seen), so that a sunlit
+  overcast stays white; under a Sun within a few degrees of the horizon the metering alone.
+- `AutoExposure`: the metered white followed in log2 (EV) with a first-order lag and a rate
+  limit, for sequences rendered live; `plan_exposure`: the whites of a whole sequence
+  planned from every frame's metering (no lag), for sequences rendered offline.
+
+The constants were fitted on the geometries of International Space Station photographs
+(desert, sea, overcast and twilight scenes); they are provisional.
+
+Radiances are in the renderer's units (see `radiometry`): the exposure constants scale with
+the luminance of `k_rgb` (`k_luminance`), the white balance is the camera model's.
+"""
+
+import math
+
+import cv2
+import numpy as np
+
+from .radiometry import CameraModel
+
+LUMA = np.array([0.2126, 0.7152, 0.0722], np.float32)
+MID_GREY = 0.30  # the lit background's median before the toe
+TOE = 0.70  # toe x' = x^2 / (x + t) (1 + t)
+# daylight white balance of the default camera model (the inverse of the Sun's colour in the
+# camera channels, normalised to green): clouds stay neutral white
+WHITE_BALANCE = CameraModel().balance  # (0.879, 1, 1.070)
+# the white of the sunlit-Earth exposure per unit Sun cosine, per unit luminance of k_rgb
+SUN_WHITE = 0.755379696891971
+MIN_SUN_COSINE = 0.15  # below it (dawn, dusk) the exposure stops following the light
+METER_CAP = 1.45  # the metering may close the exposure no further than this times sun_white
+CAP_COSINE = (0.10, 0.18)  # the cap fades in between these Sun cosines (~6-10 deg)
+# glare: up to GLARE_KNEE times the white a soft bloom; the excess (the solar disc, up to ~1e6
+# times the white) spread as a lens's veiling glare in wings of these sigmas (px) and weights
+GLARE_KNEE = 10.0
+GLARE_WINGS = ((2.0, 1e-4), (6.0, 5e-5), (20.0, 3e-5), (60.0, 1.5e-5), (180.0, 5e-6))
+# twilight: when at least COLOUR_AREA of the background is above the white with one channel
+# over COLOUR_RATIO times another, its 99.5th percentile goes to COLOUR_LEVEL
+COLOUR_RATIO = 4.0
+COLOUR_AREA = 0.01
+COLOUR_LEVEL = 1.3
+TARGET_LEVEL = 0.8  # the target's highlights before the curve when there is no background
+# the night's white per unit luminance of k_rgb: the city lights at the Black Marble's
+# saturation (render.NIGHT_LIGHTS_RADIANCE, ~12 nW cm-2 sr-1), as a night photograph from
+# orbit exposes for the cities (against an ISS photograph of Europe at night: no city burnt,
+# the airglow a faint line); the moonlit ground is then dim, and anything lit by the Sun burns
+NIGHT_WHITE = 9e-7
+MIN_LIT_FRACTION = 0.05
+MIN_TARGET_PX = 20
+
+
+def aces(x):
+    """ACES filmic curve (Narkowicz 2015 fit)."""
+    return np.clip(x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14), 0, 1)
+
+
+def _blur(x, sigma):
+    """Gaussian blur with the kernel out to 7 sigma (OpenCV's default stops at 4 sigma, and the
+    edge of that square separable kernel around a solar disc stays above the white)."""
+    k = 2 * math.ceil(7 * sigma) + 1
+    return cv2.GaussianBlur(x, (k, k), sigma)
+
+
+# a camera in manual mode (ISO 12232 standard output sensitivity): the sensor exposure of a
+# scene luminance L is H = q L t / N^2 (q: lens transmittance, vignetting and angle, 0.65 by
+# the standard) and an exposure of 10 / S lux s renders as 18 % grey
+ISO_Q = 0.65
+SOS_GREY = 0.18
+# the luminance of a white Lambertian panel square to the Sun outside the air, at 1 AU: the
+# solar illuminance ~133 000 lx / pi
+SUN_PANEL_CD_M2 = 133_000.0 / math.pi
+
+
+def luminance_cd_m2(radiance, k_luminance=1.0):
+    """Luminance (cd m^-2) of a radiance in the renderer's units (luminance k_luminance for a
+    white Lambertian panel square to the Sun)."""
+    rgb = np.asarray(radiance, np.float32)
+    return (rgb @ LUMA) / k_luminance * SUN_PANEL_CD_M2
+
+
+def exposure_white(exposure_time, f_number, iso, k_luminance=1.0):
+    """The white (renderer units, 1 before the camera curve) of a camera in manual mode with
+    the exposure time (s), f-number and ISO: the luminance that renders as 18 % grey is
+    10 N^2 / (q S t) cd m^-2 (ISO 12232 standard output sensitivity), the white 1 / 0.18 of
+    it. Nothing is fitted: the render is exposed as that camera would be."""
+    grey_cd_m2 = 10.0 * f_number**2 / (ISO_Q * iso * exposure_time)
+    return grey_cd_m2 / SOS_GREY / SUN_PANEL_CD_M2 * k_luminance
+
+
+# camera responses: the photo's linear luminance Y = 0.18 (E / E18)^gamma (softly clipped at
+# 1) of the exposure E = L t S / N^2 (cd m^-2 s). "iso": ISO 12232's standard output sensitivity
+# (E18 = 10 / q, linear). "iss-catalogue-jpeg-20260922": fitted (least squares, Y < 0.85) on 19
+# ISS photographs of 2026-09-22 (Nikon Z 9, 50 mm, 1/640 s, f/14-22, ISO 500-640, shutter
+# priority; the 640 px JPEGs of NASA's catalogue, processing unknown) against this renderer
+# (examples/validate_iss.py): E 7-53 measured, three scenes. It folds the camera's JPEG and
+# any error of the absolute radiance together (RAW files would separate them); provisional
+RESPONSES = {"iso": (10.0 / ISO_Q, 1.0), "iss-catalogue-jpeg-20260922": (9.35, 1.06)}
+
+
+def photo_response(exposure, response="iso"):
+    """Linear photo luminance (0-1) of the exposure E = L t S / N^2 by a camera response."""
+    e18, gamma = RESPONSES[response]
+    y = SOS_GREY * np.power(np.maximum(np.asarray(exposure, np.float32), 0) / e18, gamma)
+    return y / np.power(1 + y**8, 1 / 8)  # a soft clip at 1
+
+
+def photo_look(radiance, exposure_time, f_number, iso, k_luminance=1.0, response="iso",
+               balance=WHITE_BALANCE):  # fmt: skip
+    """8-bit sRGB (H, W, 3) of a linear radiance as a camera in manual mode with the exposure
+    time (s), f-number and ISO would record it: the exposure E = L t S / N^2 of each pixel's
+    luminance through a camera response (`RESPONSES`), the colour kept, the white balance.
+    Nothing is fitted to the image: the same settings give the same brightness for any scene."""
+    if (t := _torch(radiance)) is not None:
+        return t.photo_look(radiance, exposure_time, f_number, iso, k_luminance, response,
+                            balance)  # fmt: skip
+    rgb = np.asarray(radiance, np.float32)
+    lum = rgb @ LUMA
+    exposure = lum / k_luminance * SUN_PANEL_CD_M2 * exposure_time * iso / f_number**2
+    y = photo_response(exposure, response)
+    gains = np.asarray(balance, np.float32)
+    # the white balance changes the colour, not the luminance the exposure set
+    chroma = rgb * gains / np.maximum((rgb * gains) @ LUMA, 1e-20)[..., None]
+    out = chroma * y[..., None]
+    out = np.clip(out, 0, 1)
+    srgb = np.where(out <= 0.0031308, 12.92 * out, 1.055 * np.power(out, 1 / 2.4) - 0.055)
+    return (srgb * 255 + 0.5).astype(np.uint8)
+
+
+def _torch(x):
+    """The PyTorch implementation when `x` is a tensor (the image stays on its device)."""
+    import sys
+
+    torch = sys.modules.get("torch")
+    if torch is not None and torch.is_tensor(x):
+        from . import _look_torch
+
+        return _look_torch
+    return None
+
+
+def camera_look(radiance, white, exposure=1.0, toe=TOE, balance=WHITE_BALANCE, blur=0.0):
+    """Linear radiance (H, W, 3) -> 8-bit sRGB (H, W, 3) with a toe, glare, vignetting and an
+    ACES curve. `blur`: Gaussian sigma (px) of the optics, applied before the curve. A tensor
+    is processed on its device (and a uint8 tensor returned)."""
+    if (t := _torch(radiance)) is not None:
+        return t.camera_look(radiance, white, exposure, toe, balance, blur)
+    x = np.asarray(radiance, np.float32) / white * exposure * np.asarray(balance, np.float32)
+    if blur > 0:
+        x = cv2.GaussianBlur(np.ascontiguousarray(x, np.float32), (0, 0), blur)
+    if toe:
+        x = x * x / (x + toe) * (1 + toe)
+    bright = np.clip(x - 1.0, 0, None)
+    normal = np.minimum(bright, GLARE_KNEE)
+    glare = 0.6 * _blur(normal, 6) + 0.4 * _blur(normal, 30)
+    x = x + 0.25 * glare
+    extra = bright - normal
+    if extra.max() > 0:  # the solar disc: a lens's veiling glare in wings ~ 1 / r^2
+        h, w = extra.shape[:2]
+        small = cv2.resize(extra, (max(w // 4, 1), max(h // 4, 1)), interpolation=cv2.INTER_AREA)
+        for sigma, weight in GLARE_WINGS:
+            if sigma < 10:
+                x = x + weight * _blur(extra, sigma)
+            else:  # wide wings on a quarter-size image
+                wide = cv2.resize(_blur(small, sigma / 4), (w, h), interpolation=cv2.INTER_LINEAR)
+                x = x + weight * wide
+    h, w = x.shape[:2]
+    yy, xx = np.mgrid[0:h, 0:w]
+    r2 = ((xx - w / 2) ** 2 + (yy - h / 2) ** 2) / ((w / 2) ** 2 + (h / 2) ** 2)
+    x = x * (1 - 0.18 * r2)[..., None]
+    y = aces(x)
+    srgb = np.where(y <= 0.0031308, 12.92 * y, 1.055 * np.power(y, 1 / 2.4) - 0.055)
+    return (np.clip(srgb, 0, 1) * 255 + 0.5).astype(np.uint8)
+
+
+def auto_balance(radiance, alpha=None, percentile=30.0):
+    """White balance gains (R, G, B), green 1, of a camera's automatic white balance: the
+    median colour of the background (`alpha` > 0.5 is the target) brighter than its
+    `percentile` of luminance (the lit Earth, not space or the night) becomes neutral (a
+    grey-world estimate). None if nothing is lit."""
+    if (t := _torch(radiance)) is not None:
+        return t.auto_balance(radiance, alpha, percentile)
+    rgb = np.asarray(radiance, np.float32).reshape(-1, 3)
+    if alpha is not None:
+        rgb = rgb[np.asarray(alpha).reshape(-1) <= 0.5]
+    luminance = rgb @ LUMA
+    threshold = float(np.percentile(luminance, percentile))
+    lit = rgb[(luminance >= threshold) & (luminance > 1e-12)]
+    if len(lit) == 0:
+        return None
+    m = np.median(lit, axis=0)
+    if np.any(m <= 0):
+        return None
+    return (float(m[1] / m[0]), 1.0, float(m[1] / m[2]))
+
+
+def sun_white(sun_cosine, k_luminance=1.0):
+    """White of the sunlit-Earth exposure for the Sun's cosine at the ground seen (1: no Earth,
+    the target in full sun) and the luminance of k_rgb."""
+    return SUN_WHITE * k_luminance * max(float(sun_cosine), MIN_SUN_COSINE)
+
+
+def earth_white(radiance, sun_cosine, alpha=None, mode="average", k_luminance=1.0,
+                balance=WHITE_BALANCE):  # fmt: skip
+    """White of an image of the Earth: the metering, never darker than METER_CAP times the
+    sunlit-Earth exposure, which is that exposure when there is nothing to meter on; and never
+    brighter than the night's (NIGHT_WHITE): a night scene, even moonlit, is exposed for its
+    city lights, not opened up until it looks like day."""
+    return max(_earth_white(radiance, sun_cosine, alpha, mode, k_luminance, balance),
+               NIGHT_WHITE * k_luminance)  # fmt: skip
+
+
+def _earth_white(radiance, sun_cosine, alpha, mode, k_luminance, balance):
+    metered = meter(radiance, alpha, mode, balance)
+    exposure = sun_white(sun_cosine, k_luminance)
+    if metered is None:
+        return exposure
+    # not under a Sun within a few degrees of the horizon: such a scene is mostly the air's
+    # light, which does not fall with the Sun's cosine
+    x = min(max((float(sun_cosine) - CAP_COSINE[0]) / (CAP_COSINE[1] - CAP_COSINE[0]), 0.0), 1.0)
+    weight = x * x * (3 - 2 * x)
+    if weight <= 0:
+        return metered
+    return min(metered, METER_CAP * exposure / weight)
+
+
+def meter(radiance, alpha=None, mode="average", balance=WHITE_BALANCE):
+    """White of one image (None if there is nothing to meter on); `alpha` > 0.5 is the target.
+
+    "average": the median of the lit background (brighter than 1 % of the target's highlights,
+    or of the brightest background without a target) at mid-grey if it covers at least 5 % of
+    the background; otherwise the target's 99th percentile at TARGET_LEVEL (a thin glow of the
+    limb must not open the exposure by several stops and burn the target)."""
+    if (t := _torch(radiance)) is not None:
+        return t.meter(radiance, alpha, mode, balance)
+    radiance = np.asarray(radiance, np.float32)
+    luminance = radiance.reshape(-1, 3) @ LUMA
+    target = np.empty(0, np.float32)
+    mask = None
+    if alpha is not None:
+        mask = np.asarray(alpha).reshape(-1) > 0.5
+        target, luminance = luminance[mask], luminance[~mask]
+    if mode == "highlights":
+        luminance = luminance[luminance > 0]
+        return float(np.percentile(luminance, 99.9)) if luminance.size else None
+    peak = float(np.percentile(target, 99)) if target.size >= MIN_TARGET_PX else 0.0
+    # the background's 99.5th percentile, not its maximum: the solar disc is thousands of
+    # times brighter than the rest
+    reference = peak if peak > 0 else (float(np.percentile(luminance, 99.5))
+                                       if luminance.size else 0.0)  # fmt: skip
+    if reference <= 0:
+        return None
+    lit = luminance[luminance > 1e-2 * reference]
+    if lit.size >= MIN_LIT_FRACTION * luminance.size:
+        white = float(np.median(lit) / MID_GREY)
+        rgb = radiance.reshape(-1, 3) if mask is None else radiance.reshape(-1, 3)[~mask]
+        return _spare_colour(rgb, white, balance)
+    return peak / TARGET_LEVEL if peak > 0 else None  # almost only space
+
+
+def _spare_colour(rgb, white, balance=WHITE_BALANCE):
+    """The white raised so that a wide band of saturated colour above it stays at COLOUR_LEVEL:
+    per channel, the curve turns an overexposed orange into a yellowish white, while
+    overexposed clouds and glints stay white."""
+    x = rgb * (np.asarray(balance, np.float32) / white)
+    high = x.max(axis=1)
+    # light sources (above GLARE_KNEE: a reddened solar disc) are not scene colour
+    coloured = (high > 1.0) & (high < GLARE_KNEE) & (high > COLOUR_RATIO * x.min(axis=1))
+    if coloured.mean() < COLOUR_AREA:
+        return white
+    return white * max(1.0, float(np.percentile(high[coloured], 99.5)) / COLOUR_LEVEL)
+
+
+SEQUENCE_NIGHT_WHITE = 2e-6  # a sequence's night: moonlit clouds below the white, cities seen
+SEQUENCE_DUSK = 1.3  # a sequence's twilight follows only part of its darkening (plan_exposure)
+
+
+def sequence_meter(radiance, white, percentile=97.0, level=2.0):
+    """The white of a sequence's frame: `white` (the image's automatic one, e.g. metered on the
+    ground alone) raised so that the `percentile` of the luminance stays below `level` times
+    it. Across a dusk the lit part of a high-contrast view then keeps the exposure until it
+    shrinks below (100 - percentile) % of the image, and a dawn's sunlit band takes it over
+    only once it is that large: both continuous, the median alone burns or blackens them."""
+    if (t := _torch(radiance)) is not None:
+        lum = radiance.reshape(-1, 3).float() @ t._luma(radiance.device)
+        high = t._quantile(lum, percentile / 100.0) if lum.numel() else 0.0
+    else:
+        lum = np.asarray(radiance, np.float32).reshape(-1, 3) @ LUMA
+        high = float(np.percentile(lum, percentile)) if lum.size else 0.0
+    if white is None:
+        return high / level if high > 0 else None
+    return max(float(white), high / level)
+
+
+def plan_exposure(metered, sigma=2.0, night_white=SEQUENCE_NIGHT_WHITE, dusk=SEQUENCE_DUSK):
+    """Whites (a list) for a whole sequence from each frame's metered white (`meter` or
+    `earth_white`; None where there was nothing to meter): planned over the sequence, not
+    followed frame after frame, so there is no lag to leave a dusk black or a dawn burnt.
+
+    Each white is first held above `night_white` (a moonlit night then shows darker than the
+    day, as the eye expects of a sequence, with the city lights still seen; a still is exposed
+    for the lights instead, see `NIGHT_WHITE`), then the log2 whites are smoothed by a centred
+    Gaussian of `sigma` frames (no delay; it removes the metering's flicker, the scene's own
+    changes, a dusk of ~30 frames at a 93x time-lapse of a low orbit, are followed), the gaps
+    filled from their neighbours.
+
+    `dusk` (>= 1): between the sequence's day (the 95th percentile of its whites, log2) and
+    its night (`night_white`), the exposure follows only part of the darkening, the whites'
+    log2 drop t (0 at day, 1 at night) rendered as t^dusk: a twilight shows darker than the
+    day, as the eye sees it (followed in full, a dusk 6 EV darker than the day looked like
+    noon in blue), while the day and the night keep their exposures: continuous, no jump.
+    1: followed in full."""
+    ev = np.array([np.nan if m is None else math.log2(max(float(m), night_white))
+                   for m in metered])  # fmt: skip
+    if np.all(np.isnan(ev)):
+        return [None] * len(ev)
+    idx = np.arange(len(ev))
+    ok = ~np.isnan(ev)
+    ev = np.interp(idx, idx[ok], ev[ok])
+    if sigma > 0:
+        r = int(math.ceil(4 * sigma))
+        k = np.exp(-0.5 * (np.arange(-r, r + 1) / sigma) ** 2)
+        padded = np.pad(ev, r, mode="edge")
+        ev = np.convolve(padded, k / k.sum(), mode="valid")
+    if dusk != 1.0:
+        day, night = float(np.percentile(ev, 95)), math.log2(night_white)
+        if day > night:
+            t = np.clip((day - ev) / (day - night), 0.0, 1.0)
+            ev = np.where(ev < day, day - (day - night) * t**dusk, ev)
+    return [float(2.0**e) for e in ev]
+
+
+class AutoExposure:
+    """Automatic exposure of a sequence: per image, the metered white followed in log2 (EV)
+    with a first-order lag of time constant `tau_s` and a rate limit of `max_ev_per_s`; images
+    with nothing to meter on keep the current exposure; the first one sets it directly."""
+
+    def __init__(self, tau_s=0.7, max_ev_per_s=2.0, mode="average", balance=WHITE_BALANCE):
+        self.tau_s = float(tau_s)
+        self.max_ev = float(max_ev_per_s)
+        self.mode = mode
+        self.balance = balance
+        self.ev = None  # log2 of the white
+
+    def update(self, radiance, dt_s, alpha=None):
+        """White for this image after following its metering for `dt_s` seconds."""
+        metered = meter(radiance, alpha, self.mode, self.balance)
+        return self.step(None if metered is None else math.log2(metered), dt_s)
+
+    def step(self, target_ev, dt_s):
+        if target_ev is None:
+            return None if self.ev is None else 2.0**self.ev
+        if self.ev is None:
+            self.ev = target_ev
+        else:
+            change = (target_ev - self.ev) * (1 - math.exp(-max(dt_s, 0.0) / self.tau_s))
+            limit = self.max_ev * max(dt_s, 0.0)
+            self.ev += max(-limit, min(limit, change))
+        return 2.0**self.ev

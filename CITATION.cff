@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "orbital-earth: a physically based Earth seen from orbit"
+abstract: >-
+  A physically based Earth seen from orbit, rendered on the GPU with the real clouds of a
+  chosen day (NASA VIIRS), an atmosphere with multiple scattering and the night side, to
+  compose behind objects rendered in Blender, MuJoCo or NVIDIA Isaac Sim.
+type: software
+authors:
+  - family-names: "Barberá Sáez"
+    given-names: "Óscar"
+    orcid: "https://orcid.org/0009-0003-0241-4063"
+    affiliation: "University of Alicante"
+version: 1.0.0
+date-released: "2026-11-30"
+license: Apache-2.0
+repository-code: "https://github.com/oscarbarberasaez/orbital-earth"
+keywords:
+  - earth
+  - rendering
+  - atmosphere
+  - clouds
+  - space
+  - synthetic data

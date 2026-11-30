@@ -1,0 +1,560 @@
+import json
+import os
+from datetime import datetime
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+from PIL import Image
+
+from orbital_earth.data import clear
+from orbital_earth.data.cloudprops import colormap, decode
+from orbital_earth.data.gibs import estimate, tiles, true_colour
+from orbital_earth.data.layout import Inputs, month_span
+from orbital_earth.data.patch import (
+    STRETCH_IN,
+    STRETCH_OUT,
+    assemble,
+    clear_mapping,
+    reflectance,
+    srgb_decode,
+    terrain_patch,
+    water_mask,
+)
+from orbital_earth.data.scene import clamp_box, tile_grid, tile_px, visible_region
+from orbital_earth.frames import Camera
+
+NOAA21 = ["1 54234U 22150A   26321.26777003  .00000068  00000+0  52906-4 0  9993",
+          "2 54234  98.7210 257.5605 0002730 105.0819 255.0659 14.19559540208266"]
+
+
+def test_clear_mapping_recovers_the_surface_under_clouds_without_plateaus():
+    # VIIRS clear reflectance = 0.4 x the Blue Marble's linear value + 0.01, with 40 % of the
+    # pixels under clouds that only brighten them, more often on the darker codes
+    rng = np.random.default_rng(0)
+    codes = rng.integers(10, 240, size=(400, 400, 3)).astype(np.uint8)
+    truth = 0.4 * srgb_decode(codes / 255.0) + 0.01
+    total = truth + rng.normal(0, 0.003, truth.shape).astype(np.float32)
+    cloudy = rng.random((400, 400)) < np.where(codes[..., 1] < 100, 0.6, 0.2)
+    total[cloudy] += rng.uniform(0.2, 0.6, (int(cloudy.sum()), 1)).astype(np.float32)
+    table, fits = clear_mapping(codes, total, np.ones((400, 400), bool))
+    v = np.arange(10, 240)
+    expected = 0.4 * srgb_decode(v / 255.0) + 0.01
+    assert np.allclose(table[v, 1], expected, atol=0.006)
+    assert abs(fits[0][0] - 0.4) < 0.02
+
+
+def test_water_mask_takes_navy_and_dark_coastal_water_and_leaves_desert_and_cloud():
+    colours = [(10, 20, 50), (40, 80, 120), (0, 2, 9), (190, 150, 110), (230, 230, 230)]
+    image = np.concatenate([np.full((8, 8, 3), c, np.uint8) for c in colours], axis=1)
+    mask = water_mask(image)
+    assert [bool(mask[4, 8 * i + 4]) for i in range(5)] == [True, True, True, False, False]
+
+
+def test_terrain_patch_samples_the_global_grid_on_the_patch_grid(tmp_path):
+    # a 1-degree global grid whose value is the column index: a patch at 0.25 degrees reads
+    # the longitude of each pixel centre (minus half a cell), sea (negative) clipped to zero
+    grid = np.tile(np.arange(360, dtype=np.int16), (180, 1))
+    grid[100:] = -50
+    np.save(tmp_path / "g.npy", grid)
+    out = terrain_patch(tmp_path / "g.npy", 30.0, 10.0, 8, 8, 0.25)
+    lon_centres = 10.0 + (np.arange(8) + 0.5) * 0.25 + 180.0 - 0.5
+    assert np.allclose(out[0], lon_centres, atol=1e-3)
+    assert np.all(terrain_patch(tmp_path / "g.npy", -20.0, 10.0, 4, 4, 0.25) == 0)
+
+
+def test_assemble_puts_each_tile_at_the_tile_size(tmp_path):
+    for col, colour in ((0, (200, 30, 30)), (1, (30, 30, 200))):
+        cv2.imwrite(str(tmp_path / f"3_{col}.jpg"), np.full((512, 512, 3), colour, np.uint8))
+    image = assemble(tmp_path, [3], [0, 1], size=128)
+    assert image.shape == (128, 256, 3)
+    assert np.allclose(image[:, :128].reshape(-1, 3).mean(0), (30, 30, 200), atol=3)  # BGR file
+    assert np.allclose(image[:, 128:].reshape(-1, 3).mean(0), (200, 30, 30), atol=3)
+
+
+@pytest.mark.parametrize(
+    "box",
+    [(0.24, 40.7, 176.2, 214.57), (-10.0, 5.0, -20.0, 30.0), (-90.0, 90.0, -180.0, 179.999),
+     (60.0, 90.0, 170.0, 190.0)],
+)  # fmt: skip
+def test_tile_grid_counts_the_tiles_that_gibs_snapping_takes(box):
+    level_span = 288.0 / 2**7
+    todo, span = tiles(list(box), 7)
+    rows, cols = tile_grid(list(box), level_span)
+    assert span == level_span
+    assert rows == len({r for r, _ in todo})
+    assert cols == len({c for _, c in todo})
+
+
+def test_tile_px_keeps_full_resolution_when_it_fits_and_coarsens_a_whole_disc():
+    span = 288.0 / 2**7
+    region = tile_grid([0.24, 40.7, 176.2, 214.57], span)
+    assert region == (19, 18) and tile_px(*region, max_mpx=90.0) == 512
+    disc = tile_grid(clamp_box([-81.0, 81.0, -81.0, 81.0]), span)  # GEO: the whole disc
+    px = tile_px(*disc, max_mpx=90.0)
+    assert disc[0] * disc[1] * px * px <= 90e6
+    assert 1.5 < span / px * 111.2 < 2.5  # ~2 km texels
+    assert clamp_box([-95.0, 95.0, -200.0, 200.0]) == [-90.0, 90.0, -180.0, 179.999]
+
+
+def test_a_coarser_tile_keeps_the_mean_light_not_the_mean_code(tmp_path):
+    # half cloud (reflectance 0.8) and half ocean (0.03): the texel is 0.415, not the 0.19 of
+    # the area mean of the stretched codes
+    codes = np.interp([0.8 / 1.1 * 255, 0.03 / 1.1 * 255], STRETCH_IN, STRETCH_OUT)
+    tile = np.zeros((512, 512, 3), np.uint8)
+    tile[:, :256], tile[:, 256:] = round(codes[0]), round(codes[1])
+    cv2.imwrite(str(tmp_path / "0_0.png"), tile)
+    (tmp_path / "0_0.png").rename(tmp_path / "0_0.jpg")  # lossless stand-in for the JPEG
+    small = assemble(tmp_path, [0], [0], size=64)
+    assert abs(float(reflectance(small)[:, 28:36].mean()) - 0.415) < 0.01
+    assert abs(float(reflectance(small).mean()) - 0.415) < 0.01
+
+
+def test_the_global_box_is_the_whole_gibs_grid():
+    todo, span = tiles([-90.0, 90.0, -180.0, 179.999], 7)
+    assert len(todo) == 160 * 80 and span == 2.25
+    assert estimate([-90.0, 90.0, -180.0, 179.999])[1] == pytest.approx(460.8)
+
+
+def test_visible_region_of_a_nadir_camera_contains_its_nadir():
+    cam = Camera.over(45.0, 170.0, 500e3, 45.0001, 170.0, 64, 48, 40.0)
+    region = visible_region([(cam, "2026-09-22T12:00:00Z")], step_px=8, margin_deg=0.5)
+    b = region["box_deg"]
+    assert b["lat_min"] < 45.0 < b["lat_max"] and b["lon_min"] < 170.0 < b["lon_max"]
+    # ~364 km across at 500 km with a 40 deg field: a few degrees
+    assert 2.0 < b["lat_max"] - b["lat_min"] < 6.0
+    away = Camera.looking_at(cam.position, cam.position * 2, 64, 48, 40.0, up=(0, 0, 1))
+    assert visible_region([(away, "2026-09-22T12:00:00Z")]) is None
+
+
+def test_visible_region_across_the_antimeridian_stays_one_box():
+    cam = Camera.over(0.0, 179.9, 800e3, 0.0001, 179.9, 64, 48, 60.0)
+    b = visible_region([(cam, "2026-09-22T12:00:00Z")], margin_deg=0.0)["box_deg"]
+    assert 170.0 < b["lon_min"] < 179.9 < b["lon_max"] < 190.0
+
+
+def test_colormap_and_decode_of_a_retrieval_tile(tmp_path):
+    xml = tmp_path / "cm.xml"
+    xml.write_text('<ColorMap><ColorMapEntry rgb="10,20,30" value="[0,2)"/>'
+                   '<ColorMapEntry rgb="200,0,0" value="[2,4)"/>'
+                   '<ColorMapEntry rgb="0,0,0" value="nd" nodata="true"/></ColorMap>')
+    assert colormap(xml) == {(10, 20, 30): 1.0, (200, 0, 0): 3.0}
+    # level 6 of the 1km set: 4.5 deg per tile; one tile at row 0, column 40 (0-4.5 E)
+    rgba = np.zeros((512, 512, 4), np.uint8)
+    rgba[:256] = (10, 20, 30, 255)
+    rgba[256:, :100] = (200, 0, 0, 255)
+    Image.fromarray(rgba).save(tmp_path / "0_40.png")
+    grid, meta = decode(tmp_path, xml, [86.0, 89.0, 0.5, 4.0])
+    assert meta == {"lat_max": 90.0, "lon_min": 0.0, "deg_per_px": 4.5 / 512}
+    assert grid[0, 0] == 1.0 and grid[300, 10] == 3.0 and np.isnan(grid[300, 300])
+
+
+def test_clear_composite_takes_the_low_quantile_day(tmp_path):
+    days = []
+    for i, level in enumerate((200, 60, 70, 255)):  # one cloudy, two clear, one saturated
+        d = tmp_path / f"day{i}"
+        d.mkdir()
+        cv2.imwrite(str(d / "1_1.png"), np.full((8, 8, 3), level, np.uint8))
+        (d / "1_1.png").rename(d / "1_1.jpg")
+        days.append(d)
+    colour, count = clear.composite([d / "1_1.jpg" for d in days], 0.25)
+    assert count.max() == 4 and colour[0, 0, 0] == 70  # round(0.25 x 3) = 1: the second darkest
+
+
+def test_layout_paths_and_month_span(tmp_path):
+    assert month_span("2026-02-14") == ("2026-02-01", "2026-02-28")
+    inputs = Inputs(tmp_path, "2026-09-22")
+    assert inputs.tiles() == tmp_path / "gibs" / true_colour("NOAA21") / "2026-09-22" / "7"
+    assert inputs.blue_marble is None and inputs.cloud_props is None
+    assert inputs.merge() == (None, [], [])
+
+
+def test_seams_lie_between_passes():
+    pytest.importorskip("sgp4")
+    pytest.importorskip("scipy")
+    from orbital_earth.data.seams import drawn_pass, passes, seam_distance
+
+    tracks = passes(NOAA21, datetime(2026, 9, 22), step_s=10.0)
+    assert 14 <= len(tracks) <= 18  # ~14.2 orbits a day, those across the date line split
+    lat = np.full((1, 360), 0.0)
+    lon = np.arange(-180.0, 180.0)[None, :]
+    label, when = drawn_pass(lat, lon, tracks)
+    assert (label >= 0).mean() > 0.9  # the equator is seen nearly everywhere in a day
+    dist = seam_distance(label, 1.0)
+    assert dist.max() > 300  # far from a seam in the middle of a swath
+
+
+@pytest.mark.data
+@pytest.mark.skipif(not os.environ.get("ORBITAL_EARTH_DATA"), reason="ORBITAL_EARTH_DATA unset")
+def test_a_small_patch_from_the_downloaded_data(tmp_path):
+    from orbital_earth.data.patch import build_patch
+
+    inputs = Inputs(os.environ["ORBITAL_EARTH_DATA"], os.environ.get("ORBITAL_EARTH_DATE",
+                                                                     "2026-09-22"))
+    meta = build_patch(inputs.tiles(), [20.0, 24.0, -158.0, -153.0], tmp_path,
+                       inputs.blue_marble, clear_composite=inputs.clear, terrain=inputs.terrain,
+                       cloud_props=inputs.cloud_props, cloud_props_date=inputs.day,
+                       day=inputs.day)
+    assert meta["shape"] == [1536, 2048]  # snapped to 3 x 4 tiles of 512 px
+    for name in ("own.png", "surface.png", "terrain.npy", "cot.npy", "patch.json"):
+        assert (Path(tmp_path) / name).exists()
+    json.loads((Path(tmp_path) / "patch.json").read_text())
+
+
+def test_permanent_ice_is_surface_not_cloud(tmp_path):
+    # one polar tile (level 7, row 4: 81-78.75 N): ice in the western quarter (Blue Marble
+    # white, the day at reflectance 0.9), desert in the middle half (the day = the planet's
+    # land mapping of the Blue Marble), clear sea in the eastern quarter. The land mapping is
+    # fitted on desert and ice together, as on the globe, where other land dominates it
+    from orbital_earth.data.patch import build_patch
+
+    day, bm = tmp_path / "day" / "2026-09-22" / "7", tmp_path / "bm"
+    day.mkdir(parents=True)
+    bm.mkdir()
+
+    def coded(reflectance):
+        return np.interp(np.asarray(reflectance) / 1.1 * 255, STRETCH_IN, STRETCH_OUT).round()
+
+    desert_bm = np.array([180, 140, 100])
+    desert_day = coded(np.array([0.595, 0.579, 0.584]) * srgb_decode(desert_bm / 255.0)
+                       + np.array([0.056, 0.065, 0.071]))  # fmt: skip
+    tile = np.empty((512, 512, 3), np.uint8)  # RGB
+    tile[:, :128], tile[:, 128:384], tile[:, 384:] = coded(0.9), desert_day, coded(0.05)
+    clear = np.empty((512, 512, 3), np.uint8)
+    clear[:, :128], clear[:, 128:384], clear[:, 384:] = 245, desert_bm, (10, 20, 50)
+    for folder, image in ((day, tile), (bm, clear)):
+        cv2.imwrite(str(folder / "4_84.png"), image[..., ::-1])
+        (folder / "4_84.png").rename(folder / "4_84.jpg")
+    box = [79.0, 80.5, 10.0, 11.0]
+    for ice in (True, False):
+        out = tmp_path / f"patch-{ice}"
+        meta = build_patch(day, box, out, bm, tile_px=64, ice=ice)
+        own = srgb_decode(cv2.imread(str(out / "own.png"))[..., ::-1] / 255.0) @ [0.2126, 0.7152,
+                                                                                 0.0722]
+        surface = srgb_decode(cv2.imread(str(out / "surface.png"))[..., ::-1] / 255.0)
+        if ice:
+            assert meta["ice_fraction"] == pytest.approx(0.25, abs=0.05)
+            assert own[:, 2:14].max() < 0.01  # no cloud on the ice
+            assert surface[:, 2:14].mean() > 0.8  # the ice as bright as the day shows it
+        else:
+            assert own[:, 2:14].mean() > 0.2  # the former behaviour: ice taken for cloud
+        assert own[:, 20:44].max() < 0.05  # desert and sea clear, either way
+        assert own[:, 52:62].max() < 0.05
+
+
+def test_late_snow_the_composite_sees_dark_keeps_its_clouds_and_no_data_leaves_the_fit(tmp_path):
+    # one polar tile in four quarters (west to east): ice (Blue Marble white, the month's
+    # composite white, a cloud of 0.9 on the day); a patch of late snow in the Blue Marble that
+    # the composite sees dark, under the same cloud; desert of graded colour, clear; and white
+    # Blue Marble the day did not see (no data, black) nor the composite, then sea
+    from orbital_earth.data.patch import build_patch
+
+    day, bm, comp = (tmp_path / "day" / "2026-09-22" / "7", tmp_path / "bm", tmp_path / "comp")
+    for folder in (day, bm, comp):
+        folder.mkdir(parents=True)
+
+    def coded(reflectance):
+        return np.interp(np.asarray(reflectance) / 1.1 * 255, STRETCH_IN, STRETCH_OUT).round()
+
+    gain, offset = np.array([0.595, 0.579, 0.584]), np.array([0.056, 0.065, 0.071])
+    grade = np.linspace(0.0, 1.0, 512)[:, None, None]
+    desert_bm = (np.array([120, 90, 60]) + grade * np.array([100, 90, 80])).round()  # (512, 1, 3)
+    desert_day = coded(gain * srgb_decode(desert_bm / 255.0) + offset)
+    tile = np.zeros((512, 512, 3), np.uint8)
+    clear = np.full((512, 512, 3), 245, np.uint8)
+    composite = np.zeros((512, 512, 3), np.uint8)
+    days = np.zeros((512, 512), np.uint8)
+    tile[:, :256] = coded(0.9)
+    tile[:, 256:384] = desert_day
+    clear[:, 256:384] = desert_bm
+    composite[:, :128], composite[:, 128:256], composite[:, 256:384] = (coded(0.8), coded(0.1),
+                                                                        desert_day)  # fmt: skip
+    days[:, :384] = 10
+    tile[:, 448:], clear[:, 448:] = coded(0.05), (10, 20, 50)  # and a strip of clear sea
+    for folder, image in ((day, tile), (bm, clear), (comp, composite)):
+        cv2.imwrite(str(folder / "4_84.png"), image[..., ::-1])
+        (folder / "4_84.png").rename(folder / "4_84.jpg")
+    cv2.imwrite(str(comp / "4_84.days.png"), days)
+    out = tmp_path / "patch"
+    meta = build_patch(day, [79.0, 80.5, 10.0, 11.0], out, bm, clear_composite=comp, tile_px=64)
+    own = srgb_decode(cv2.imread(str(out / "own.png"))[..., ::-1] / 255.0) @ [0.2126, 0.7152,
+                                                                             0.0722]
+    assert own[:, 2:14].max() < 0.01  # ice: no cloud of its own
+    assert own[:, 18:30].mean() > 0.3  # late snow the composite saw dark: its cloud kept
+    assert own[:, 36:44].max() < 0.05  # desert clear
+    assert meta["ice_fraction"] == pytest.approx(0.25 + 0.125, abs=0.05)  # ice and no data
+    # without the ice rule: the land's mapping fitted on what the day saw (desert and the
+    # cloud-covered white), never on the black of no data, which pulled the gain below zero
+    clear[:, :256] = desert_bm[::-1]  # the white quarters as desert the day saw
+    tile[:, :256] = desert_day[::-1]
+    for folder, image in ((day, tile), (bm, clear)):
+        cv2.imwrite(str(folder / "4_84.png"), image[..., ::-1])
+        (folder / "4_84.png").replace(folder / "4_84.jpg")
+    meta = build_patch(day, [79.0, 80.5, 10.0, 11.0], tmp_path / "fit", bm, tile_px=64,
+                       ice=False)  # fmt: skip
+    fits = np.array(meta["land_fit_gain_offset"])
+    assert np.allclose(fits[:, 0], gain, atol=0.05) and np.allclose(fits[:, 1], offset, atol=0.03)
+
+
+def test_blend_fills_the_gaps_of_the_main_mosaic_and_keeps_it_elsewhere():
+    from orbital_earth.data.patch import blend
+
+    total = np.full((60, 60, 3), 0.2, np.float32)
+    total[:, 20:30] = 0.0  # a gap between swaths
+    other = np.full((60, 60, 3), 0.5, np.float32)
+    keep = np.ones((60, 60), np.float32)  # far from any seam of the main mosaic
+    merged, share = blend(total, keep, [(other, np.ones((60, 60), np.float32))])
+    assert np.allclose(merged[:, 24], 0.5, atol=1e-3)  # the gap filled by the other satellite
+    assert np.allclose(merged[:, 5], 0.2) and np.allclose(merged[:, 50], 0.2)  # main kept
+    assert 0.1 < share < 0.4
+    # nothing to fill with: the main mosaic as it was
+    merged, _ = blend(total, keep, [(np.zeros_like(other), np.ones((60, 60), np.float32))])
+    assert np.allclose(merged, total)
+
+
+def test_mask_of_a_single_colour_layer(tmp_path):
+    from orbital_earth.data.cloudprops import mask
+
+    rgba = np.zeros((512, 512, 4), np.uint8)
+    rgba[:100, :50] = (255, 100, 100, 255)  # sea ice in the tile's north-west corner
+    Image.fromarray(rgba).save(tmp_path / "0_0.png")
+    grid, meta = mask(tmp_path, [80.0, 89.0, -179.0, -170.0], 4)  # level 4: 18 deg tiles
+    assert meta["deg_per_px"] == 18.0 / 512 and meta["lat_max"] == 90.0
+    assert grid[:100, :50].all() and not grid[200:].any()
+
+
+def test_the_lights_calibration_recovers_a_known_radiance_law(tmp_path):
+    # a Black Marble tile of known values v and a day/night band tile of radiance
+    # 0.45 + 8 v^0.85 (saturated pixels 12 nW), coded with a colormap of 0.1 nW steps
+    from orbital_earth.data.lights import calibrate, lights_value
+
+    box = [0.5, 8.5, 0.5, 8.5]
+    (r, c), = tiles(box, 5)[0]
+    rng = np.random.default_rng(0)
+    red = rng.integers(0, 256, (512, 512)).astype(np.uint8)
+    bm = np.zeros((512, 512, 3), np.uint8)
+    bm[..., 0] = red
+    v = lights_value(bm)
+    radiance = np.where(v >= 0.98, 12.0, 0.45 + 8.0 * np.power(v, 0.85))
+    level = np.clip((radiance / 0.1).astype(int), 0, 380)
+    rgba = np.zeros((512, 512, 4), np.uint8)
+    rgba[..., 0], rgba[..., 1], rgba[..., 2], rgba[..., 3] = level // 256, level % 256, 7, 255
+    entries = "".join(f'<ColorMapEntry rgb="{i // 256},{i % 256},7" transparent="false" '
+                      f'value="[{i * 0.1:.1f},{(i + 1) * 0.1:.1f})"/>' for i in range(381))
+    (tmp_path / "cmap.xml").write_text(f"<ColorMaps><ColorMap>{entries}</ColorMap></ColorMaps>")
+    (tmp_path / "bm").mkdir()
+    (tmp_path / "dnb").mkdir()
+    cv2.imwrite(str(tmp_path / "bm" / f"{r}_{c}.png"), bm[..., ::-1])
+    Image.fromarray(rgba).save(tmp_path / "dnb" / f"{r}_{c}.png")
+    fit = calibrate(tmp_path / "bm", tmp_path / "dnb", tmp_path / "cmap.xml", [box])
+    assert fit["exponent"] == pytest.approx(0.85, abs=0.05)
+    assert fit["gain"] == pytest.approx(8.0, rel=0.1)
+    assert fit["saturated"]["median"] == pytest.approx(12.0, abs=0.2)
+
+
+def test_day_seam_puts_the_jump_of_a_day_on_the_night_side():
+    from datetime import datetime, timezone
+
+    from orbital_earth.data.seams import day_seam
+
+    utc = timezone.utc
+    # 22:20 UTC on the 22nd: the passes east of 47.5 E from the 23rd; there it is 1:30 local
+    other, lon, side = day_seam("2026-09-22", datetime(2026, 9, 22, 22, 20, tzinfo=utc))
+    assert (other, side) == ("2026-09-23", "east") and lon == pytest.approx(47.5)
+    assert (22 + 20 / 60 + lon / 15) % 24 == pytest.approx(1.5)
+    # 03:00 UTC: the passes west of 22.5 W from the 21st
+    other, lon, side = day_seam("2026-09-22", datetime(2026, 9, 22, 3, 0, tzinfo=utc))
+    assert (other, side) == ("2026-09-21", "west") and lon == pytest.approx(-22.5)
+    # 13:30 UTC: the antimeridian is already at 1:30 local
+    assert day_seam("2026-09-22", datetime(2026, 9, 22, 13, 30, tzinfo=utc)) is None
+    with pytest.raises(ValueError):
+        day_seam("2026-09-22", datetime(2026, 9, 24, 12, 0, tzinfo=utc))
+
+
+def test_a_strip_of_another_day_takes_the_columns_on_its_side(tmp_path):
+    from orbital_earth.data.patch import assemble, strip_columns
+
+    day, other = tmp_path / "day", tmp_path / "other"
+    for folder, value in ((day, 60), (other, 200)):
+        folder.mkdir()
+        for c in (10, 11, 12, 13):
+            cv2.imwrite(str(folder / f"0_{c}.png"), np.full((8, 8, 3), value, np.uint8))
+            (folder / f"0_{c}.png").rename(folder / f"0_{c}.jpg")
+    span = 2.25
+    seam = -180 + 12 * span + 0.4  # nearest tile edge: column 12
+    assert strip_columns((other, seam, "east"), 10, 4, span).tolist() == [False, False, True, True]
+    assert strip_columns((other, seam, "west"), 10, 4, span).tolist() == [True, True, False, False]
+    image = assemble(day, [0], [10, 11, 12, 13], 8, (other, seam, "east"), 10, span)
+    assert image[:, :16].max() < 100 and image[:, 16:].min() > 150
+
+
+def _osisaf_file(path, hemisphere, conc):
+    """A file laid out as an OSI SAF sea-ice concentration (25 km cells for the test)."""
+    import h5py
+
+    north = hemisphere == "nh"
+    n = conc.shape[0]
+    xc = (np.arange(n) - (n - 1) / 2) * 25.0
+    with h5py.File(path, "w") as f:
+        g = f.create_dataset("Polar_Stereographic_Grid", data=np.int32(0))
+        g.attrs["semi_major_axis"] = np.array([6378273.0])
+        g.attrs["semi_minor_axis"] = np.array([6356889.44891])
+        g.attrs["latitude_of_projection_origin"] = np.array([90.0 if north else -90.0])
+        g.attrs["standard_parallel"] = np.array([70.0 if north else -70.0])
+        g.attrs["straight_vertical_longitude_from_pole"] = np.array([-45.0 if north else 0.0])
+        f.create_dataset("xc", data=xc)
+        f.create_dataset("yc", data=xc[::-1].copy())
+        f.create_dataset("ice_conc", data=(conc[None] * 100 / 0.01).astype(np.int16))
+
+
+def test_the_polar_stereographic_puts_the_pole_at_the_origin_and_keeps_true_scale_at_70():
+    import math
+
+    from orbital_earth.data.seaice import polar_stereographic
+
+    grid = {"a": 6378273.0, "b": 6356889.44891, "lat_0": 90.0, "lat_ts": 70.0, "lon_0": -45.0}
+    x, y = polar_stereographic(np.array([90.0]), np.array([10.0]), grid)
+    assert abs(x[0]) < 1e-6 and abs(y[0]) < 1e-6
+    # along the central meridian, y falls; a degree of latitude at 70 N is the ellipsoid's
+    # meridian arc there (the scale is true at the standard parallel)
+    _, y1 = polar_stereographic(np.array([69.995]), np.array([-45.0]), grid)
+    _, y2 = polar_stereographic(np.array([70.005]), np.array([-45.0]), grid)
+    a, e2 = 6378273.0, 1 - (6356889.44891 / 6378273.0) ** 2
+    phi = math.radians(70.0)
+    meridian = a * (1 - e2) / (1 - e2 * math.sin(phi) ** 2) ** 1.5 * math.radians(0.01)
+    assert float(y2[0] - y1[0]) == pytest.approx(meridian, rel=1e-4)
+    # the south pole by symmetry
+    south = dict(grid, lat_0=-90.0, lat_ts=-70.0, lon_0=0.0)
+    xs, ys = polar_stereographic(np.array([-75.0]), np.array([90.0]), south)
+    xn, yn = polar_stereographic(np.array([75.0]), np.array([-90.0]), dict(grid, lon_0=0.0))
+    assert float(xs[0]) == pytest.approx(-float(xn[0]))
+    assert float(ys[0]) == pytest.approx(-float(yn[0]))
+
+
+def test_the_concentration_grid_reads_each_hemisphere_where_it_is(tmp_path):
+    # ice (0.8) within 1000 km of the north pole, none elsewhere; the south file all 0.4
+    from orbital_earth.data.seaice import concentration_grid
+
+    n = 161
+    xc = (np.arange(n) - 80) * 25e3
+    rho = np.hypot(xc[None, :], xc[::-1, None])
+    _osisaf_file(tmp_path / "n.nc", "nh", np.where(rho < 1000e3, 0.8, 0.0))
+    _osisaf_file(tmp_path / "s.nc", "sh", np.full((n, n), 0.4))
+    deg = 1.0
+    grid = concentration_grid([tmp_path / "n.nc", tmp_path / "s.nc"], 90.0, -180.0, 180, 360,
+                              deg)  # fmt: skip
+    lat = 90 - (np.arange(180) + 0.5) * deg
+    assert np.allclose(grid[lat > 83], 0.8, atol=0.02)  # < ~800 km from the pole
+    assert grid[(lat < 78) & (lat > 40)].max() < 0.01  # beyond ~1300 km: none
+    assert np.allclose(grid[(lat < -75) & (lat > -85)], 0.4, atol=0.02)  # within 2000 km
+    assert grid[np.abs(lat) < 25].max() == 0.0  # no hemisphere there
+
+
+def test_the_passes_are_those_of_the_local_day():
+    # GIBS joins its days at the antimeridian: west of ~157 W the afternoon passes of the
+    # local day are early on the next UTC day, and the day's first UTC hours there belong to
+    # the previous local day
+    from orbital_earth.data.seams import passes
+
+    tracks = passes(NOAA21, datetime(2026, 11, 17), step_s=20.0)
+    times = np.concatenate([t for t, _ in tracks])
+    units = np.concatenate([u for _, u in tracks])
+    lon = np.degrees(np.arctan2(units[:, 1], units[:, 0]))
+    local = times / 3600 + lon / 15
+    assert ((local >= 0) & (local < 24)).all()
+    lat = np.degrees(np.arcsin(units[:, 2]))
+    late = (times > 86400) & (np.abs(lat) < 60)  # near the poles a pass sweeps every longitude
+    assert late.any() and (lon[late] < -140).all()
+
+
+def _uniform_winds(path, u=10.0, v=0.0, shear=0.0):
+    """A winds-<day>.npz with the wind u + shear x (level index), v everywhere, levels' heights
+    1 km apart from 1 km."""
+    nt, nl, nlat, nlon = 3, 4, 19, 36
+    u_field = u + shear * np.arange(nl, dtype=np.float32)[None, :, None, None]
+    z = 1000.0 * (1 + np.arange(nl, dtype=np.float32))[None, :, None, None]
+    np.savez(path, u=np.broadcast_to(u_field, (nt, nl, nlat, nlon)).astype(np.float32),
+             v=np.full((nt, nl, nlat, nlon), v, np.float32),
+             z=np.broadcast_to(z, (nt, nl, nlat, nlon)).astype(np.float32),
+             lat=np.linspace(90, -90, nlat).astype(np.float32),
+             lon=np.arange(0, 360, 10).astype(np.float32),
+             levels=np.array([925, 850, 700, 500], np.float32),
+             times=np.array([-43200.0, 0.0, 43200.0]), day="2026-09-22")  # fmt: skip
+
+
+def test_winds_interpolate_in_height_and_trace_back_along_the_wind(tmp_path):
+    from orbital_earth.data.winds import Winds, steering_height, trace_back
+
+    _uniform_winds(tmp_path / "w.npz", u=10.0, shear=2.0)  # 10, 12, 14, 16 m/s at 1-4 km
+    w = Winds(tmp_path / "w.npz")
+    u, v = w.at(np.array([0.0, 30.0]), np.array([5.0, 200.0]), np.array([2500.0, 900.0]),
+                np.array([0.0, 1000.0]))  # fmt: skip
+    assert u == pytest.approx([13.0, 10.0]) and v == pytest.approx([0.0, 0.0])  # held below
+    assert steering_height(np.array([3000.0, 1000.0]), np.array([2000.0, 400.0])).tolist() == [
+        2600.0, 800.0]
+    # 6 h back along 12 m/s (the 2 km level) on the equator: 12 x 21600 m west
+    lat, lon = trace_back(w, np.array([0.0]), np.array([10.0]), np.array([0.0]),
+                          np.array([-21600.0]), lambda la, lo: np.full(np.shape(la), 2000.0))
+    assert float(lat[0]) == pytest.approx(0.0, abs=1e-9)
+    assert float(lon[0]) == pytest.approx(10.0 - np.degrees(12 * 21600 / 6.371e6), abs=1e-6)
+
+
+def test_the_surface_wind_is_fetched_and_mapped(tmp_path):
+    from orbital_earth.data.winds import Winds, _wanted
+
+    idx = "\n".join([
+        "1:0:d=2026092212:HGT:500 mb:anl:", "2:100:d=2026092212:UGRD:500 mb:anl:",
+        "3:250:d=2026092212:TMP:2 m above ground:anl:",
+        "4:300:d=2026092212:UGRD:10 m above ground:anl:",
+        "5:420:d=2026092212:VGRD:10 m above ground:anl:", "6:540:d=2026092212:RH:500 mb:anl:",
+    ])  # fmt: skip
+    assert _wanted(idx) == [(0, 99), (100, 249), (300, 419), (420, 539)]
+    _uniform_winds(tmp_path / "w.npz")
+    assert Winds(tmp_path / "w.npz").surface_speed(0.0) is None  # winds without it
+    data = dict(np.load(tmp_path / "w.npz"))
+    shape = (3, 19, 36)
+    data["u10"] = np.full(shape, 3.0, np.float32)
+    data["v10"] = np.stack([np.full(shape[1:], 4.0), np.full(shape[1:], 0.0),
+                            np.full(shape[1:], 0.0)]).astype(np.float32)  # fmt: skip
+    np.savez(tmp_path / "s.npz", **data)
+    w = Winds(tmp_path / "s.npz")
+    speed = w.surface_speed(-21600.0, width=36)  # half way from (3, 4) to (3, 0)
+    assert speed.shape == (18, 36)
+    assert np.allclose(speed, np.hypot(3.0, 2.0), atol=1e-5)
+
+
+def test_displacement_takes_each_cloud_back_to_its_own_pass(tmp_path):
+    # two passes: the west half seen at 0 h, the east half at +2 h; a uniform 10 m/s eastward
+    # wind; to 4 h: the west half traced back 4 h, the east half 2 h; unseen texels stay
+    from orbital_earth.data.advect import displacement
+    from orbital_earth.data.winds import Winds
+
+    _uniform_winds(tmp_path / "w.npz", u=10.0)
+    w = Winds(tmp_path / "w.npz")
+    lat = np.repeat(np.array([[1.0], [-1.0]]), 4, axis=1)
+    lon = np.repeat(np.array([[10.0, 20.0, 30.0, 40.0]]), 2, axis=0)
+    t_obs = np.where(lon < 25, 0.0, 7200.0)
+    t_obs[1, 3] = np.nan
+    top = np.full(lat.shape, 3000.0)
+    src_lat, src_lon = displacement(w, lat, lon, top, np.full(lat.shape, 1000.0), t_obs, 14400.0)
+    per_h = np.degrees(10 * 3600 / (6.371e6 * np.cos(np.radians(1.0))))
+    assert src_lon[0, 0] == pytest.approx(10 - 4 * per_h, abs=1e-3)
+    assert src_lon[0, 3] == pytest.approx(40 - 2 * per_h, abs=1e-3)
+    assert src_lon[1, 3] == 40.0 and src_lat[1, 3] == -1.0
+
+
+def test_smooth_columns_keep_positive_thicknesses_and_ramp_a_jump_of_the_top():
+    from orbital_earth.data.patch import smooth_columns
+
+    top = np.full((40, 80), 1500.0, np.float32)
+    top[:, 40:] = 9000.0  # a jump of the top
+    top[:5, :10] = 60.0  # a fog under 100 m
+    thick = np.where(top > 5000, 4000.0, 800.0).astype(np.float32)
+    thick[:5, :10] = 40.0
+    luma = np.full((40, 80), 0.5, np.float32)  # all cloudy
+    t, k = smooth_columns(top, thick, luma, deg=0.01, smooth_km=3.0)
+    assert (k >= 50).all() and (k <= t - 100 + 1e-3).all()
+    step = np.diff(t[20])
+    assert step.max() < 0.5 * (9000 - 1500)  # a slope over a few texels, not a wall
+    assert t[20, 0] == pytest.approx(1500, rel=0.05) and t[20, -1] == pytest.approx(9000, rel=0.05)

@@ -1,0 +1,514 @@
+"""Render a satellite in Isaac Sim (RTX), step by step, from the states a simulation sends (its
+own dynamics, manoeuvres and control), for orbital-earth to compose the Earth behind it.
+
+Each step (orbital_earth.steps: the instant, the target's position, velocity and attitude, the
+servicer's camera) is rendered in the target's LVLH frame of that step (the stage: X along the
+velocity, Z the zenith, the target at its origin): a manoeuvre of the target moves the stage
+with it, a manoeuvre of the servicer moves the camera. --steps steps.jsonl reads them from a
+file, --steps - from the standard input as the simulation writes them, and every rendered step
+is answered on the standard output (a line `ORBITAL_EARTH_REPLY {...}`), so a simulation can
+run Isaac Sim as a subprocess in its loop (orbital_earth.client.EngineSession). Without
+--steps, the examples' trajectory (orbital_earth.steps.demo_steps) stands in for a simulation.
+
+Light, from the step's state:
+
+- the Sun: a distant light along the ephemeris, its intensity and colour scaled by the Earth's
+  shadow (orbital_earth.eclipse.sunlight_approx: the penumbra through the air, reddened, the
+  umbra);
+- the Earth's light (earthshine): a dome light whose texture is a map of the light arriving at
+  the target from the Earth, made in the loop for the step's state by `orbital-earth serve`
+  (--globe; through WSL on Windows: orbital_earth.client.EarthServer, several times faster than
+  PyTorch on Windows), one every --environment-every seconds of the steps' time (0: every step).
+
+For each step Replicator gives the target's linear HDR radiance with its alpha (`HdrColor`, a
+zero-alpha background): the run folder gets it with the camera, the stage's place and the light
+(orbital_earth.stage.RunWriter), and with --compose the server renders the Earth behind it (the
+camera look, an automatic exposure following the sequence): the image the loop would see.
+
+The radiometric calibration of the light (a Lambertian panel square to the Sun, rendered
+alone) gives the units orbital-earth renders the Earth and its light in. HdrColor is half
+float: in the Earth's shadow, where the light is up to ~10^7 times weaker, every light of the
+step is raised by a gain that brings its brightest face back to ~1 (recorded per frame as
+`gain`; the composition divides by it).
+
+Run with Isaac Sim's Python (orbital_earth is imported from this repository):
+
+    C:\\isaacsim\\python.bat examples\\isaac_render_target.py --output runs\\isaac-demo ^
+        --globe ~/earth/globe-2026-09-22 --server-python ~/venv/bin/python --compose
+"""
+
+import argparse
+import itertools
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+parser = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+parser.add_argument("--output", type=Path, required=True)
+parser.add_argument("--steps", help="the steps (JSON lines) to render: a file, or - (the "
+                    "standard input); default: the examples' trajectory")
+parser.add_argument("--utc", default="2026-09-22T22:20:00Z", help="(examples' trajectory)")
+parser.add_argument("--lat", type=float, default=21.0, help="(examples' trajectory)")
+parser.add_argument("--lon", type=float, default=-157.5, help="(examples' trajectory)")
+parser.add_argument("--seconds", type=float, default=10.0, help="(examples' trajectory)")
+parser.add_argument("--fps", type=float, default=10.0, help="(examples' trajectory)")
+parser.add_argument("--width", type=int, default=1280)
+parser.add_argument("--height", type=int, default=720)
+parser.add_argument("--hfov-deg", type=float, default=50.0)
+parser.add_argument("--target-usd", help="a USD asset to use as the target (metres)")
+parser.add_argument("--sun-intensity", type=float, default=1000.0)
+parser.add_argument("--subframes", type=int, default=16, help="RTX subframes per capture")
+parser.add_argument("--globe", help="orbital-earth's global product, as the server sees it: "
+                    "the Earth's light made in the loop (without it, no earthshine)")
+parser.add_argument("--tiles", help="a tiled product, as the server sees it (for --compose)")
+parser.add_argument("--server-python", default="python3",
+                    help="the Python that runs `orbital-earth serve` (in WSL on Windows)")
+parser.add_argument("--server-vram", type=float, default=8.0,
+                    help="the GPU memory the server may take (GB): the rest stays the engine's "
+                    "(without a bound it takes what is free and the engine falls back slowly)")
+parser.add_argument("--environment-every", type=float, default=1.0,
+                    help="seconds of the steps' time between maps of the Earth's light (0: "
+                    "every step)")
+parser.add_argument("--environment-width", type=int, default=1024,
+                    help="the maps' width (pixels; RTX blurs a narrow light at 512: the lit limb "
+                    "at sunset)")
+parser.add_argument("--compose", action="store_true",
+                    help="also the Earth behind every frame, in the loop (<output>/composed)")
+parser.add_argument("--compose-scale", type=float, default=0.5,
+                    help="the composed Earth's rays at this fraction of the resolution (0.5, "
+                    "the recommended: 4 x fewer rays; 1: all)")
+parser.add_argument("--max-gain", type=float, default=1e8,
+                    help="the largest gain on a step's lights in the Earth's shadow (1: none)")
+args = parser.parse_args()
+if args.compose and not args.globe:
+    parser.error("--compose needs --globe")
+# the steps' stream and the answers, on the process's own standard input and output (Kit takes
+# over Python's sys.stdin and sys.stdout once started)
+import io  # noqa: E402
+import os  # noqa: E402
+
+_steps_in = (io.TextIOWrapper(os.fdopen(os.dup(0), "rb"), encoding="utf-8")
+             if args.steps == "-" else args.steps)  # fmt: skip
+_replies = io.TextIOWrapper(os.fdopen(os.dup(1), "wb"), encoding="utf-8", line_buffering=True)
+
+from isaacsim import SimulationApp  # noqa: E402
+
+app = SimulationApp({"headless": True, "width": args.width, "height": args.height})
+
+import carb  # noqa: E402
+import cv2  # noqa: E402
+import omni.replicator.core as rep  # noqa: E402
+import omni.usd  # noqa: E402
+from pxr import Gf, Sdf, UsdGeom, UsdLux, UsdShade  # noqa: E402
+
+from orbital_earth.client import EarthLightLoop, EarthServer  # noqa: E402
+from orbital_earth.eclipse import sunlight_approx  # noqa: E402
+from orbital_earth.frames import latlong_directions  # noqa: E402
+from orbital_earth.stage import RunWriter, look_at_gl, read_hdr  # noqa: E402
+from orbital_earth.steps import Step, demo_steps, read_steps, reply  # noqa: E402
+
+
+def material(stage, path, colour, roughness=0.6, metallic=0.0):
+    mat = UsdShade.Material.Define(stage, path)
+    shader = UsdShade.Shader.Define(stage, f"{path}/Surface")
+    shader.CreateIdAttr("UsdPreviewSurface")
+    shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*colour))
+    shader.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(roughness)
+    shader.CreateInput("metallic", Sdf.ValueTypeNames.Float).Set(metallic)
+    mat.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), "surface")
+    return mat
+
+
+def box(stage, path, size, translate, mat):
+    cube = UsdGeom.Cube.Define(stage, path)
+    cube.CreateSizeAttr(1.0)
+    xf = UsdGeom.Xformable(cube)
+    xf.AddTranslateOp().Set(Gf.Vec3d(*translate))
+    xf.AddScaleOp().Set(Gf.Vec3f(*size))
+    UsdShade.MaterialBindingAPI.Apply(cube.GetPrim()).Bind(mat)
+    return cube
+
+
+def set_transform(prim, m):
+    """Set a prim's local transform from a column-convention 4 x 4 (USD stores rows)."""
+    xf = UsdGeom.Xformable(prim)
+    xf.ClearXformOpOrder()
+    xf.AddTransformOp().Set(Gf.Matrix4d(*np.asarray(m, float).T.ravel().tolist()))
+
+
+def facing(z):
+    """A 4 x 4 rotation whose +Z is the unit vector `z` (a distant light shines along -Z)."""
+    z = np.asarray(z, float) / np.linalg.norm(z)
+    x = np.cross((0.0, 0.0, 1.0) if abs(z[2]) < 0.99 else (1.0, 0.0, 0.0), z)
+    x /= np.linalg.norm(x)
+    m = np.eye(4)
+    m[:3, :3] = np.stack([x, np.cross(z, x), z], axis=1)
+    return m
+
+
+def read(annotator):
+    """The annotator's current HdrColor (H, W, 4) float32."""
+    data = annotator.get_data()
+    data = np.asarray(data["data"] if isinstance(data, dict) else data)
+    if data.ndim == 1 and data.dtype == np.uint8:  # a raw buffer of half floats
+        data = data.view(np.float16)
+    return data.reshape(args.height, args.width, -1).astype(np.float32)
+
+
+def capture(annotator):
+    """One RTX capture of an HdrColor annotator as (H, W, 4) float32 (linear RGB, alpha)."""
+    for _ in range(20):  # a new render product needs a few updates before it has data
+        rep.orchestrator.step(rt_subframes=args.subframes, delta_time=0.0)
+        data = annotator.get_data()
+        if isinstance(data, dict):
+            data = data["data"]
+        data = np.asarray(data)
+        if data.size:
+            break
+    else:
+        raise RuntimeError("the HdrColor annotator returned no data")
+    # one more update: the first data after a change of the scene can still be the previous one
+    rep.orchestrator.step(rt_subframes=args.subframes, delta_time=0.0)
+    data = annotator.get_data()
+    data = np.asarray(data["data"] if isinstance(data, dict) else data)
+    if data.ndim == 1 and data.dtype == np.uint8:  # a raw buffer of half floats
+        data = data.view(np.float16)
+    return data.reshape(args.height, args.width, -1).astype(np.float32)
+
+
+def transparent(render_product):
+    """Alpha 0 where no geometry is hit and no background composited (the Earth goes there),
+    colour not premultiplied: the render product's compositing attributes (the global
+    /rtx/post/backgroundZeroAlpha settings alone leave alpha at 1 in HdrColor)."""
+    path = render_product.path if hasattr(render_product, "path") else str(render_product)
+    prim = stage.GetPrimAtPath(path)
+    for name, value in (("omni:rtx:post:compositing:enabled", True),
+                        ("omni:rtx:post:compositing:doComposite", False),
+                        ("omni:rtx:post:compositing:outputAlpha", True),
+                        ("omni:rtx:post:compositing:premultiply", False)):  # fmt: skip
+        attr = prim.GetAttribute(name) or prim.CreateAttribute(name, Sdf.ValueTypeNames.Bool)
+        attr.Set(value)
+
+
+settings = carb.settings.get_settings()
+settings.set("/rtx/post/backgroundZeroAlpha/enabled", True)
+settings.set("/rtx/post/backgroundZeroAlpha/backgroundComposite", False)
+settings.set("/rtx/post/backgroundZeroAlpha/outputAlphaInComposite", True)
+# a dark scene lit by one light: no auto exposure, no tone mapping on the HDR output
+settings.set("/rtx/post/histogram/enabled", False)
+settings.set("/rtx/sceneDb/ambientLightIntensity", 0.0)
+settings.set("/rtx/indirectDiffuse/enabled", True)
+
+omni.usd.get_context().new_stage()
+stage = omni.usd.get_context().get_stage()
+UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
+UsdGeom.Xform.Define(stage, "/World")
+
+# the steps: the first sets up the scene and its calibrations
+steps = (read_steps(_steps_in) if args.steps else
+         (Step.from_dict(d, i) for i, d in enumerate(demo_steps(
+             args.utc, args.lat, args.lon, seconds=args.seconds, fps=args.fps))))  # fmt: skip
+first = next(steps)
+steps = itertools.chain([first], steps)
+stage0 = first.stage
+sun0 = stage0.sun(first.when)
+
+# the Sun: a distant light shines along its -Z; a 5772 K blackbody colour (the camera model)
+light = UsdLux.DistantLight.Define(stage, "/World/Sun")
+light.CreateIntensityAttr(args.sun_intensity)
+light.CreateAngleAttr(0.53)
+light.CreateEnableColorTemperatureAttr(True)
+light.CreateColorTemperatureAttr(5772.0)
+light.CreateColorAttr(Gf.Vec3f(1.0, 1.0, 1.0))
+set_transform(light.GetPrim(), facing(sun0))
+
+# the target: a box bus with two solar panels, or a given asset, under a prim that moves
+gold = material(stage, "/World/Looks/Gold", (0.72, 0.55, 0.25), roughness=0.4, metallic=0.6)
+panel = material(stage, "/World/Looks/Panel", (0.03, 0.05, 0.12), roughness=0.3)
+white = material(stage, "/World/Looks/White", (0.8, 0.8, 0.8), roughness=0.7)
+target = UsdGeom.Xform.Define(stage, "/World/Target")
+if args.target_usd:
+    UsdGeom.Xform.Define(stage, "/World/Target/Asset").GetPrim().GetReferences().AddReference(
+        args.target_usd)
+else:
+    box(stage, "/World/Target/Bus", (1.2, 1.2, 1.6), (0, 0, 0), gold)
+    box(stage, "/World/Target/PanelLeft", (3.0, 0.04, 1.0), (-2.2, 0, 0), panel)
+    box(stage, "/World/Target/PanelRight", (3.0, 0.04, 1.0), (2.2, 0, 0), panel)
+    box(stage, "/World/Target/Antenna", (0.5, 0.5, 0.1), (0, 0, 0.9), white)
+
+# the calibration panel, far from the target's cameras: square to the Sun, albedo 0.5
+ALBEDO = 0.5
+# RTX's UsdPreviewSurface diffuse is not Lambertian: relative to normal incidence it is weighted
+# by (1 - F(theta)) / (1 - F0), F Schlick's Fresnel with F0 = 0.04 (ior 1.5), even with no
+# specular colour (measured on Isaac Sim 6.1, any roughness: 0.968, 0.877, 0.615, 0.367 at 60,
+# 70, 80, 85 deg, as the formula). Under a uniform dome it gives its cosine-weighted mean, 20/21
+F0 = 0.04
+
+
+def diffuse_weight(cos_theta):
+    """RTX's diffuse response at incidence theta relative to a Lambertian one (1 at normal)."""
+    c = np.clip(cos_theta, 0.0, 1.0)
+    return (1 - (F0 + (1 - F0) * (1 - c) ** 5)) / (1 - F0)
+
+
+UNIFORM_WEIGHT = (1 - (F0 + (1 - F0) / 21)) / (1 - F0)  # 2 int_0^1 w(mu) mu dmu
+cal_centre = np.array([0.0, 0.0, -500.0])
+grey = UsdShade.Material.Define(stage, "/World/Looks/Calibration")
+shader = UsdShade.Shader.Define(stage, "/World/Looks/Calibration/Surface")
+shader.CreateIdAttr("UsdPreviewSurface")
+shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(ALBEDO, ALBEDO,
+                                                                            ALBEDO))
+shader.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(1.0)
+shader.CreateInput("specularColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(0, 0, 0))
+shader.CreateInput("useSpecularWorkflow", Sdf.ValueTypeNames.Int).Set(1)
+grey.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), "surface")
+plane = UsdGeom.Mesh.Define(stage, "/World/Calibration")
+plane.CreatePointsAttr([(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)])
+plane.CreateFaceVertexCountsAttr([4])
+plane.CreateFaceVertexIndicesAttr([0, 1, 2, 3])
+plane.CreateNormalsAttr([(0, 0, 1)] * 4)
+plane.SetNormalsInterpolation(UsdGeom.Tokens.vertex)
+UsdShade.MaterialBindingAPI.Apply(plane.GetPrim()).Bind(grey)
+m = facing(sun0)  # the panel's normal along the Sun
+m[:3, 3] = cal_centre
+set_transform(plane.GetPrim(), m)
+x0 = m[:3, 0]
+
+# cameras: USD apertures in mm for a horizontal field of view; the matching pinhole K
+focal_mm = 24.0
+h_ap = 2 * focal_mm * math.tan(math.radians(args.hfov_deg) / 2)
+fx = args.width * focal_mm / h_ap
+K = np.array([[fx, 0.0, args.width / 2], [0.0, fx, args.height / 2], [0.0, 0.0, 1.0]])
+
+
+def camera(path):
+    cam = UsdGeom.Camera.Define(stage, path)
+    cam.CreateFocalLengthAttr(focal_mm)
+    cam.CreateHorizontalApertureAttr(h_ap)
+    cam.CreateVerticalApertureAttr(h_ap * args.height / args.width)
+    cam.CreateClippingRangeAttr(Gf.Vec2f(0.05, 1e5))
+    return cam
+
+
+main_cam = camera("/World/Camera")
+cal_cam = camera("/World/CalibrationCamera")
+# looking at the panel from the Sun's side, its centre filling the image centre
+set_transform(cal_cam.GetPrim(), look_at_gl(cal_centre + 3.0 * sun0, cal_centre, up=x0))
+
+args.output.mkdir(parents=True, exist_ok=True)
+rp_cal = rep.create.render_product("/World/CalibrationCamera", (args.width, args.height))
+hdr_cal = rep.AnnotatorRegistry.get_annotator("HdrColor")
+hdr_cal.attach([rp_cal])
+h2, w2 = args.height // 2, args.width // 2
+
+
+def panel_radiance(tolerance=0.01, tries=40, settle=1):
+    """HdrColor at the centre of the calibration panel (RGB), once two captures in a row agree
+    within `tolerance`, after at least `settle` captures (RTX loads a new dome texture over
+    several updates, black meanwhile)."""
+    last = None
+    for i in range(tries):
+        data = capture(hdr_cal)
+        value = data[h2 - 8 : h2 + 8, w2 - 8 : w2 + 8, :3].reshape(-1, 3).mean(axis=0)
+        agree = last is not None and np.all(np.abs(value - last) <= tolerance * np.abs(last)
+                                            + 1e-9)  # fmt: skip
+        if agree and i + 1 >= settle:
+            return value
+        last = value
+    raise RuntimeError("the calibration panel did not settle")
+
+
+k_rgb = np.array(panel_radiance() / ALBEDO, np.float64)
+print("k_rgb of the light (HdrColor per unit albedo at normal incidence):", k_rgb.round(5),
+      flush=True)  # fmt: skip
+
+# --- the Earth's light: maps along the orbit, made when the sequence needs them --------------
+
+server, earth_light = None, None
+textures = args.output / "earthshine"
+if args.globe:
+    server = EarthServer.start(args.globe, args.server_python, vram=args.server_vram,
+                               tiles=args.tiles if args.compose else None)  # fmt: skip
+    earth_light = EarthLightLoop(server.environment, textures, args.environment_every,
+                                 args.environment_width,
+                                 start=server.environment_async)  # fmt: skip
+
+
+def dome_texture(path):
+    """A map of the server as a dome texture in the units of this light, and the light of the
+    brightest face it gives."""
+    scaled = read_hdr(path) * (k_rgb / np.array(server.k_rgb))[None, None, :].astype(np.float32)
+    out = path.with_name(path.stem + "-dome.hdr")
+    cv2.imwrite(str(out), np.ascontiguousarray(scaled[..., ::-1].astype(np.float32)))
+    return out.resolve(), brightest_face(scaled)
+
+
+FACES = np.array([[0, 0, -1], [1, 0, 0], [0, 1, 0], [-1, 0, 0], [0, -1, 0], [0, 0, 1],
+                  [1, 0, -1], [0, 1, -1], [-1, 0, -1], [0, -1, -1]], float)  # fmt: skip
+FACES /= np.linalg.norm(FACES, axis=1, keepdims=True)
+
+
+def brightest_face(radiance):
+    """The brightest light (per unit albedo, the light's units) a map gives a face facing the
+    Earth or the horizon: (1 / pi) max over FACES of the integral of L max(0, n.d) dOmega."""
+    h, w = radiance.shape[:2]
+    dirs = latlong_directions(w)
+    el = np.arcsin(np.clip(dirs[..., 2], -1, 1))
+    d_omega = (np.pi / h) * (2 * np.pi / w) * np.cos(el)
+    flat = (radiance * d_omega[..., None]).reshape(-1, 3)
+    return float(((np.clip(dirs.reshape(-1, 3) @ FACES.T, 0, None).T @ flat) / np.pi).max())
+
+
+def exposure_gain(sun, earth):
+    """The gain on every light that brings the step's brightest face (the Sun's share `sun`
+    plus the Earth's brightest face `earth`) back to ~1: 1 in daylight, more in the shadow."""
+    budget = sun + earth
+    return float(np.clip(1.0 / budget, 1.0, max(args.max_gain, 1.0))) if budget > 0 else 1.0
+
+
+dome, per_unit, earthshine_check, load_updates = None, None, None, 0
+if earth_light:
+    # the Earth's light as a dome light. Isaac maps a latlong texture with the horizontal
+    # directions turned by 180 deg about the stage's Z from orbital-earth's layout (measured on
+    # Isaac Sim 6.1): the dome is turned back. RTX draws a single dome light (with several, the
+    # last defined wins): the maps are blended in its texture
+    textures.mkdir(parents=True, exist_ok=True)
+    uniform = textures / "dome-uniform.hdr"
+    cv2.imwrite(str(uniform), np.ones((64, 128, 3), np.float32))
+    dome = UsdLux.DomeLight.Define(stage, "/World/Earthshine")
+    dome.CreateTextureFormatAttr("latlong")
+    UsdGeom.Xformable(dome).AddRotateZOp().Set(180.0)
+    # a light, not a background: hidden from the camera (its colour would bleed into the
+    # target's antialiased edges)
+    dome.GetPrim().CreateAttribute("visibleInPrimaryRay", Sdf.ValueTypeNames.Bool).Set(False)
+    dome.CreateTextureFileAttr(str(uniform.resolve()))
+    dome.CreateIntensityAttr(1000.0)
+    # the dome's radiance per unit of texture and intensity: the panel under a uniform dome,
+    # turned away from the Sun (the Sun is never switched off: RTX can miss a light's intensity
+    # set back to its value)
+    away = facing(-sun0)
+    away[:3, 3] = cal_centre
+    set_transform(plane.GetPrim(), away)
+    set_transform(cal_cam.GetPrim(), look_at_gl(cal_centre - 3.0 * sun0, cal_centre, up=x0))
+    per_unit = float(panel_radiance().mean() / ALBEDO / 1000.0 / UNIFORM_WEIGHT)
+    dome.GetIntensityAttr().Set(1.0 / per_unit)  # radiance per texel x intensity: 1
+    # how many updates RTX takes to light with a new texture: the panel (away from the Sun)
+    # under a uniform dome twice as bright, captured until it holds
+    double = textures / "dome-uniform-2.hdr"
+    cv2.imwrite(str(double), np.full((64, 128, 3), 2.0, np.float32))
+    capture(hdr_cal)
+    dome.GetTextureFileAttr().Set(str(double.resolve()))
+    values = []
+    for _ in range(30):  # single updates, the panel read after each
+        rep.orchestrator.step(rt_subframes=1, delta_time=0.0)
+        values.append(float(read(hdr_cal)[h2 - 8 : h2 + 8, w2 - 8 : w2 + 8, :3].mean()))
+    final = values[-1]
+    held = next(i for i in range(len(values))
+                if all(abs(v - final) <= 0.01 * abs(final) + 1e-9 for v in values[i:]))
+    load_updates = held + 2  # a margin
+    print(f"a new dome texture lights after {held + 1} updates (panel: {np.round(values, 5)})",
+          flush=True)  # fmt: skip
+    # check: the panel facing the Earth (nadir) and each horizontal direction away from the Sun,
+    # lit by the first map alone (with its gain), against the irradiance of the map, albedo E/pi
+    first_map, new = earth_light.at(first)
+    first_texture, peak0 = dome_texture(first_map)
+    check_gain = exposure_gain(0.0, peak0)
+    dome.GetTextureFileAttr().Set(str(first_texture))
+    dome.GetIntensityAttr().Set(check_gain / per_unit)
+    env = cv2.imread(str(first_texture), cv2.IMREAD_UNCHANGED)[..., ::-1].astype(np.float64)
+    dirs = latlong_directions(env.shape[1])
+    el = np.arcsin(np.clip(dirs[..., 2], -1, 1))
+    d_omega = (np.pi / env.shape[0]) * (2 * np.pi / env.shape[1]) * np.cos(el)
+    earthshine_check = {}
+    for name, normal in (("down", (0.0, 0.0, -1.0)), ("forward", (1.0, 0.0, 0.0)),
+                         ("left", (0.0, 1.0, 0.0)), ("back", (-1.0, 0.0, 0.0)),
+                         ("right", (0.0, -1.0, 0.0))):  # fmt: skip
+        n = np.array(normal)
+        if n @ sun0 > -0.05:  # sunlit (the Sun is never switched off)
+            continue
+        side = np.array([0.0, 0.0, 1.0]) if abs(n[2]) < 0.5 else np.array([1.0, 0.0, 0.0])
+        a = np.cross(side, n)
+        a /= np.linalg.norm(a)
+        pose = np.eye(4)
+        pose[:3, :3] = np.stack([a, np.cross(n, a), n], axis=1)  # the panel's normal along n
+        pose[:3, 3] = cal_centre
+        set_transform(plane.GetPrim(), pose)
+        set_transform(cal_cam.GetPrim(), look_at_gl(cal_centre + 3.0 * n, cal_centre, up=side))
+        weight = np.clip(dirs @ n, 0, None)
+        weight = weight * diffuse_weight(weight)  # the panel as RTX shades it
+        predicted = ALBEDO * (env * (weight * d_omega)[..., None]).sum(axis=(0, 1)) / np.pi
+        measured = panel_radiance(settle=8) / check_gain
+        ratio = measured / np.maximum(predicted, 1e-30)
+        earthshine_check[name] = {"predicted": predicted.tolist(), "measured": measured.tolist(),
+                                  "ratio": ratio.tolist()}  # fmt: skip
+        print(f"earthshine on a panel facing {name} (gain {check_gain:.3g}): predicted "
+              f"{predicted.round(8)}, measured {measured.round(8)}, ratio {ratio.round(3)}",
+              flush=True)  # fmt: skip
+hdr_cal.detach([rp_cal])
+rp_cal.destroy()
+
+# --- the steps: render each as it comes --------------------------------------------------
+
+rp = rep.create.render_product("/World/Camera", (args.width, args.height))
+transparent(rp)
+hdr = rep.AnnotatorRegistry.get_annotator("HdrColor")
+hdr.attach([rp])
+writer = RunWriter(args.output, args.width, args.height, K, stage0, engine="isaac-sim-rtx",
+                   k_rgb=k_rgb.tolist(),
+                   extra={"asset": args.target_usd or "built-in",
+                          "earthshine": {"dome_per_unit": per_unit, "check": earthshine_check},
+                          "hdr": "HdrColor: linear RGB and alpha (zero-alpha background)"})
+# the first step's map is the check's, already on the dome
+earth_peak, map_path, last = (peak0, first_map, None) if earth_light else (0.0, None, None)
+for step in steps:
+    stage, when = step.stage, step.when
+    # the Sun along the ephemeris, dimmed and reddened by the Earth's shadow
+    sun = stage.sun(when)
+    set_transform(light.GetPrim(), facing(sun))
+    shine = sunlight_approx(stage.origin, stage.axes @ sun)
+    peak = float(shine.max())
+    new = False
+    if earth_light:  # the Earth's light for this step's state
+        map_path, new = earth_light.at(step)
+        if new:
+            texture, earth_peak = dome_texture(map_path)
+            dome.GetTextureFileAttr().Set(str(texture))
+    gain = exposure_gain(peak * float(k_rgb.max()), earth_peak)
+    light.GetIntensityAttr().Set(args.sun_intensity * peak * gain)
+    light.GetColorAttr().Set(Gf.Vec3f(*(float(c) for c in (shine / peak if peak > 0 else
+                                                            np.ones(3)))))  # fmt: skip
+    if earth_light:
+        dome.GetIntensityAttr().Set(gain / per_unit)
+        for _ in range(load_updates if new else 0):  # until RTX lights with the new texture
+            rep.orchestrator.step(rt_subframes=1, delta_time=0.0)
+    set_transform(target.GetPrim(), step.target_pose)
+    set_transform(main_cam.GetPrim(), step.world_from_camera)
+    rgba = capture(hdr)
+    writer.add(step.name, step.utc, step.world_from_camera, rgba, frame=stage,
+               target_quaternion_wxyz=step.raw["target"].get("quaternion_wxyz"),
+               sunlight_rgb=shine.round(6).tolist(), gain=gain, earthshine_peak=earth_peak,
+               earthshine=str(map_path) if map_path else None)
+    answer = {"name": step.name, "rgba": str(args.output / f"{step.name}.npy"),
+              "k_rgb": k_rgb.tolist(), "gain": gain, "sunlight_rgb": shine.round(6).tolist()}
+    if args.compose and server:
+        dt = (when - last).total_seconds() if last else 0.0
+        answer["composed"] = server.compose(
+            step.world_from_camera, K, args.width, args.height, stage, step.utc, rgba,
+            k_rgb, args.output / "composed" / f"{step.name}.png", gain=gain, dt=dt,
+            scale=args.compose_scale)["out"]
+    last = when
+    reply(stream=_replies, **answer)
+    print(f"{step.name} {step.utc} sunlight {shine.round(3)} earthshine {earth_peak:.3g} gain "
+          f"{gain:.3g} alpha {float(rgba[..., 3].mean()):.3f}", flush=True)  # fmt: skip
+if server:
+    earth_light.close()
+    server.close()
+print("written", args.output, flush=True)
+app.close()

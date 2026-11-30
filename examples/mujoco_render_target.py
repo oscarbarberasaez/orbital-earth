@@ -1,0 +1,458 @@
+"""Render a satellite in MuJoCo, step by step, from the states a simulation sends (its own
+dynamics, manoeuvres and control), for orbital-earth to compose the Earth behind it.
+
+Each step (orbital_earth.steps: the instant, the target's position, velocity and attitude, the
+servicer's camera) is rendered in the target's LVLH frame of that step (the stage: X along the
+velocity, Z the zenith, the target at its origin): a manoeuvre of the target moves the stage
+with it, a manoeuvre of the servicer moves the camera. --steps steps.jsonl reads them from a
+file, --steps - from the standard input as the simulation writes them, and every rendered step
+is answered on the standard output (a line `ORBITAL_EARTH_REPLY {...}`: the paths of its frame,
+depth and composed image), so a simulation can run it as a subprocess in its loop
+(orbital_earth.client.EngineSession). Without --steps, the examples' trajectory
+(orbital_earth.steps.demo_steps: a circular orbit, a tumbling target, a camera closing in along
+the V-bar) stands in for a simulation.
+
+Light, from the step's state: a directional light along the Sun (dimmed and reddened in the
+Earth's penumbra, off in its umbra: orbital_earth.eclipse.sunlight_approx), and the Earth's
+light (earthshine) as seven directional lights and an ambient term fitted to the irradiance a
+map of it gives a face in every direction (MuJoCo's renderer draws eight lights;
+--check-earthshine measures the fit). The maps are made in the loop for the step's state by
+`orbital-earth serve` (--globe; through WSL on Windows: orbital_earth.client.EarthServer), one
+every --environment-every seconds of the steps' time (0: every step). With --compose the server
+also renders the Earth behind every frame (the camera look, an automatic exposure following
+the sequence): the image the loop would see. MuJoCo's rasteriser is linear in the light and 8
+bits deep: in the Earth's shadow every light of the step is raised by a gain that brings its
+brightest face back to --sun-diffuse (recorded per frame as `gain`; the composition divides by
+it).
+
+For each step the run folder gets the linear colour and alpha (<name>.npy, 2x2 supersampled by
+default, the alpha from the segmentation), the depth (<name>-depth.npy, metres along the view,
+inf where nothing is), and in run.json the camera, the stage's place and the light.
+
+Your satellite: --asset model.xml (an MJCF: its bodies are attached to the target, with their
+meshes and materials) or --asset mesh.obj|stl (one mesh, --asset-scale to metres).
+
+Run with a Python that has MuJoCo (>= 3.2) and NumPy (not PyTorch; the server has it):
+
+    python examples/mujoco_render_target.py --output runs/mujoco-demo \\
+        --globe ~/earth/globe-2026-09-22 --server-python ~/venv/bin/python --compose
+    python examples/mujoco_render_target.py --output runs/sim --steps - ...   # fed by your loop
+"""
+
+import argparse
+import itertools
+import math
+import sys
+from pathlib import Path
+
+import mujoco
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from orbital_earth.client import EarthLightLoop, EarthServer  # noqa: E402
+from orbital_earth.eclipse import sunlight_approx  # noqa: E402
+from orbital_earth.frames import intrinsics, latlong_directions  # noqa: E402
+from orbital_earth.stage import RunWriter, look_at_gl, read_hdr  # noqa: E402
+from orbital_earth.steps import Step, demo_steps, read_steps, reply  # noqa: E402
+
+SUN_SPECULAR = 0.3  # the sun light's specular (MuJoCo's highlights)
+ALBEDO = 0.5  # the calibration panel's
+
+parser = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+parser.add_argument("--output", type=Path, required=True)
+parser.add_argument("--steps", help="the steps (JSON lines) to render: a file, or - (the "
+                    "standard input); default: the examples' trajectory")
+parser.add_argument("--utc", default="2026-09-22T22:20:00Z", help="(examples' trajectory)")
+parser.add_argument("--lat", type=float, default=21.0, help="(examples' trajectory)")
+parser.add_argument("--lon", type=float, default=-157.5, help="(examples' trajectory)")
+parser.add_argument("--seconds", type=float, default=20.0, help="(examples' trajectory)")
+parser.add_argument("--fps", type=float, default=30.0, help="(examples' trajectory)")
+parser.add_argument("--asset", type=Path, help="your satellite: an MJCF .xml or a .obj/.stl mesh")
+parser.add_argument("--asset-scale", type=float, default=1.0, help="a mesh's scale to metres")
+parser.add_argument("--width", type=int, default=1280)
+parser.add_argument("--height", type=int, default=720)
+parser.add_argument("--hfov-deg", type=float, default=60.0)
+parser.add_argument("--supersample", type=int, default=2, help="render s x s pixels per pixel")
+parser.add_argument("--sun-diffuse", type=float, default=0.8,
+                    help="the Sun's light (a white panel square to it renders this; < 1, 8 bits)")
+parser.add_argument("--max-gain", type=float, default=1e8,
+                    help="the largest gain on a step's lights in the Earth's shadow (1: none)")
+parser.add_argument("--globe", help="orbital-earth's global product, as the server sees it: "
+                    "the Earth's light made in the loop (without it, no earthshine)")
+parser.add_argument("--tiles", help="a tiled product, as the server sees it (for --compose)")
+parser.add_argument("--server-python", default="python3",
+                    help="the Python that runs `orbital-earth serve` (in WSL on Windows)")
+parser.add_argument("--server-vram", type=float, default=8.0,
+                    help="the GPU memory the server may take (GB): the rest stays the engine's "
+                    "(without a bound it takes what is free and the engine falls back slowly)")
+parser.add_argument("--environment-every", type=float, default=1.0,
+                    help="seconds of the steps' time between maps of the Earth's light (0: "
+                    "every step)")
+parser.add_argument("--environment-width", type=int, default=256,
+                    help="the maps' width (pixels; the lights are fitted to them)")
+parser.add_argument("--compose", action="store_true",
+                    help="also the Earth behind every frame, in the loop (<output>/composed)")
+parser.add_argument("--compose-scale", type=float, default=0.5,
+                    help="the composed Earth's rays at this fraction of the resolution (0.5, "
+                    "the recommended: 4 x fewer rays; 1: all)")
+parser.add_argument("--check-earthshine", action="store_true",
+                    help="measure the earthshine's lights on panels facing the axes and the "
+                    "diagonals against the irradiance the first map predicts")
+
+
+# --- the Earth's light as MuJoCo lights ------------------------------------------------------
+
+def irradiance(radiance, normals):
+    """(1 / pi) x the integral of L(d) max(0, n.d) dOmega over an equirectangular map in its
+    own layout (orbital_earth.frames.latlong_directions), for each normal (N, 3): what a
+    MuJoCo directional light needs to light a face square to it as the map does."""
+    h, w = radiance.shape[:2]
+    dirs = latlong_directions(w)
+    elevation = math.pi / 2 - (np.arange(h) + 0.5) * math.pi / h
+    solid = (2 * math.pi / w) * (math.pi / h) * np.cos(elevation)[:, None]
+    out = []
+    for n in np.atleast_2d(normals):
+        weight = np.clip(dirs @ n, 0, None) * solid
+        out.append((radiance * weight[..., None]).sum((0, 1)) / math.pi)
+    return np.array(out)
+
+
+def fibonacci(count):
+    """`count` directions spread evenly over the sphere."""
+    k = np.arange(count) + 0.5
+    z = 1 - 2 * k / count
+    phi = math.pi * (1 + math.sqrt(5)) * k
+    return np.stack([np.sqrt(1 - z * z) * np.cos(phi), np.sqrt(1 - z * z) * np.sin(phi), z], 1)
+
+
+NORMALS = fibonacci(400)  # the faces the fit matches the map's light on
+CANDIDATES = fibonacci(96)  # where the earthshine's lights may come from (~20 deg apart)
+EARTH_LIGHTS = 7  # MuJoCo's renderer draws 8 lights: these and the Sun
+
+
+def irradiance_target(radiance, to_map):
+    """The light the map gives each of NORMALS (in the stage; `to_map` turns them into the
+    map's axes), per unit albedo: (400, 3). Linear in the map: blend these to blend maps."""
+    return irradiance(radiance, NORMALS @ to_map.T)
+
+
+def _nnls(design, target, iterations):
+    """min |design x - target| with x >= 0, per column of target, by projected gradient."""
+    step = 1.0 / np.linalg.eigvalsh(design.T @ design).max()
+    x = np.zeros((design.shape[1], target.shape[1]))
+    for _ in range(iterations):
+        x = np.clip(x - step * design.T @ (design @ x - target), 0, None)
+    return x
+
+
+def ring_directions(ring_deg=40.0):
+    """The nadir (-Z) and six directions around it, `ring_deg` below the horizontal plane: the
+    lights for a broad earthshine (the Earth's disc lit, or its night side)."""
+    azimuth = np.radians(np.arange(6) * 60.0)
+    c, s = math.cos(math.radians(ring_deg)), math.sin(math.radians(ring_deg))
+    ring = np.stack([c * np.cos(azimuth), c * np.sin(azimuth), np.full(6, -s)], axis=1)
+    return np.vstack([[0.0, 0.0, -1.0], ring])
+
+
+def fit_lights(target, iterations=3000):
+    """EARTH_LIGHTS non-negative directional lights and an ambient term whose sum lights every
+    face as the map does (`target`, from irradiance_target), the directions chosen for this
+    light: the better (in rms) of the nadir and a ring 40 deg below the horizontal (a broad
+    light: the lit disc in daylight, the night side) and of the strongest of a fit over all
+    CANDIDATES, fitted again (a narrow light: the lit limb at sunset). Returns the directions
+    (towards the light, in the stage), the lights' and the ambient's colours, the rms error
+    relative to the target, and the brightest face's light. (Measured, 7 lights: daylight 2.9 %
+    rms, night 3.0 %, sunset 1.6 %; the fixed ring alone gives 32 % at sunset.)"""
+    ones = np.ones((len(NORMALS), 1))
+
+    def fit(dirs):
+        design = np.hstack([np.clip(NORMALS @ dirs.T, 0, None), ones])
+        x = _nnls(design, target, iterations)
+        rms = np.sqrt(((design @ x - target) ** 2).mean() / max((target**2).mean(), 1e-300))
+        return dirs, x[:-1], x[-1], float(rms)
+
+    x = _nnls(np.hstack([np.clip(NORMALS @ CANDIDATES.T, 0, None), ones]), target, iterations)
+    strongest = CANDIDATES[np.argsort(x[:-1].sum(axis=1))[::-1][:EARTH_LIGHTS]]
+    best = min(fit(ring_directions()), fit(strongest), key=lambda f: f[3])
+    return (*best, float(target.max()))
+
+
+# --- the scene ------------------------------------------------------------------------------
+
+def builtin_satellite(spec, body, sun_stage):
+    """A generic satellite, ~10 m across, as MuJoCo geoms: a gold-foil bus, two wings of solar
+    cells along Y turned about it to face the Sun, a high-gain antenna to the Earth (-Z)."""
+    spec.add_texture(name="cells", type=mujoco.mjtTexture.mjTEXTURE_2D,
+                             builtin=mujoco.mjtBuiltin.mjBUILTIN_FLAT,
+                             mark=mujoco.mjtMark.mjMARK_EDGE, width=64, height=64,
+                             rgb1=[0.02, 0.03, 0.09], markrgb=[0.45, 0.45, 0.47])
+    spec.add_material(name="cells", textures=["", "cells"], texuniform=True,
+                      texrepeat=[1 / 0.15, 1 / 0.15], specular=0.6, shininess=0.8)
+    spec.add_material(name="gold", rgba=[0.85, 0.6, 0.25, 1], specular=0.5, shininess=0.5)
+    spec.add_material(name="white", rgba=[0.75, 0.75, 0.73, 1], specular=0.1)
+    spec.add_material(name="aluminium", rgba=[0.6, 0.6, 0.62, 1], specular=0.4, shininess=0.4)
+
+    def box(name, half, pos, mat, quat=(1, 0, 0, 0)):
+        g = body.add_geom(name=name, type=mujoco.mjtGeom.mjGEOM_BOX, size=half, pos=pos,
+                          quat=quat, material=mat)
+        g.contype = g.conaffinity = 0
+        return g
+
+    box("bus", [0.8, 0.8, 1.0], [0, 0, 0], "gold")
+    tilt = math.atan2(sun_stage[0], sun_stage[2])  # the wings' normal (+Z) about Y to the Sun
+    quat = [math.cos(tilt / 2), 0, math.sin(tilt / 2), 0]
+    for side in (-1, 1):
+        box(f"boom{side}", [0.04, 0.6, 0.04], [0, side * 1.4, 0.2], "aluminium")
+        box(f"wing{side}", [0.9, 2.0, 0.02], [0, side * 4.0, 0.2], "cells", quat)
+    dish = body.add_geom(name="antenna", type=mujoco.mjtGeom.mjGEOM_ELLIPSOID,
+                         size=[0.7, 0.7, 0.18], pos=[0, 0, -1.2], material="white")
+    dish.contype = dish.conaffinity = 0
+
+
+def add_asset(spec, body, path, scale):
+    """Your satellite in the target body: an MJCF's bodies (attached, with their assets), or a
+    mesh file as one geom."""
+    if path.suffix.lower() == ".xml":
+        child = mujoco.MjSpec.from_file(str(path))
+        frame = body.add_frame()
+        top = child.worldbody.first_body()
+        while top is not None:
+            for joint in list(top.joints):  # the target's free joint moves it
+                child.delete(joint)
+            frame.attach_body(top, "asset/", "")
+            top = child.worldbody.next_body(top)
+        return
+    spec.add_mesh(name="asset", file=str(path.resolve()), scale=[scale] * 3)
+    g = body.add_geom(name="asset", type=mujoco.mjtGeom.mjGEOM_MESH, meshname="asset",
+                      rgba=[0.7, 0.7, 0.7, 1])
+    g.contype = g.conaffinity = 0
+
+
+def main():
+    a = parser.parse_args()
+    steps = (read_steps(a.steps) if a.steps else
+             (Step.from_dict(d, i) for i, d in enumerate(demo_steps(
+                 a.utc, a.lat, a.lon, seconds=a.seconds, fps=a.fps))))  # fmt: skip
+    first = next(steps)
+    steps = itertools.chain([first], steps)
+    s = a.supersample
+    W, H = a.width * s, a.height * s
+    K = intrinsics(a.width, a.height, a.hfov_deg)
+    fovy = 2 * math.degrees(math.atan(math.tan(math.radians(a.hfov_deg) / 2) * a.height / a.width))
+
+    spec = mujoco.MjSpec()
+    spec.modelname = "orbital-earth target"
+    spec.option.gravity = [0, 0, 0]
+    headlight = spec.visual.headlight  # no light but the Sun's and the Earth's
+    headlight.active = 0
+    headlight.ambient = headlight.diffuse = headlight.specular = [0, 0, 0]
+    spec.visual.global_.offwidth, spec.visual.global_.offheight = W, H
+    spec.visual.quality.shadowsize = 8192
+    spec.visual.quality.offsamples = 0  # the supersampling antialiases (and keeps alpha exact)
+    spec.visual.map.znear, spec.visual.map.zfar = 0.002, 50.0  # x the model's extent
+
+    # the target and the servicer's camera: mocap bodies, posed by the steps (the simulation
+    # moves them; add your own bodies, arms or contacts to the target for MuJoCo to simulate)
+    target = spec.worldbody.add_body(name="target", mocap=True)
+    if a.asset:
+        add_asset(spec, target, a.asset, a.asset_scale)
+    else:
+        builtin_satellite(spec, target, first.target_pose[:3, :3].T @ first.stage.sun(first.when))
+    chaser = spec.worldbody.add_body(name="chaser", mocap=True)
+    chaser.add_camera(name="chaser", fovy=fovy)  # looks along its -Z, +Y up (OpenGL)
+    # the calibration's panel, Lambertian, hidden otherwise (in a mocap body: the world body's
+    # own geoms do not move once compiled)
+    spec.add_material(name="lambert", rgba=[ALBEDO, ALBEDO, ALBEDO, 1], specular=0.0,
+                      shininess=0.0)
+    probe = spec.worldbody.add_body(name="probe", mocap=True, pos=[0, 0, -1e3])
+    panel = probe.add_geom(name="panel", type=mujoco.mjtGeom.mjGEOM_BOX, size=[1, 1, 0.01],
+                           material="lambert", group=3)
+    panel.contype = panel.conaffinity = 0
+    spec.worldbody.add_light(name="sun", type=mujoco.mjtLightType.mjLIGHT_DIRECTIONAL,
+                                   castshadow=True, diffuse=[a.sun_diffuse] * 3,
+                                   ambient=[0, 0, 0], specular=[SUN_SPECULAR] * 3)
+    for i in range(EARTH_LIGHTS if a.globe else 0):
+        spec.worldbody.add_light(name=f"earth{i}", type=mujoco.mjtLightType.mjLIGHT_DIRECTIONAL,
+                                 castshadow=False, dir=[0, 0, 1], ambient=[0, 0, 0],
+                                 specular=[0, 0, 0], diffuse=[0, 0, 0])
+    model = spec.compile()
+    data = mujoco.MjData(model)
+    renderer = mujoco.Renderer(model, H, W)
+    sun_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_LIGHT, "sun")
+    target_mocap = model.body_mocapid[model.body("target").id]
+    chaser_mocap = model.body_mocapid[model.body("chaser").id]
+    probe_mocap = model.body_mocapid[model.body("probe").id]
+    cam_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_CAMERA, "chaser")
+    show_target, show_panel = mujoco.MjvOption(), mujoco.MjvOption()
+    show_target.geomgroup[:] = [1, 1, 1, 0, 0, 0]
+    show_panel.geomgroup[:] = [0, 0, 0, 1, 0, 0]
+
+    def place(mocap, pose):
+        data.mocap_pos[mocap] = pose[:3, 3]
+        quat = np.empty(4)
+        mujoco.mju_mat2Quat(quat, np.ascontiguousarray(pose[:3, :3]).flatten())
+        data.mocap_quat[mocap] = quat
+
+    def render(option):
+        """Linear colour and alpha (H x W x 4, the colour not premultiplied) and the depth."""
+        mujoco.mj_forward(model, data)
+        renderer.disable_segmentation_rendering()
+        renderer.disable_depth_rendering()
+        renderer.update_scene(data, camera=cam_id, scene_option=option)
+        colour = renderer.render().astype(np.float32) / 255.0
+        renderer.enable_depth_rendering()
+        renderer.update_scene(data, camera=cam_id, scene_option=option)
+        depth = renderer.render().copy()
+        renderer.disable_depth_rendering()
+        renderer.enable_segmentation_rendering()
+        renderer.update_scene(data, camera=cam_id, scene_option=option)
+        covered = (renderer.render()[..., 0] >= 0).astype(np.float32)
+        renderer.disable_segmentation_rendering()
+        h, w = covered.shape[0] // s, covered.shape[1] // s
+        cover = covered.reshape(h, s, w, s).sum((1, 3))
+        rgb = (colour * covered[..., None]).reshape(h, s, w, s, 3).sum((1, 3))
+        rgba = np.zeros((h, w, 4), np.float32)
+        rgba[..., :3] = rgb / np.maximum(cover, 1)[..., None]
+        rgba[..., 3] = cover / (s * s)
+        depth = np.where(covered > 0, depth, np.inf).reshape(h, s, w, s).min((1, 3))
+        return rgba, depth
+
+    def point(normal, centre):
+        """The panel at `centre`, its face (+Z) along `normal`, and the camera 3 m in front."""
+        normal = np.asarray(normal, float) / np.linalg.norm(normal)
+        quat = np.empty(4)
+        mujoco.mju_mat2Quat(quat, look_at_gl(centre + normal, centre)[:3, :3].flatten())
+        data.mocap_quat[probe_mocap], data.mocap_pos[probe_mocap] = quat, centre
+        up = (0, 1, 0) if abs(normal[2]) > 0.9 else (0, 0, 1)
+        place(chaser_mocap, look_at_gl(centre + 3.0 * normal, centre, up))
+
+    def centre_value(rgba):
+        h, w = rgba.shape[:2]
+        return rgba[h // 2 - 4:h // 2 + 4, w // 2 - 4:w // 2 + 4, :3].reshape(-1, 3).mean(0)
+
+    diffuse = ambient = earth_dirs = None
+    earth_peak, rms = 0.0, None
+
+    def exposure_gain(sun, earth):
+        """The gain on every light that brings the step's brightest face (the Sun's share
+        `sun` plus the Earth's brightest face `earth`, pixel values) back to --sun-diffuse:
+        1 in daylight, more in the Earth's shadow, up to --max-gain."""
+        budget = sun + earth
+        if budget <= 0:
+            return 1.0
+        return float(np.clip(a.sun_diffuse / budget, 1.0, max(a.max_gain, 1.0)))
+
+    def set_lights(shine, gain):
+        """The Sun (`shine`: its sunlight, 0 in the umbra) and the Earth's lights, all times
+        `gain`."""
+        model.light_diffuse[sun_id] = a.sun_diffuse * shine * gain
+        model.light_specular[sun_id] = SUN_SPECULAR * shine * gain
+        if diffuse is not None:
+            for i, value in enumerate(diffuse):
+                model.light_diffuse[sun_id + 1 + i] = value * gain
+                model.light_dir[sun_id + 1 + i] = -earth_dirs[i]  # the way the light goes
+            model.light_ambient[sun_id + 1] = ambient * gain  # MuJoCo sums the ambients
+
+    # the calibration: the panel square to the Sun, alone (its light per unit albedo)
+    sun_stage = first.stage.sun(first.when)
+    model.light_dir[sun_id] = -sun_stage
+    point(sun_stage, np.zeros(3))
+    k_rgb = (centre_value(render(show_panel)[0]) / ALBEDO).tolist()
+    print("k_rgb of the Sun's light (pixel value per unit albedo at normal incidence):",
+          np.round(k_rgb, 4), file=sys.stderr, flush=True)  # fmt: skip
+
+    server = None
+    if a.globe:
+        server = EarthServer.start(a.globe, a.server_python, vram=a.server_vram,
+                                   tiles=a.tiles if a.compose else None)  # fmt: skip
+        earth_light = EarthLightLoop(server.environment, a.output / "earthshine",
+                                     a.environment_every, a.environment_width,
+                                     start=server.environment_async)  # fmt: skip
+
+        def fit_map(path):
+            """The lights fitted to a map (in the stage's axes of its step, the server's
+            units rescaled to this light)."""
+            radiance = read_hdr(path) * (np.array(k_rgb) / np.array(server.k_rgb))
+            return (*fit_lights(irradiance_target(radiance, np.eye(3))), radiance)
+
+        path, _ = earth_light.at(first)
+        earth_dirs, diffuse, ambient, rms, earth_peak, radiance = fit_map(path)
+        print(f"earthshine: {len(diffuse)} lights and an ambient {ambient.round(6)}, fitted to "
+              f"the map within {rms * 100:.1f} % rms; its brightest face {earth_peak:.3g}",
+              file=sys.stderr, flush=True)  # fmt: skip
+        if a.check_earthshine:
+            model.light_active[sun_id] = 0  # the Earth's light alone, with its gain
+            check_gain = exposure_gain(0.0, earth_peak)
+            set_lights(np.zeros(3), check_gain)
+            normals = np.array([[1, 0, 0], [0, 1, 0], [0, 0, 1], [-1, 0, 0], [0, -1, 0],
+                                [0, 0, -1], [1, 0, -1], [0, 1, -1], [-1, 0, -1], [0, -1, -1],
+                                [1, 1, -1], [-1, 1, -0.3], [1, 1, 0], [1, 0, 1]], float)
+            normals /= np.linalg.norm(normals, axis=1, keepdims=True)
+            predicted = ALBEDO * irradiance(radiance, normals)
+            worst = 0.0
+            for n, p in zip(normals, predicted, strict=True):
+                point(n, np.zeros(3))
+                m = centre_value(render(show_panel)[0]) / check_gain
+                ratio = m.mean() / max(float(p.mean()), 1e-30)
+                if p.mean() * check_gain > 0.02:  # the faces it lights (8 bits on the others)
+                    worst = max(worst, abs(ratio - 1))
+                print(f"earthshine on a panel facing {np.round(n, 2)}: measured {m.round(6)}, "
+                      f"map {p.round(6)}, ratio {ratio:.3f}", file=sys.stderr, flush=True)
+            print(f"earthshine check (gain {check_gain:.3g}): worst deviation "
+                  f"{worst * 100:.1f} % (faces lit above 0.02 of the 8 bits)", file=sys.stderr,
+                  flush=True)  # fmt: skip
+            model.light_active[sun_id] = 1
+            set_lights(np.ones(3), 1.0)
+
+    # the steps: render each as it comes
+    writer = RunWriter(a.output, a.width, a.height, K, first.stage, engine="mujoco",
+                       k_rgb=k_rgb, extra={"mujoco": mujoco.__version__,
+                                           "asset": str(a.asset) if a.asset else "built-in"})
+    last = None
+    for step in steps:
+        stage, when = step.stage, step.when
+        sun_stage = stage.sun(when)
+        shine = sunlight_approx(stage.origin, stage.axes @ sun_stage)  # the Earth's shadow
+        model.light_dir[sun_id] = -sun_stage
+        map_path = None
+        if server:  # the Earth's light for this step's state
+            map_path, new = earth_light.at(step)
+            if new:
+                earth_dirs, diffuse, ambient, rms, earth_peak, _ = fit_map(map_path)
+        gain = exposure_gain(a.sun_diffuse * float(shine.max()), earth_peak)
+        set_lights(shine, gain)
+        place(target_mocap, step.target_pose)
+        place(chaser_mocap, step.world_from_camera)
+        rgba, depth = render(show_target)
+        depth_path = a.output / f"{step.name}-depth.npy"
+        np.save(depth_path, depth.astype(np.float32))
+        writer.add(step.name, step.utc, step.world_from_camera, rgba, frame=stage,
+                   target_quaternion_wxyz=step.raw["target"].get("quaternion_wxyz"),
+                   sunlight_rgb=shine.round(6).tolist(), gain=gain,
+                   earthshine=str(map_path) if map_path else None,
+                   earthshine_peak=float(earth_peak),
+                   earthshine_fit_rms=float(rms) if rms is not None else None)
+        answer = {"name": step.name, "rgba": str(a.output / f"{step.name}.npy"),
+                  "depth": str(depth_path), "gain": gain, "k_rgb": k_rgb,
+                  "sunlight_rgb": shine.round(6).tolist()}  # fmt: skip
+        if a.compose and server:
+            dt = (when - last).total_seconds() if last else 0.0
+            answer["composed"] = server.compose(
+                step.world_from_camera, K, a.width, a.height, stage, step.utc, rgba,
+                k_rgb, a.output / "composed" / f"{step.name}.png", gain=gain, dt=dt,
+                scale=a.compose_scale)["out"]
+        last = when
+        reply(**answer)
+        print(f"{step.name} {step.utc} sunlight {shine.round(3)} earthshine {earth_peak:.3g} "
+              f"gain {gain:.3g}", file=sys.stderr, flush=True)  # fmt: skip
+    if server:
+        earth_light.close()
+        server.close()
+    print("run written to", a.output, file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

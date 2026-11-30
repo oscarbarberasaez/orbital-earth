@@ -1,0 +1,1041 @@
+"""Regional cloud and surface patch from NASA GIBS VIIRS Corrected Reflectance.
+
+The tiles over a box are assembled (EPSG:4326, tile-aligned), the GIBS true-colour
+enhancement is undone (assumed: reflectance 0-1.1 scaled to 0-255, then the piecewise-linear
+stretch 0 30 60 120 190 255 -> 0 110 160 210 240 255 of the Corrected Reflectance products) and
+each pixel's own cloud reflectance is taken against its clear background: r = (R - Rb) / (1 -
+Rb) per channel.
+
+- Over water, Rb is a local background (the `background_percentile` of each block of `block`
+  pixels, the minimum over 3 x 3 blocks, smoothed; the sun glint, smooth and wide, taken as
+  background where the large-scale low percentile is in `glint_range`, the cloud retrieval
+  sees no deck there and the satellite's geometry lets the sea glint: the sun glint angle of
+  the pass drawn under `glint_tilt`, `seams.glint_tilt_grid`; each test a soft step, as a
+  hard one drew polygons with straight edges across cloud decks), at most a hazy ocean
+  (`ocean_background_max`), plus the shallow seas' excess over the deep ocean of the Blue
+  Marble.
+- Over land, Rb is the cloud-free surface pixel by pixel: the month's clear-sky VIIRS composite
+  where enough days saw it, the Blue Marble Next Generation mapped onto the day's reflectance
+  elsewhere; what the day and the background disagree on with a saturated colour (season,
+  geometry) stays surface, not cloud.
+- The clear surface drawn: over land the composite or the Blue Marble (gain x its linear value
+  + offset, one pair for the whole planet); over water a clear ocean's reflectance shaded like
+  the Blue Marble's shallow seas. The Blue Marble's mappings onto the day are fitted on the
+  pixels the day saw (no data, as the polar night or a gap, would pull them down).
+- Permanent ice: land the Blue Marble draws bright and grey that the month's clear composite
+  also sees bright and grey (where enough days saw it; poleward of 60 deg the Blue Marble
+  alone where they did not). The Blue Marble is of summer, but its patches of late snow are not
+  ice in another year: the composite tells them apart. True colour cannot tell clouds from ice,
+  so the ice gets no cloud of its own, and its surface is its own mapping of the Blue Marble
+  onto the day (the land's single mapping stops short of the ice's white).
+- Sea ice the day's MODIS (Terra) saw under a clear sky, grown by a few pixels over the water
+  (its 4 km grid left a rim of ice as cloud): surface of the sea ice's reflectance on the day
+  (a low percentile of the day over it, per hemisphere), with no cloud of its own (the Blue
+  Marble draws it as water, and its white was taken for cloud). With the day's concentration
+  from microwaves (`sea_ice_conc`, data.seaice), also the sea ice under the clouds: there the
+  background and the surface are concentration x the ice's reflectance + the rest x the sea's,
+  and only what is brighter than that is cloud.
+- Optional: the seams between the day's passes filled from other VIIRS of the same day
+  (`merge_tiles` with their TLEs), the ETOPO relief, and the VIIRS cloud retrievals (cirrus
+  mask and veil optical depths, the texture of the optical thickness).
+
+Writes own.png, surface.png, terrain.npy, cirrus.npy, veil_tau.npy, veil_halo_tau.npy, cot.npy,
+tops.npy and patch.json (box, resolution, settings, sources) in `output`.
+"""
+
+import json
+import math
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from .gibs import ATTRIBUTION, CLOUD_COT, CLOUD_TOP, COLORMAPS, tiles
+
+STRETCH_IN = np.array([0, 30, 60, 120, 190, 255], np.float32)
+STRETCH_OUT = np.array([0, 110, 160, 210, 240, 255], np.float32)
+LUMA = np.array([0.2126, 0.7152, 0.0722], np.float32)
+
+
+def luma(image):
+    """The luminance (..., float32 for a float32 image) of an RGB image (..., 3): image @ LUMA
+    as a weighted sum (NumPy's stacked matrix product took seconds on a large image)."""
+    a, b, c = (np.float32(x) for x in LUMA)
+    return image[..., 0] * a + image[..., 1] * b + image[..., 2] * c
+DEFAULTS = {
+    "block": 32, "background_percentile": 20.0, "glint_block": 256, "glint_range": (0.06, 0.35),
+    "veil_halo_km": 40.0, "veil_halo_tau": 0.3, "seam_km": 60.0, "glint_max_cloud": 0.5,
+    "glint_tilt": (14.0, 28.0), "glint_soft": 0.05, "strip_blend_tiles": 1,
+    "own_chroma": 0.1, "ocean_background_max": 0.15, "ocean_reflectance": (0.002, 0.007, 0.022),
+    "land_saturation": (0.08, 0.25),
+    # land surface = gain x the Blue Marble's linear value + offset: medians of the fits over
+    # five regions on a VIIRS day (Red Sea, Arabia, India, Sahara, Baja California); with the
+    # offset the Arabian sand comes to ~(0.46, 0.32, 0.21), as measured surface reflectances
+    "land_gain": (0.595, 0.579, 0.584), "land_offset": (0.056, 0.065, 0.071),
+    "composite_min_days": 3, "lake_dark": 0.0, "composite_feather": 4.0, "tile_px": 512,
+    "scale_blocks": True,
+    # permanent ice: land the Blue Marble draws bright and grey (linear luminance, saturation;
+    # its Antarctic ice is bluish, ~0.15) that the month's composite also sees bright and grey;
+    # without the composite's view, the Blue Marble alone poleward of `ice_lat`
+    "ice": True, "ice_lat": 60.0, "ice_luminance": 0.5, "ice_saturation": 0.2,
+    "ice_composite_luminance": 0.32, "ice_composite_saturation": 0.2, "ice_fallback_gain": 0.85,
+    # sea ice the day's MODIS saw (clear sky), grown by `sea_ice_grow_px` over the water: no
+    # cloud of its own; its surface the `sea_ice_percentile` of the day over it per hemisphere,
+    # or this reflectance where the day saw too little of it
+    "sea_ice_reflectance": (0.62, 0.66, 0.72), "sea_ice_grow_px": 2, "sea_ice_percentile": 40.0,
+    # cloud tops and geometric thicknesses from the day's retrieval (with `cloud_props`):
+    # spread over the clouds, smoothed over `tops_smooth_km` weighted by their cover (no walls
+    # where the top jumps), the global layer's maps `tops_downsample` times coarser
+    "tops": True, "tops_smooth_km": 5.0, "tops_downsample": 4,
+}  # fmt: skip
+
+
+def reflectance(image):
+    """GIBS true colour (uint8) -> reflectance (float32), undoing the assumed enhancement."""
+    if image.dtype == np.uint8:  # a table of the 256 codes
+        codes = np.arange(256, dtype=np.float32)
+        table = (np.interp(codes, STRETCH_OUT, STRETCH_IN) / 255.0 * 1.1).astype(np.float32)
+        return table[image]
+    scaled = np.interp(image.astype(np.float32), STRETCH_OUT, STRETCH_IN)
+    return scaled / 255.0 * 1.1
+
+
+def channel_max(image):
+    """The maximum over the channels of an RGB image (..., 3), elementwise (a reduction over
+    the short last axis took a third of a second on a large image)."""
+    return np.maximum(np.maximum(image[..., 0], image[..., 1]), image[..., 2])
+
+
+def channel_min(image):
+    """The minimum over the channels of an RGB image (..., 3), elementwise."""
+    return np.minimum(np.minimum(image[..., 0], image[..., 1]), image[..., 2])
+
+
+def saturation(image):
+    """(max - min) / max of the channels, max at least 1e-3."""
+    top = channel_max(image)
+    return (top - channel_min(image)) / np.maximum(top, 1e-3)
+
+
+def blur(image, sigma):
+    """A Gaussian blur of `sigma` px; a wide one (sigma >= 10) on a grid 1 / (sigma // 3) as
+    fine, resampled back (the same within ~1 % of the local range, many times faster)."""
+    factor = int(sigma // 3) if sigma >= 10 else 1
+    h, w = image.shape[:2]
+    if factor <= 1 or min(h, w) < 4 * factor:
+        return cv2.GaussianBlur(image, (0, 0), sigma)
+    small = cv2.resize(image, (max(1, w // factor), max(1, h // factor)),
+                       interpolation=cv2.INTER_AREA)  # fmt: skip
+    # the area average has blurred by ~factor / sqrt(12) already
+    inner = math.sqrt(max(sigma * sigma - factor * factor / 12.0, 1.0)) / factor
+    small = cv2.GaussianBlur(small, (0, 0), inner)
+    return cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR)
+
+
+def srgb_decode(x):
+    return np.where(x <= 0.04045, x / 12.92, ((x + 0.055) / 1.055) ** 2.4).astype(np.float32)
+
+
+def srgb_encode(x):
+    x = np.clip(x, 0, 1)
+    return np.where(x <= 0.0031308, 12.92 * x, 1.055 * np.power(x, 1 / 2.4) - 0.055)
+
+
+CODES = np.arange(256, dtype=np.float32)
+DECODE = {  # uint8 code -> a quantity linear in the light, increasing
+    "stretch": np.interp(CODES, STRETCH_OUT, STRETCH_IN).astype(np.float32),  # GIBS true colour
+    "srgb": srgb_decode(CODES / 255.0),  # the Blue Marble
+}
+
+
+def fit(tile, size, coding="stretch"):
+    """A 512-pixel tile at `size` pixels (a coarser patch for a large box): the area mean of
+    the light, not of the codes (the stretch is concave), coded back; `coding` None for counts
+    (nearest)."""
+    if tile.shape[0] == size and tile.shape[1] == size:
+        return tile
+    if coding is None:
+        return cv2.resize(tile, (size, size), interpolation=cv2.INTER_NEAREST)
+    lut = DECODE[coding]
+    light = cv2.resize(lut[tile], (size, size), interpolation=cv2.INTER_AREA)
+    return np.clip(np.interp(light, lut, CODES) + 0.5, 0, 255).astype(np.uint8)
+
+
+READERS = 8  # threads reading and decoding tiles (OpenCV releases the GIL)
+
+
+def _tiles(rows, cols, read, place):
+    """Read the tiles (i, j) of rows x cols with `read(i, j)` in a pool of threads and hand
+    each one that exists to `place(i, j, tile)`."""
+    jobs = [(i, j) for i in range(len(rows)) for j in range(len(cols))]
+    with ThreadPoolExecutor(READERS) as pool:
+        for (i, j), tile in zip(jobs, pool.map(lambda ij: read(*ij), jobs), strict=True):
+            if tile is not None:
+                place(i, j, tile)
+
+
+def strip_columns(strip, first, n, span):
+    """Which of `n` tile columns (the first at index `first`, `span` deg each) come from the
+    strip (folder, lon, side): those wholly east ("east") or west ("west") of the tile edge
+    nearest `lon`."""
+    if not strip:
+        return np.zeros(n, bool)
+    edge = round((float(strip[1]) + 180.0) / span)  # the tile edge nearest the seam
+    index = (first + np.arange(n)) % round(360.0 / span)  # a box may run past +-180 deg
+    return index >= edge if (strip[2] if len(strip) > 2 else "west") == "east" else index < edge
+
+
+def assemble(folder, rows, cols, size=512, strip=None, first=0, span=1.0, coding="stretch"):
+    """Tiles row_col.jpg of `folder` over rows x cols -> one RGB uint8 image, each tile at
+    `size` pixels; `strip` (folder, lon, "east" or "west"): the tiles on that side of lon from
+    another folder (another day's mosaic, `seams.day_seam`)."""
+    image = np.zeros((len(rows) * size, len(cols) * size, 3), np.uint8)
+    other = strip_columns(strip, first, len(cols), span)
+
+    def read(i, j):
+        source = Path(strip[0]) if other[j] else Path(folder)
+        path = source / f"{rows[i]}_{cols[j]}.jpg"
+        tile = cv2.imread(str(path), cv2.IMREAD_COLOR) if path.exists() else None
+        return None if tile is None else fit(tile, size, coding)  # None: a tile no day saw
+
+    def place(i, j, tile):
+        image[i * size : (i + 1) * size, j * size : (j + 1) * size] = tile[..., ::-1]
+
+    _tiles(rows, cols, read, place)
+    return image
+
+
+def assemble_days(folder, rows, cols, size=512):
+    """The clear composite's per-tile day counts (row_col.days.png) as one uint8 map."""
+    days = np.zeros((len(rows) * size, len(cols) * size), np.uint8)
+
+    def read(i, j):
+        path = Path(folder) / f"{rows[i]}_{cols[j]}.days.png"
+        tile = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE) if path.exists() else None
+        return None if tile is None else fit(tile, size, None)
+
+    def place(i, j, tile):
+        days[i * size : (i + 1) * size, j * size : (j + 1) * size] = tile
+
+    _tiles(rows, cols, read, place)
+    return days
+
+
+def water_mask(clear):
+    """Water of a Blue Marble image (uint8 RGB): dark and blue (its oceans are navy; shallow
+    seas lighter but still bluer than red; near some coasts almost black), with JPEG speckle
+    removed by a 5 x 5 median."""
+    x = clear.astype(np.int16)
+    blue = (x[..., 2] > x[..., 0] + 8) & (x[..., 1] < 140)
+    dark = (x.max(axis=-1) < 30) & (x[..., 2] >= x[..., 0])
+    return cv2.medianBlur((blue | dark).astype(np.uint8) * 255, 5) > 127
+
+
+def clear_mapping(clear, total, mask, keep=60.0, rounds=5, samples=2_000_000):
+    """Per channel, the day's clear reflectance as gain x the Blue Marble's linear value +
+    offset, fitted on the pixels under `mask` by trimmed least squares: clouds only brighten,
+    so each round keeps the pixels below the `keep` percentile of the residual (the lower
+    envelope, the clear ones). Returns the (256, 3) table and the (gain, offset) per channel."""
+    lin = srgb_decode(np.arange(256, dtype=np.float32) / 255)
+    table = np.zeros((256, 3), np.float32)
+    fits = []
+    for c in range(3):
+        codes = clear[..., c][mask]
+        values = total[..., c][mask]
+        if codes.size > samples:  # a regular subsample is enough for two parameters
+            step = codes.size // samples + 1
+            codes, values = codes[::step], values[::step]
+        if codes.size < 100:
+            raise ValueError("too few pixels to map the Blue Marble onto the VIIRS day")
+        x, y = lin[codes], values
+        use = np.ones(x.size, bool)
+        for _ in range(rounds):
+            gain, offset = np.polyfit(x[use], y[use], 1)
+            residual = y - (gain * x + offset)
+            use = residual <= np.percentile(residual, keep)
+        table[:, c] = np.clip(gain * lin + offset, 0, 1)
+        fits.append((float(gain), float(offset)))
+    return table, fits
+
+
+def terrain_patch(path, lat_max, lon_min, height, width, deg):
+    """Elevation (m, sea and below at 0) of a global grid (`terrain.prepare`) on the patch grid
+    (rows from lat_max down, columns from lon_min east, `deg` per pixel), bilinear."""
+    grid = np.load(path, mmap_mode="r")
+    rows_total, cols_total = grid.shape
+    d = 360.0 / cols_total
+    i0 = max(0, int(math.floor((90.0 - lat_max) / d)) - 1)
+    i1 = min(rows_total, int(math.ceil((90.0 - (lat_max - height * deg)) / d)) + 1)
+    j0 = int(math.floor((lon_min + 180.0) / d)) - 1
+    j1 = int(math.ceil((lon_min + width * deg + 180.0) / d)) + 1
+    limit = 32000  # OpenCV's remap takes images below 2^15 pixels a side
+    if max(j1 - j0, i1 - i0, width, height) >= limit:
+        if (i1 - i0) >= limit or height >= limit:
+            raise ValueError("terrain_patch: the box is too tall for one remap")
+        # in blocks of columns, each with its own window of the grid
+        step = max(1, int(width * (limit / 2) / (j1 - j0)))
+        return np.concatenate([terrain_patch(path, lat_max, lon_min + c0 * deg, height,
+                                             min(step, width - c0), deg)
+                               for c0 in range(0, width, step)], axis=1)  # fmt: skip
+    sub = np.asarray(grid[i0:i1][:, np.arange(j0, j1) % cols_total], np.float32)
+    rows = ((90.0 - lat_max) + (np.arange(height) + 0.5) * deg) / d - i0 - 0.5
+    cols = ((lon_min + 180.0) + (np.arange(width) + 0.5) * deg) / d - j0 - 0.5
+    map_x = np.broadcast_to(cols[None, :].astype(np.float32), (height, width))
+    map_y = np.broadcast_to(rows[:, None].astype(np.float32), (height, width))
+    out = cv2.remap(sub, np.ascontiguousarray(map_x), np.ascontiguousarray(map_y),
+                    cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)  # fmt: skip
+    return np.maximum(out, 0.0)
+
+
+def cloud_columns(top, tau, cloudy, deg, own_tau=None, fill_km=3.0, default_top=2000.0,
+                  metres_per_tau=150.0):  # fmt: skip
+    """Cloud top and geometric thickness (m) on the patch grid from a cloud retrieval of the
+    same day (another satellite, minutes away), spread over the patch's own clouds by a
+    mask-normalised Gaussian of `fill_km`; thicknesses by the ISCCP classes of top and optical
+    thickness. Returns (top, thickness, cirrus mask: high and thin)."""
+    sigma = fill_km * 1000 / (math.radians(deg) * 6.371e6)
+
+    def spread(values):
+        known = np.isfinite(values)
+        num = blur(np.where(known, values, 0).astype(np.float32), sigma)
+        den = blur(known.astype(np.float32), sigma)
+        return np.where(den > 0.02, num / np.maximum(den, 1e-6), np.nan)
+
+    t = spread(top)
+    k = spread(tau)
+    t = np.where(np.isfinite(t), t, default_top)
+    k = np.where(np.isfinite(k), k, 5.0)
+    thick = np.where(
+        t > 6500,
+        np.where(k >= 23, t - 1000, np.where(k < 3.6, 1500, 3000)),
+        np.where(t > 2500, np.where(k >= 23, t - 800, 2000), np.clip(t - 300, 300, 1500)),
+    )
+    if own_tau is not None:
+        cirrus = (t > 6500) & (k < 3.6)
+        cap = np.maximum(300.0, metres_per_tau * own_tau)
+        thick = np.where(cirrus, thick, np.minimum(thick, cap))
+        low = ~cirrus & (cap < 0.3 * t)  # a thin cloud under a high top: a low cloud
+        t = np.where(low, np.minimum(t, default_top + cap), t)
+    cirrus = (t > 6500) & (k < 3.6) & cloudy
+    t = np.where(cloudy, t, default_top)
+    thick = np.where(cloudy, thick, 1000)
+    t, thick = column_bounds(t, thick)
+    return t, thick, cirrus
+
+
+def smooth_columns(top, thick, luma_own, deg, smooth_km, cover=(0.03, 0.08)):
+    """Cloud tops and thicknesses (m) smoothed over `smooth_km`, each texel weighted by its
+    cloud cover (the smooth step of the own luminance over `cover`): a cloud's top is that of
+    the clouds around it, not dragged down by the clear texels, and a jump of the top is a slope
+    over a few km instead of a wall; far from any cloud, the mean over 4 x the distance."""
+    sigma = max(0.5, smooth_km * 1000 / (math.radians(deg) * 6.371e6))
+    x = np.clip((luma_own - cover[0]) / (cover[1] - cover[0]), 0, 1).astype(np.float32)
+    weight = x * x * (3 - 2 * x)
+    out = []
+    for field in (top, thick):
+        field = field.astype(np.float32)
+        num = blur(field * weight, sigma)
+        den = blur(weight, sigma)
+        num_w = blur(field * weight, 4 * sigma)
+        den_w = blur(weight, 4 * sigma)
+        wide = np.where(den_w > 1e-4, num_w / np.maximum(den_w, 1e-6), field)
+        out.append(np.where(den > 1e-3, num / np.maximum(den, 1e-6), wide).astype(np.float32))
+    top_s, thick_s = out
+    return column_bounds(top_s, thick_s)
+
+
+def column_bounds(top, thick, min_thick=50.0, gap=100.0):
+    """Tops and thicknesses (m) made consistent: a thickness of at least `min_thick`, the base
+    at least `gap` above the ground (a fog under 150 m stands on a top of `min_thick` + `gap`)."""
+    thick = np.maximum(np.minimum(thick, top - gap), min_thick)
+    return np.maximum(top, thick + gap).astype(np.float32), thick.astype(np.float32)
+
+
+def veil_halo(top, deg, halo_km, halo_tau):
+    """Thin cirrus around every retrieved high cloud (tops above 6.5 km): the passive retrieval
+    misses the thin edges of the outflow, which photographs show as wide veils around storms
+    and fronts. Optical depth `halo_tau` times the high-cloud fraction within `halo_km`."""
+    if halo_km <= 0 or halo_tau <= 0:
+        return np.zeros(top.shape, np.float32)
+    high = (np.isfinite(top) & (top > 6500)).astype(np.float32)
+    sigma = halo_km * 1000 / (math.radians(deg) * 6.371e6)
+    small = max(1, int(sigma / 8))  # the wide blur on a coarser grid
+    h, w = high.shape
+    size = (max(1, w // small), max(1, h // small))
+    coarse = cv2.resize(high, size, interpolation=cv2.INTER_AREA)
+    coarse = cv2.GaussianBlur(coarse, (0, 0), sigma / small)
+    share = cv2.resize(coarse, (w, h), interpolation=cv2.INTER_LINEAR)
+    return (halo_tau * np.clip(2 * share, 0, 1)).astype(np.float32)
+
+
+def cot_texture(tau, deg, smooth_km=1.0, mean_km=20.0):
+    """Relative texture of the retrieved cloud optical thickness (the relief of the bright
+    decks): the thickness smoothed over `smooth_km` over its local mean within `mean_km`,
+    clipped to 0.25-4; 0 where the retrieval saw no cloud."""
+    known = np.isfinite(tau)
+    km = math.radians(deg) * 6.371e3
+
+    def mean(values, scale_km):
+        sigma = scale_km / km
+        num = blur(np.where(known, values, 0).astype(np.float32), sigma)
+        den = blur(known.astype(np.float32), sigma)
+        return num / np.maximum(den, 1e-6)
+
+    fine = mean(tau, smooth_km)
+    ratio = np.clip(fine / np.maximum(mean(np.where(known, fine, 0), mean_km), 1e-3), 0.25, 4)
+    return np.where(known, ratio, 0).astype(np.float32)
+
+
+def veil_optical_depth(top, tau, deg, thin_tau=0.4, max_tau=8.0, smooth_km=2.0):
+    """Optical depth of the high, thin clouds as a veil, from the retrieval alone: tops above
+    6.5 km with tau below `max_tau` (thicker ones are anvils, kept in the volume), `thin_tau`
+    where the retrieval found a high cloud without an optical thickness; smoothed over
+    `smooth_km` and weighted by the local veil fraction. The broad thin veils of photographs
+    are mostly gone from the own reflectance (the local background takes them)."""
+    high = np.isfinite(top) & (top > 6500)
+    t = np.where(np.isfinite(tau), tau, thin_tau)
+    veil = high & (t < max_tau)
+    sigma = smooth_km * 1000 / (math.radians(deg) * 6.371e6)
+    num = blur(np.where(veil, t, 0).astype(np.float32), sigma)
+    den = blur(veil.astype(np.float32), sigma)
+    return np.where(den > 1e-3, num / np.maximum(den, 1e-6), 0) * np.clip(den * 1.5, 0, 1)
+
+
+def to_patch_grid(values, meta, lat_max, lon_min, h, w, deg):
+    """A retrieval grid (cloudprops.decode) resampled (nearest) onto the patch grid."""
+    rows = (meta["lat_max"] - (lat_max - (np.arange(h) + 0.5) * deg)) / meta["deg_per_px"]
+    cols = ((lon_min + (np.arange(w) + 0.5) * deg) - meta["lon_min"]) / meta["deg_per_px"]
+    rows = np.clip(rows.astype(np.int64), 0, values.shape[0] - 1)
+    cols = np.clip(cols.astype(np.int64), 0, values.shape[1] - 1)
+    return values[rows][:, cols]
+
+
+def seen(reflectance_image, margin=3):
+    """Where a daily mosaic has data (float32 in [0, 1]): not the black of the gaps between
+    swaths, the night or a missing tile, with a soft margin of `margin` pixels off their
+    edges (their JPEG ringing is not data); holes narrower than twice the margin (the
+    shadows of small clouds on a dark sea) are data."""
+    valid = (channel_max(reflectance_image) > 0.01).astype(np.uint8)
+    if margin > 0:
+        kernel = np.ones((2 * margin + 1, 2 * margin + 1), np.uint8)
+        valid = cv2.erode(cv2.morphologyEx(valid, cv2.MORPH_CLOSE, kernel), kernel)
+        return blur(valid.astype(np.float32), margin / 1.5)
+    return valid.astype(np.float32)
+
+
+def _normalised_blur(values, weight, sigma):
+    """The weighted mean of `values` (H, W, C) around each pixel (Gaussian of `sigma` px,
+    `weight` (H, W)), and the weight there."""
+    small = max(1, int(sigma // 8))  # on a coarser grid: a wide Gaussian costs little there
+    h, w = weight.shape
+    wv = cv2.resize((values * weight[..., None]).astype(np.float32), (max(1, w // small),
+                    max(1, h // small)), interpolation=cv2.INTER_AREA)  # fmt: skip
+    ww = cv2.resize(weight.astype(np.float32), (max(1, w // small), max(1, h // small)),
+                    interpolation=cv2.INTER_AREA)  # fmt: skip
+    wv = cv2.GaussianBlur(wv, (0, 0), sigma / small)
+    ww = cv2.GaussianBlur(ww, (0, 0), sigma / small)
+    mean = wv.reshape(ww.shape + (-1,)) / np.maximum(ww, 1e-6)[..., None]
+    mean = cv2.resize(mean, (w, h), interpolation=cv2.INTER_LINEAR).reshape(h, w, -1)
+    return mean, cv2.resize(ww, (w, h), interpolation=cv2.INTER_LINEAR)
+
+
+def blend(total, keep, others, margin=3, match_px=0.0, max_offset=0.08, shares=False):
+    """The main mosaic `total` (H, W, 3) kept with weight `keep` (H, W) times where it has
+    data (its edges feathered over `margin` px), the rest filled from `others`, a list of
+    (image, weight[, preference]) where they have data: their weights (each near its own
+    seams) set how much they fill, their preferences (H, W; default 1) only how that fill is
+    shared among them (a satellite with glint or a brighter floor there is used less, but a
+    seam of the main mosaic is filled all the same); where nothing fills, the main mosaic,
+    which also keeps the weight the others leave (near a seam they share, the antimeridian's,
+    all are unsure). `match_px`: each other image first brought to the main
+    one's brightness at scales above that many pixels: their difference where both saw the
+    ground, averaged over that scale and spread into the gaps (another satellite sees the
+    sea's glint and haze from another angle: unmatched, its fills stand out as bands and
+    plates with straight edges), at most `max_offset` of reflectance. Returns (merged, share
+    taken from the others); with `shares`, also each image's share of every pixel (H, W): the
+    main one's, then the others'."""
+    main_seen = seen(total, margin)
+    keep = keep * main_seen
+    num = total * keep[..., None]
+    den = keep.copy()
+    fills, prefs, images = [], [], []
+    for entry in others:
+        other, weight = entry[0], entry[1]
+        pref = entry[2] if len(entry) > 2 else None
+        other_seen = seen(other, margin)
+        if match_px > 0:
+            both = (main_seen > 0.5) & (other_seen > 0.5)
+            if both.any():
+                diff, _ = _normalised_blur(np.where(both[..., None], total - other, 0.0),
+                                           both.astype(np.float32), match_px)  # fmt: skip
+                wide, _ = _normalised_blur(diff, other_seen, 4 * match_px)
+                near = _normalised_blur(np.ones_like(diff[..., :1]), both.astype(np.float32),
+                                        match_px)[1]  # fmt: skip
+                a = np.clip(near / 0.05, 0, 1)[..., None]  # far from any overlap: the wide
+                offset = np.clip(a * diff + (1 - a) * wide, -max_offset, max_offset)
+                other = np.clip(other + offset, 0.0, None).astype(np.float32)
+        fill = weight * (1 - keep) * other_seen
+        fills.append(fill)
+        prefs.append(fill if pref is None else fill * pref)
+        images.append(other)
+    total_fill = sum(fills) if fills else np.zeros_like(keep)
+    pref_sum = sum(prefs) if prefs else np.zeros_like(keep)
+    # the others' fill, shared out by their preferences (by their fills where none is preferred)
+    shared = []
+    for fill, pref, other in zip(fills, prefs, images, strict=True):
+        part = np.where(pref_sum > 1e-6, total_fill * pref / np.maximum(pref_sum, 1e-6),
+                        fill).astype(np.float32)  # fmt: skip
+        num += other * part[..., None]
+        den += part
+        shared.append(part)
+    fills = shared
+    # what the others do not take stays the main one's where it has data: near a seam they
+    # all share (the antimeridian's) none is sure, and normalised they took half of it
+    rest = np.clip(1 - total_fill, 0, None) * main_seen
+    num += total * rest[..., None]
+    den += rest
+    keep = keep + rest
+    share = 1 - keep / np.maximum(den, 1e-6)
+    merged = np.where(den[..., None] > 1e-3, num / np.maximum(den, 1e-6)[..., None], total)
+    out = merged.astype(np.float32), float(np.mean(share[::7, ::7]))
+    if not shares:
+        return out
+    empty = den <= 1e-3  # nothing filled: the main mosaic
+    inv = 1 / np.maximum(den, 1e-6)
+    parts = [np.where(empty, 1.0, keep * inv)] + [np.where(empty, 0.0, f * inv) for f in fills]
+    return (*out, [x.astype(np.float32) for x in parts])
+
+
+def _strip_day(strip):
+    return (datetime.fromisoformat(strip[3]) if strip and len(strip) > 3
+            else None)  # fmt: skip
+
+
+def _per_day(grid_of, path, day, strip, other):
+    """`grid_of(tle, day)` on the patch grid, that of the strip's day in its columns."""
+    from .celestrak import read
+
+    x = grid_of(read(path), day)
+    other_day = _strip_day(strip)
+    if other.any() and other_day is not None:
+        x = np.where(other[None, :], grid_of(read(path), other_day), x)
+    return x
+
+
+def glint_weight(tilt, tilt_range):
+    """1 where the sea can glint (sun glint angle under tilt_range[0] deg), 0 above
+    tilt_range[1], a smooth step between."""
+    x = np.clip((tilt_range[1] - tilt) / (tilt_range[1] - tilt_range[0]), 0, 1)
+    return (x * x * (3 - 2 * x)).astype(np.float32)
+
+
+def _dark_floor(image, block):
+    """The large-scale floor of an image's luminance: its 10th percentile over blocks of
+    `block` px, smoothed, at full size; infinite where the image has no data. The sea's glint
+    lifts it; scattered clouds hardly do."""
+    h, w = image.shape[:2]
+    stride = max(1, block // 16)  # ~16 x 16 samples a block: enough for a 10th percentile
+    n = max(1, block // stride)
+    hb, wb = max(1, h // (n * stride)), max(1, w // (n * stride))
+    sub = image[: hb * n * stride : stride, : wb * n * stride : stride]
+    lum = np.where(channel_max(sub) > 0.01, luma(sub), np.inf).astype(np.float32)
+    values = np.sort(lum.reshape(hb, n, wb, n).transpose(0, 2, 1, 3).reshape(hb, wb, n * n), -1)
+    count = np.isfinite(values).sum(-1)
+    k = np.clip((0.1 * (count - 1)).astype(np.int64), 0, n * n - 1)
+    low = np.take_along_axis(values, k[..., None], -1)[..., 0]
+    low = np.where(count > 0, low, 10.0).astype(np.float32)
+    low = cv2.GaussianBlur(low, (0, 0), 1.0)
+    return cv2.resize(low, (w, h), interpolation=cv2.INTER_LINEAR)
+
+
+def merge_seams(total, rows, cols, size, lat_max, lon_min, deg, day, tle, merge_tiles,
+                merge_tles, seam_km, strip=None, first=0, span=1.0,
+                glint_tilt=(14.0, 28.0), glint_penalty=0.95, dark_scale=0.02):  # fmt: skip
+    """The day's mosaic with its seams and its gaps filled from other VIIRS of the same day.
+    Within `seam_km` of a seam of the main mosaic its weight falls smoothly to 0 and the others
+    fill in, each weighted by its own distance to its seams. The clouds move ~30 km between the
+    passes, so the blend is a soft band instead of a straight cut. Where the main mosaic has no
+    data (the gaps between its swaths near the equator), the others fill it alone. Returns the
+    merged reflectance, the share taken from the others and where the sea can glint
+    (`glint_weight` of each image's pass geometry, `seams.glint_tilt_grid`, blended as the
+    images are)."""
+    from .seams import glint_tilt_grid, seam_km_grid
+
+    h, w = total.shape[:2]
+    # with a strip of another day: its columns take that day's seams and its other satellites
+    other = np.repeat(strip_columns(strip, first, len(cols), span), size)[:w]
+
+    def weight(path):
+        x = _per_day(lambda t, d: seam_km_grid(t, d, lat_max, lon_min, h, w, deg), path, day,
+                     strip, other)  # fmt: skip
+        x = np.clip(x / seam_km, 0, 1)
+        return (x * x * (3 - 2 * x)).astype(np.float32)
+
+    def can_glint(path):
+        tilt = _per_day(lambda t, d: glint_tilt_grid(t, d, lat_max, lon_min, h, w, deg), path,
+                        day, strip, other)  # fmt: skip
+        return glint_weight(tilt, glint_tilt)
+
+    folders = list(strip[4]) if strip and len(strip) > 4 else [None] * len(merge_tiles)
+    glints = [can_glint(path) for path in [tle, *merge_tles]]
+    # a fill is taken from the satellites that saw no glint there first (in a gap of the main
+    # mosaic, another's glint drew a grey band with straight edges)
+    others = [(reflectance(assemble(folder, rows, cols, size,
+                                    None if folder_other is None
+                                    else (folder_other, strip[1], strip[2]), first, span)),
+               weight(path), (1 - glint_penalty * glint).astype(np.float32))
+              for folder, path, folder_other, glint in zip(merge_tiles, merge_tles, folders,
+                                                           glints[1:], strict=True)]  # fmt: skip
+    km_px = deg * 111.2
+    # and from the darkest at large scale: glint the geometry missed (near the antimeridian
+    # the pass drawn is not always the one predicted) lifts an image's floor
+    block = max(8, round(30.0 / km_px))
+    floors = [_dark_floor(img, block) for img in [total, *(o[0] for o in others)]]
+    lowest = np.minimum.reduce(floors)
+    # where the main mosaic sees a clear sea (a low floor), a fill brighter at large scale (its
+    # glint) fills less: a seam on a clear sea hardly shows (the sea does not move between the
+    # passes), the other's glint would; under clouds (a high floor, which also changes with
+    # the time of each pass) the others fill (a seam across a cloud deck is a plate with
+    # straight edges)
+    clear_sea = np.clip((0.12 - floors[0]) / 0.06, 0, 1)  # where the main mosaic's floor is low
+    others = [(img, wt * (1 - clear_sea * (1 - np.exp(-np.clip(f - floors[0], 0, None)
+                                                       / dark_scale))),
+               pref * np.exp(-np.clip(f - lowest, 0, None) / dark_scale))
+              for (img, wt, pref), f in zip(others, floors[1:], strict=True)]  # fmt: skip
+    del floors, lowest
+    merged, share, parts = blend(total, weight(tle), others, margin=max(3, round(10.0 / km_px)),
+                                 match_px=80.0 / km_px, shares=True)  # fmt: skip
+    glint = sum(part * g for part, g in zip(parts, glints, strict=True))
+    return merged, share, glint.astype(np.float32)
+
+
+def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terrain=None,
+                cloud_props=None, cloud_props_date=None, tle=None, merge_tiles=(),
+                sea_ice_tiles=None, sea_ice_conc=None,
+                merge_tles=(), strip=None, day=None, extras=True, fits=None,
+                **options):  # fmt: skip
+    """Build a patch over `box` (lat_min, lat_max, lon_min, lon_max) from the day's tiles in
+    `tiles_dir` (<layer>/<date>/<level>) into `output`; `clear_tiles`: the Blue Marble tiles
+    (same grid); the other inputs optional (see the module docstring). `strip`: (tiles of
+    another day, the seam's longitude, "east" or "west", that day ISO, its tiles of the
+    `merge_tiles` satellites): that side of the seam from that day (`seams.day_seam`); the day's
+    cloud retrievals are not used there. `options`: the settings of DEFAULTS. `extras`: also
+    write the cloud-retrieval maps and the terrain (not needed for the global layer). `fits`:
+    a fits.npz of another build (the global layer's) whose mappings of the Blue Marble onto
+    the day, deep ocean and sea-ice colours are used instead of fitting them on this box: the
+    blocks of a tiled product then agree at their edges. Every build writes its own fits.npz.
+    Returns the patch.json dict."""
+    o = {**DEFAULTS, **options}
+    unknown = set(options) - set(DEFAULTS)
+    if unknown:
+        raise TypeError(f"unknown options {sorted(unknown)}")
+    tiles_dir, output = Path(tiles_dir), Path(output)
+    level = int(tiles_dir.name)
+    day = datetime.fromisoformat(day or tiles_dir.parent.name)
+    todo, span = tiles(box, level)
+    rows = sorted({r for r, _ in todo})
+    cols_total = round(360 / span)
+    first = math.floor((box[2] + 180) / span)
+    cols = [c % cols_total for c in range(first, math.floor((box[3] + 180) / span) + 1)]
+    size = int(o["tile_px"])  # texel of span / size degrees
+    deg = span / size
+    if size < 512 and o["scale_blocks"]:
+        # a coarser patch: the background and glint blocks keep their ground size (~15 and
+        # ~125 km), not their pixel count (the glint of each swath would stay as grey bands)
+        for key, least in (("block", 4), ("glint_block", 16)):
+            if key not in options:
+                o[key] = max(least, round(o[key] * size / 512))
+    lat_max = 90.0 - rows[0] * span
+    lat_min = 90.0 - (rows[-1] + 1) * span
+    lon_min = -180.0 + first * span
+    lon_max = lon_min + len(cols) * span
+
+    def mosaic(strip_x):
+        """The day's reflectance (merged across its seams) with the strip `strip_x`."""
+        t = reflectance(assemble(tiles_dir, rows, cols, size, strip_x, first, span))
+        if merge_tiles:
+            return merge_seams(t, rows, cols, size, lat_max, lon_min, deg, day, tle,
+                               merge_tiles, merge_tles, o["seam_km"], strip_x, first, span,
+                               o["glint_tilt"])  # fmt: skip
+        return t, None, None
+
+    total, seam_fraction, can_glint = mosaic(strip)
+    h, w = total.shape[:2]
+    # the junction of the two days' mosaics: a ramp over `strip_blend_tiles` x 2 tiles on the
+    # other day's side of it (only there are both days' tiles: the other day's are downloaded
+    # on its side alone), the day's mosaic extended across it (their clouds a day apart: a soft
+    # change on the night side, where the junction lies, instead of a straight cut that the
+    # moonlit clouds showed)
+    band = 2 * int(o["strip_blend_tiles"])
+    if strip and band > 0:
+        edge_lon = -180.0 + round((float(strip[1]) + 180.0) / span) * span
+        east = (strip[2] if len(strip) > 2 else "west") == "east"
+        lon_px = lon_min + (np.arange(w) + 0.5) * deg
+        x = (lon_px - edge_lon + 180.0) % 360.0 - 180.0  # deg east of the junction
+        x = x if east else -x  # into the other day's side
+        a = np.clip(x / (band * span), 0.0, 1.0)
+        if np.any((a > 0) & (a < 1)):
+            shift = band * span * (1 if east else -1)
+            this_day = (strip[0], float(strip[1]) + shift, *strip[2:])  # the day, extended
+            a = (a * a * (3 - 2 * a)).astype(np.float32)[None, :, None]
+            total = ((1 - a) * mosaic(this_day)[0] + a * total).astype(np.float32)
+    if can_glint is None:
+        can_glint = np.ones((h, w), np.float32)
+    # the columns of another day's strip: the day's cloud retrievals are not of those clouds
+    from_strip = np.repeat(strip_columns(strip, first, len(cols), span), size)[:w]
+    if not merge_tiles and tle:
+        from .seams import glint_tilt_grid
+
+        can_glint = glint_weight(_per_day(
+            lambda t, d: glint_tilt_grid(t, d, lat_max, lon_min, h, w, deg), tle, day, strip,
+            from_strip), o["glint_tilt"])
+    b = o["block"]
+    hb, wb = h // b, w // b
+    blocks = total[: hb * b, : wb * b].reshape(hb, b, wb, b, 3)
+    low = np.percentile(blocks, o["background_percentile"], axis=(1, 3)).astype(np.float32)
+    del blocks
+    low = cv2.erode(low, np.ones((3, 3), np.uint8))  # minimum over 3 x 3 blocks
+    low = cv2.GaussianBlur(low, (0, 0), 1.5)
+    background = cv2.resize(low, (w, h), interpolation=cv2.INTER_LINEAR)
+    # the large-scale background: the sun glint of the VIIRS geometry, a wide smooth band
+    # brighter than clear ocean (whole cloud decks are brighter and keep the small-scale one)
+    g = o["glint_block"]
+    hg, wg = h // g, w // g
+    if hg == 0 or wg == 0:
+        raise ValueError(f"the box is smaller than one glint block ({g} px)")
+    large = np.percentile(total[: hg * g, : wg * g].reshape(hg, g, wg, g, 3), 10, axis=(1, 3))
+    large = cv2.GaussianBlur(large.astype(np.float32), (0, 0), 1.0)
+    large = cv2.resize(large, (w, h), interpolation=cv2.INTER_LINEAR)
+    lum_large = luma(large)
+    # how much the large-scale low percentile looks like glint: in glint_range, with soft
+    # edges `glint_soft` wide (a hard threshold on the blocks' interpolated values drew
+    # polygons with straight edges, bright inside and dimmed outside, across cloud decks)
+    soft = o["glint_soft"]
+    lo, hi = o["glint_range"]
+    glint = (np.clip((lum_large - lo) / soft + 0.5, 0, 1)
+             * np.clip((hi - lum_large) / soft + 0.5, 0, 1) * can_glint)  # fmt: skip
+    del lum_large, can_glint
+    props_box = [lat_max - h * deg, lat_max, lon_min, lon_min + w * deg]
+    props_box = [x + d for x, d in zip(props_box, (1e-6, -1e-6, 1e-6, -1e-6), strict=True)]
+    if cloud_props:
+        # a uniform grey deck is as bright and smooth as the glint: where the day's cloud
+        # retrieval sees cloud over most of the glint block, it is cloud
+        from .cloudprops import decode
+
+        cot, meta = decode(Path(cloud_props) / CLOUD_COT / cloud_props_date / "6",
+                           Path(cloud_props) / "colormaps" / f"{COLORMAPS[CLOUD_COT]}.xml",
+                           props_box)  # fmt: skip
+        retrieved = np.isfinite(to_patch_grid(cot, meta, lat_max, lon_min, h, w, deg))
+        retrieved &= ~from_strip[None, :]
+        del cot
+        cloud = cv2.blur(retrieved.astype(np.float32), (g, g))
+        glint *= np.clip((o["glint_max_cloud"] - cloud) / soft + 0.5, 0, 1)
+        del retrieved, cloud
+    # under a whole deck the blocks' low percentile is the cloud itself: outside the glint the
+    # clear background over water is at most a hazy ocean
+    gw = glint[..., None]
+    background = (gw * np.maximum(background, large)
+                  + (1 - gw) * np.minimum(background, o["ocean_background_max"]))  # fmt: skip
+    del large, gw
+    own = np.clip((total - background) / np.clip(1 - background, 0.1, None), 0, 1)
+    output.mkdir(parents=True, exist_ok=True)
+    # over land the darkest nearby pixel is not the surface: the cloud-free Blue Marble,
+    # mapped onto this day's reflectance, is the clear background pixel by pixel; its maximum
+    # over 3 x 3 pixels keeps a misregistration of bright edges out of the clouds
+    clear = assemble(clear_tiles, rows, cols, size, coding="srgb")
+    water = water_mask(clear)
+    land = ~water
+    # the mappings of the Blue Marble onto the day, on the pixels the day saw: where it saw
+    # nothing (the polar night, a gap) the day is black, and the Blue Marble's ice white there
+    # pulled the land's gain below zero
+    saw = channel_max(total) > 0.01
+
+    def fitted(region):
+        return region & saw if np.count_nonzero(region & saw) >= 1000 else region
+
+    fixed = None if fits is None else dict(np.load(fits))
+    if fixed is not None:
+        mapping, water_map = fixed["mapping"], fixed["water_map"]
+        land_fit = fixed["land_fit"].tolist()
+    else:
+        mapping, land_fit = clear_mapping(clear, total, fitted(land))
+        water_map, _ = clear_mapping(clear, total, fitted(water))
+    lat = lat_max - (np.arange(h) + 0.5) * deg
+    surface_land = np.stack([mapping[clear[..., c], c] for c in range(3)], axis=-1)
+    comp_ok = mix = comp = comp_white = None
+    composite_fraction = None
+    if clear_composite:
+        # the month's clear-sky VIIRS where enough days saw it and it is not a cloud seen every
+        # day (bright and grey); the Blue Marble mapping elsewhere, with a gradual switch
+        comp = reflectance(assemble(clear_composite, rows, cols, size))
+        days = assemble_days(clear_composite, rows, cols, size)
+        sat_c = saturation(comp)
+        lum_c = luma(comp)
+        comp_ok = (days >= o["composite_min_days"]) & ~((lum_c > 0.32) & (sat_c < 0.12))
+        # what the composite sees bright and grey (ice, snow, a cloud every day), None where
+        # too few days saw it
+        comp_white = np.where(days >= o["composite_min_days"],
+                              (lum_c > o["ice_composite_luminance"])
+                              & (sat_c < o["ice_composite_saturation"]), -1).astype(np.int8)
+        comp_ok = cv2.erode(comp_ok.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+        mix = cv2.GaussianBlur(comp_ok.astype(np.float32), (0, 0), o["composite_feather"])
+        mix = mix[..., None]
+        surface_land = mix * comp + (1 - mix) * surface_land
+        del days, sat_c
+        if terrain:
+            # inland water (above sea level) is drawn with the clear days' own colour, as land;
+            # the sea stays water (its glint); `lake_dark` keeps lakes darker than it as water
+            z = terrain_patch(terrain, lat_max, lon_min, h, w, deg)
+            inland = water & (z > 1) & comp_ok & (lum_c > o["lake_dark"])
+            inland = cv2.dilate(inland.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+            water &= ~inland
+            land = ~water
+            del z, inland
+        composite_fraction = float(comp_ok[land][::7].mean()) if land.any() else 0.0
+        del lum_c
+    rb = cv2.dilate(surface_land, np.ones((3, 3), np.uint8))
+    own_land = np.clip((total - rb) / np.clip(1 - rb, 0.1, None), 0, 1)
+    del rb
+    # what the day and the background disagree on over clear land stays coloured; clouds are
+    # grey. The day is smoothed over its JPEG blocks (their chroma noise inside white clouds
+    # read as coloured terrain)
+    smooth = cv2.GaussianBlur(total, (0, 0), 3.0)
+    sat = saturation(smooth)
+    del smooth
+    s0, s1 = o["land_saturation"]
+    own_land *= np.clip((s1 - sat) / (s1 - s0), 0, 1)[..., None]
+    del sat
+    own = np.where(land[..., None], own_land, own)
+    ice = np.zeros(land.shape, bool)
+    if o["ice"]:
+        # true colour cannot tell clouds from the ice under them, and the land's single
+        # mapping of the Blue Marble (gain ~0.6) stops short of the ice's white: the ice was
+        # taken for cloud. Ice is surface, with no cloud of its own. The Blue Marble (a summer)
+        # still draws patches of snow that melt in other years: the month's composite must
+        # see it white too; where too few days saw it, the polar Blue Marble alone
+        bm = srgb_decode(clear.astype(np.float32) / 255)
+        bm_sat = saturation(bm)
+        polar = np.broadcast_to((np.abs(lat) >= o["ice_lat"])[:, None], land.shape)
+        confirmed = polar if comp_white is None else np.where(comp_white >= 0, comp_white == 1,
+                                                              polar)  # fmt: skip
+        ice = (land & confirmed & (luma(bm) > o["ice_luminance"])
+               & (bm_sat < o["ice_saturation"]))  # fmt: skip
+        del bm, bm_sat, confirmed
+        own = np.where(ice[..., None], 0.0, own)
+    del own_land
+    # water: shallow seas and sediment are background too, as their excess over the deep
+    # ocean on the local background
+    deep_code = ([int(x) for x in fixed["deep_code"]] if fixed is not None
+                 else [int(np.median(clear[..., c][water])) if water.any() else 0
+                       for c in range(3)])  # fmt: skip
+    rb_water = np.stack([water_map[clear[..., c], c] - water_map[deep_code[c], c]
+                         for c in range(3)], axis=-1)  # fmt: skip
+    rb_water = background + cv2.dilate(np.maximum(rb_water, 0), np.ones((3, 3), np.uint8))
+    sea_ice = np.zeros(water.shape, bool)
+    if sea_ice_tiles is not None:
+        # sea ice seen by the day's MODIS: surface, not cloud (the Blue Marble draws it as water)
+        from .cloudprops import mask
+        from .gibs import SEA_ICE_LEVEL
+
+        grid, meta = mask(sea_ice_tiles, props_box, SEA_ICE_LEVEL)
+        sea_ice = to_patch_grid(grid, meta, lat_max, lon_min, h, w, deg)
+        del grid
+        grow = int(o["sea_ice_grow_px"])
+        if grow > 0 and sea_ice.any():
+            kernel = np.ones((2 * grow + 1, 2 * grow + 1), np.uint8)
+            sea_ice = cv2.dilate(sea_ice.astype(np.uint8), kernel) > 0
+        sea_ice &= water
+    # the sea ice's reflectance on the day, per hemisphere: a low percentile of the day over
+    # what MODIS saw clear (the clouds that drifted over it since only brighten)
+    sea_ice_rgb = {}
+    fit_ice_rgb = {}  # the colours this build used (fits.npz)
+    ice_rgb = np.empty((h, 1, 3), np.float32)
+    for name, hemisphere in (("north", lat >= 0), ("south", lat < 0)):
+        day_on = sea_ice & hemisphere[:, None] & saw
+        if fixed is not None:
+            rgb = np.asarray(fixed[f"ice_rgb_{name}"], np.float32)
+        else:
+            rgb = (np.percentile(total[day_on], o["sea_ice_percentile"], axis=0)
+                   if np.count_nonzero(day_on) >= 1000
+                   else np.array(o["sea_ice_reflectance"]))  # fmt: skip
+        fit_ice_rgb[name] = np.asarray(rgb, np.float32)
+        ice_rgb[hemisphere] = rgb
+        if (sea_ice & hemisphere[:, None]).any() or sea_ice_conc:
+            sea_ice_rgb[name] = [round(float(x), 4) for x in rgb]
+    # the day's concentration from microwaves (through the clouds): under the clouds the
+    # background is the ice, not the dark sea (the ice was taken for cloud where MODIS did
+    # not see it); below 15 % (the extent's threshold) open water
+    conc = np.zeros(water.shape, np.float32)
+    if sea_ice_conc:
+        from .seaice import concentration_grid
+
+        conc = concentration_grid(sea_ice_conc, lat_max, lon_min, h, w, deg)
+        conc = np.where(water & (conc >= 0.15), conc, 0.0).astype(np.float32)
+    conc = np.maximum(conc, sea_ice.astype(np.float32))
+    rb_water = conc[..., None] * ice_rgb + (1 - conc[..., None]) * rb_water
+    own_water = np.clip((total - rb_water) / np.clip(1 - rb_water, 0.1, None), 0, 1)
+    own = np.where(water[..., None], own_water, own)
+    own = np.where(sea_ice[..., None], 0.0, own)  # MODIS saw it clear
+    del rb_water, own_water, background
+    # water surface: the Blue Marble's shading of shallow seas relative to its deep ocean (the
+    # median of the water), in linear light, on a clear ocean's reflectance
+    lin = srgb_decode(clear.astype(np.float32) / 255)
+    deep = (np.asarray(fixed["deep"], np.float32) if fixed is not None
+            else np.array([np.median(lin[..., c][water]) if water.any() else 1.0
+                           for c in range(3)], np.float32))  # fmt: skip
+    surface_water = np.minimum(np.array(o["ocean_reflectance"], np.float32)
+                               * lin / np.maximum(deep, 1e-4), 0.15)  # fmt: skip
+    bm_land = np.array(o["land_gain"], np.float32) * lin + np.array(o["land_offset"], np.float32)
+    surface_land = bm_land if comp_ok is None else mix * comp + (1 - mix) * bm_land
+    ice_fit = None
+    ice_table = None
+    if ice.any():
+        # the ice's own mapping onto the day (its lower envelope: clouds over it only
+        # brighten), on the pixels the day saw; a fixed gain where too few or implausible
+        ice_seen = ice & (channel_max(total) > 0.05)
+        surface_ice = None
+        if fixed is not None:
+            if fixed["ice_table"].size:
+                ice_table = fixed["ice_table"]
+                surface_ice = np.stack([ice_table[clear[..., c], c] for c in range(3)], axis=-1)
+        elif ice_seen.sum() >= 1000:
+            table, ice_fit = clear_mapping(clear, total, ice_seen)
+            white = table[255]
+            if np.all((white > 0.5) & (white <= 1.0)):
+                surface_ice = np.stack([table[clear[..., c], c] for c in range(3)], axis=-1)
+                ice_table = table
+            else:
+                ice_fit = None
+        if surface_ice is None:
+            surface_ice = o["ice_fallback_gain"] * lin
+        surface_land = np.where(ice[..., None], surface_ice, surface_land)
+        del ice_seen, surface_ice
+    del lin, comp, mix, bm_land, comp_white
+    surface_water = conc[..., None] * ice_rgb + (1 - conc[..., None]) * surface_water
+    surface_full = np.where(land[..., None], surface_land, surface_water)
+    del surface_land, surface_water
+    encoded = (srgb_encode(surface_full) * 255 + 0.5).astype(np.uint8)
+    cv2.imwrite(str(output / "surface.png"), encoded[..., ::-1])
+    np.savez(output / "fits.npz", mapping=mapping, water_map=water_map,
+             land_fit=np.asarray(land_fit, np.float64), deep_code=np.asarray(deep_code),
+             deep=deep, ice_table=np.zeros(0) if ice_table is None else ice_table,
+             **{f"ice_rgb_{k}": v for k, v in fit_ice_rgb.items()})  # fmt: skip
+    del surface_full, encoded
+    land_fraction = float(land[::7, ::7].mean())
+    ice_fraction = float(ice[::7, ::7].mean())
+    sea_ice_fraction = float(sea_ice[::7, ::7].mean())
+    sea_ice_conc_fraction = float((conc[::7, ::7] > 0).mean())
+    del conc
+    if terrain and extras:
+        relief = terrain_patch(terrain, lat_max, lon_min, h, w, deg)
+        relief[water] = 0.0  # water stays flat
+        np.save(output / "terrain.npy", relief.astype(np.float16))
+        del relief
+    del clear
+    columns = None
+    if cloud_props and (extras or o["tops"]):
+        from .cloudprops import decode
+
+        props = []
+        for layer in (CLOUD_TOP, CLOUD_COT):
+            grid, meta = decode(Path(cloud_props) / layer / cloud_props_date / "6",
+                                Path(cloud_props) / "colormaps" / f"{COLORMAPS[layer]}.xml",
+                                props_box)  # fmt: skip
+            grid = to_patch_grid(grid, meta, lat_max, lon_min, h, w, deg)
+            # the strip of another day: that day's retrieval where it was downloaded
+            other = (Path(cloud_props) / layer / strip[3] / "6") if strip and len(strip) > 3 \
+                else None  # fmt: skip
+            if other is not None and from_strip.any() and other.exists():
+                grid_o, meta_o = decode(other, Path(cloud_props) / "colormaps"
+                                        / f"{COLORMAPS[layer]}.xml", props_box)  # fmt: skip
+                grid_o = to_patch_grid(grid_o, meta_o, lat_max, lon_min, h, w, deg)
+                grid[:, from_strip] = grid_o[:, from_strip]
+                del grid_o
+            else:
+                grid[:, from_strip] = np.nan  # another day's clouds there
+            props.append(grid)
+        luma_own = luma(own)
+        r_own = np.clip(luma_own, 0.02, 0.9)
+        tau_own = 2 * r_own / ((1 - 0.85) * (1 - r_own))
+        top_m, thick_m, cirrus = cloud_columns(props[0], props[1], luma_own > 0.03, deg, tau_own)
+        if o["tops"]:
+            top_s, thick_s = smooth_columns(top_m, thick_m, luma_own, deg, o["tops_smooth_km"])
+            f = 1 if extras else int(o["tops_downsample"])
+            if f > 1:
+                size_f = (max(1, w // f), max(1, h // f))
+                top_s = cv2.resize(top_s, size_f, interpolation=cv2.INTER_AREA)
+                thick_s = cv2.resize(thick_s, size_f, interpolation=cv2.INTER_AREA)
+            np.save(output / "tops.npy", top_s.astype(np.float16))
+            np.save(output / "thick.npy", thick_s.astype(np.float16))
+            del top_s, thick_s
+        if not extras:  # the global layer: the retrieval's other maps are the patches'
+            columns = {"tops": bool(o["tops"]),
+                       "top_km_p10_50_90": (np.percentile(top_m[luma_own > 0.03], [10, 50, 90])
+                                            / 1000).round(2).tolist()
+                       if (luma_own > 0.03).any() else None}  # fmt: skip
+            del props, top_m, thick_m, cirrus, luma_own, r_own, tau_own
+    if cloud_props and extras:
+        np.save(output / "cirrus.npy", cirrus)
+        veil_tau = veil_optical_depth(props[0], props[1], deg)
+        np.save(output / "veil_tau.npy", veil_tau.astype(np.float16))
+        np.save(output / "cot.npy", cot_texture(props[1], deg).astype(np.float16))
+        halo = veil_halo(props[0], deg, o["veil_halo_km"], o["veil_halo_tau"])
+        np.save(output / "veil_halo_tau.npy", halo.astype(np.float16))
+        del halo, thick_m
+        columns = {"retrieved_fraction": float(np.isfinite(props[0][::7, ::7]).mean()),
+                   "veil_fraction": float((veil_tau[::7, ::7] > 0.05).mean()),
+                   "cirrus_fraction_of_clouds": float(cirrus[::7, ::7].sum()
+                                                      / max(1, (luma_own[::7, ::7] > 0.03).sum())),
+                   "top_km_p10_50_90": (np.percentile(top_m[luma_own > 0.03], [10, 50, 90])
+                                        / 1000).round(2).tolist()
+                   if (luma_own > 0.03).any() else None}  # fmt: skip
+        del props, top_m, cirrus, veil_tau
+    # clouds are white: the own colour keeps at most +-`own_chroma` of its luminance (per
+    # channel, (R - Rb) / (1 - Rb) drew coloured specks where one channel nearly matched)
+    lum_own = luma(own)[..., None]
+    own = lum_own + np.clip(own - lum_own, -o["own_chroma"] * lum_own, o["own_chroma"] * lum_own)
+    del lum_own
+    encoded = (srgb_encode(own) * 255 + 0.5).astype(np.uint8)
+    cv2.imwrite(str(output / "own.png"), encoded[..., ::-1])
+    own_luma = luma(own)
+    from .. import __version__
+
+    meta = {
+        "box_deg": {"lat_min": lat_min, "lat_max": lat_max, "lon_min": lon_min,
+                    "lon_max": lon_max},
+        "shape": [h, w], "deg_per_px": deg, "level": level, "day": day.date().isoformat(),
+        "source": str(tiles_dir), "tiles": len(rows) * len(cols),
+        "stretch_assumed": {"in": STRETCH_IN.tolist(), "out": STRETCH_OUT.tolist(),
+                            "full_scale_reflectance": 1.1},
+        "settings": {k: list(v) if isinstance(v, tuple) else v for k, v in o.items()},
+        "strip": None if not strip else {"tiles": str(strip[0]), "lon": float(strip[1]),
+                                         "side": strip[2] if len(strip) > 2 else "west",
+                                         "day": strip[3] if len(strip) > 3 else None},
+        "glint_fraction": float((glint[::7, ::7] > 0.5).mean()),
+        "own_luminance": {f"p{q}": float(np.percentile(own_luma[::7, ::7], q))
+                          for q in (50, 75, 90, 99)},
+        "encoding": "own reflectance and clear surface, sRGB transfer, 8 bits",
+        "clear_tiles": str(clear_tiles), "land_fraction": land_fraction,
+        "land_mapping_rgb": mapping[::16].tolist(), "land_fit_gain_offset": land_fit,
+        "ice_fraction": ice_fraction, "ice_fit_gain_offset": ice_fit,
+        "sea_ice": str(sea_ice_tiles) if sea_ice_tiles else None,
+        "sea_ice_fraction": sea_ice_fraction, "sea_ice_reflectance": sea_ice_rgb,
+        "sea_ice_concentration": [str(x) for x in sea_ice_conc] if sea_ice_conc else None,
+        "sea_ice_concentration_fraction": sea_ice_conc_fraction,
+        "clear_composite": str(clear_composite) if clear_composite else None,
+        "composite_land_fraction": composite_fraction,
+        "terrain": str(terrain) if terrain else None,
+        "cloud_props": str(cloud_props) if cloud_props else None,
+        "seams": None if seam_fraction is None else {
+            "merged": [str(x) for x in merge_tiles], "seam_km": o["seam_km"],
+            "share_from_others": seam_fraction},
+        "cloud_columns": columns,
+        "attribution": ATTRIBUTION + "; NASA Earth Observatory Blue Marble"
+                       + ("; NOAA NCEI ETOPO 2022" if terrain else ""),
+        "command": sys.argv, "orbital_earth": __version__,
+    }  # fmt: skip
+    (output / "patch.json").write_text(json.dumps(meta, indent=1) + "\n")
+    return meta
