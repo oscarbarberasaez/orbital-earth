@@ -1,0 +1,131 @@
+# Data
+
+The repository holds no data. The tools of `orbital_earth.data` download public inputs for a
+date of your choice and build products from them:
+
+- the **global product**: the whole Earth at ~2.6 km, the renderer's background everywhere;
+- the **tiled product**: the whole Earth at the imagery's full ~490 m, in blocks on disk that
+  the renderer loads around each view (a moving camera, a whole orbit);
+- **patches**: regional products at up to ~490 m, built for the ground a fixed set of cameras
+  sees (a smaller download and build than the tiled product when the cameras stay put).
+
+## Sources and licences
+
+| Input | Source | Used for | Licence and attribution |
+|---|---|---|---|
+| VIIRS Corrected Reflectance true colour, NOAA-21, NOAA-20, S-NPP (daily, GIBS level 7, ~490 m) | NASA EOSDIS GIBS (WMTS EPSG:4326) | clouds of the day; seams merged from the three satellites | NASA open data; acknowledge "NASA EOSDIS Global Imagery Browse Services (GIBS)" |
+| VIIRS true colour of the days around the date (one satellite) | NASA EOSDIS GIBS | clear-sky composite: the land surface without clouds | as above |
+| Blue Marble Next Generation (static, level 7) | NASA EOSDIS GIBS / NASA Earth Observatory | land and water masks, surface where the composite has no clear day | NASA open data; acknowledge NASA Earth Observatory (R. Stöckli et al.) |
+| VIIRS NOAA-20 Cloud Top Height and Cloud Optical Thickness (daily, level 6 of the "1km" set) | NASA EOSDIS GIBS | cirrus veil, texture of the cloud decks, glint test | NASA open data, as above |
+| ETOPO 2022 30 arc-second surface elevation (GeoTIFF, ~1.6 GB) | NOAA NCEI | relief shading of the land; inland water | public domain; cite doi:10.25921/fd45-gt74 |
+| Two-line elements of NOAA-21, NOAA-20 and S-NPP | CelesTrak | the seams between the passes of a daily mosaic | CelesTrak terms of use (data from the US Space Force catalogue) |
+| MODIS Terra Sea Ice extent (daily, level 4, ~4 km) | NASA EOSDIS GIBS | sea ice seen under a clear sky: surface, not cloud; its reflectance on the day | NASA open data, as above |
+| OSI SAF sea-ice concentration OSI-401-d (daily, 10 km polar stereographic NetCDF, ~17 MB a day) | EUMETSAT OSI SAF (thredds.met.no) | sea ice under the clouds (passive microwaves) | CC BY 4.0; acknowledge "EUMETSAT OSI SAF", doi:10.15770/EUM_SAF_OSI_NRT_2004 (OSI SAF flags this SSMIS product's inputs as unstable and recommends the AMSR2 one, OSI-408-a) |
+| NOAA GFS analyses, 1°, u, v and geopotential height at 925–150 hPa and the wind 10 m above the ground, every 6 h around the date (byte ranges of the GRIB2 files, ~16 MB a day) | NOAA Open Data Dissemination on AWS (noaa-gfs-bdp-pds) | the wind that moves the clouds to a product's instant (`data.winds`, `data.advect`); the sea's roughness for the sun glint (wind10.npy) | NOAA open data; acknowledge "NOAA Global Forecast System"; decoding needs `eccodes` |
+| VIIRS Black Marble 2016 (annual night lights, level 5, ~100 MB) | NASA EOSDIS GIBS / NASA Black Marble | city lights of the night side | NASA open data; acknowledge NASA Black Marble |
+| VIIRS S-NPP Day/Night Band at-sensor radiance (one moonless night, level 5, ~6 MB) | NASA EOSDIS GIBS | calibration of the Black Marble's visualisation in nW cm⁻² sr⁻¹ (`data.lights.calibrate`) | NASA open data, as above |
+
+NASA's and NOAA's data are free to use. Keep the attributions with images or products made from
+them.
+
+## Layout
+
+    <root>/gibs/<layer>/<date>/<level>/<row>_<col>.jpg|png    GIBS tiles
+    <root>/gibs/colormaps/<name>.xml                           colormaps of the cloud retrievals
+    <root>/clear/<layer>/<first>_<last>/                        clear-sky composite
+    <root>/etopo/etopo2022-30s-surface.npy                      relief (decoded)
+    <root>/tle/<SATELLITE>.txt                                  two-line elements
+
+## Getting the inputs for a date
+
+The `download` command prints the number of tiles and an estimate of the size, then asks
+before it starts. A whole day of one VIIRS satellite is ~460 MB. A month of days for the
+clear composite is ~14 GB.
+
+    orbital-earth download --data D:/earth --date 2026-09-22
+    orbital-earth clear    --data D:/earth --date 2026-09-22
+    orbital-earth terrain  --data D:/earth
+
+`--what` selects the inputs
+(`viirs,bluemarble,cloudprops,sea-ice,sea-ice-conc,night-lights,clear-days,etopo,tle,winds`),
+`--box` restricts the tiles to a region (lat_min lat_max lon_min lon_max), and `--clear-span`
+sets the days of the composite (default: the calendar month of the date). `--at UTC` adds, with
+`viirs`, the strip of the next or the previous day that a render at that instant needs (below).
+
+Notes:
+
+- A daily mosaic holds at each longitude the afternoon pass (13:30 local) of that local date,
+  from 1:30 UTC at +180° to 1:30 UTC of the next day at −180°: a jump of a day at the
+  antimeridian. It cannot be removed, only moved: `globe --at UTC` (and `download --at UTC`)
+  takes the next day's mosaic east of the longitude where it is 1:30 local at that instant (or
+  the previous day's west of it), so each longitude shows the pass nearest the render and the
+  jump falls on the night side (`seams.day_seam`). For a render at 22:20 UTC on the date: the
+  next day east of 47.5° E, ~170 MB a satellite.
+- CelesTrak serves current elements. The ground tracks of these sun-synchronous satellites hold
+  to a few km over weeks, so recent elements serve for a date a few weeks back. For older dates,
+  use elements of that epoch.
+- The polar night and the gaps between swaths are black in a daily mosaic. There the clouds
+  are missing and the surface comes from the composite and the Blue Marble.
+
+## Building the products
+
+    orbital-earth globe --data D:/earth --date 2026-09-22 --at 2026-09-22T22:20:00Z --output D:/earth/globe-2026-09-22
+    orbital-earth tiles --data D:/earth --date 2026-09-22 --at 2026-09-22T22:20:00Z --globe D:/earth/globe-2026-09-22 --workers 6 --output D:/earth/tiles-2026-09-22
+    orbital-earth patch --data D:/earth --date 2026-09-22 --box 9 36 -175.5 -144 --output D:/earth/patch-hawaii
+    orbital-earth scene-patch --data D:/earth --date 2026-09-22 --views views.json --output D:/earth/patch-scene
+
+| Product | Size on disk | Build (CPU) | Peak RAM |
+|---|---|---|---|
+| global, 15360 × 7680 (~2.6 km) | 280 MB | 6.5–9.5 min | 23 GB |
+| tiled, 81920 × 40960 (~490 m) in 3200 blocks of 4.5° | 18 GB | 25–30 min (6–7 processes, i7-14700KF) | ~6.5 GB a process |
+| patch, 7680 × 6656 (~490 m, 34° × 29°) | 620 MB | 2.3 min | 10 GB |
+
+The tiled product is built in boxes of 8 × 8 GIBS tiles (18°) with a tile of margin around each
+(the builders' neighbourhood operations see the same ground on both sides of a box's edge),
+with the global product's fits (the mappings of the Blue Marble onto the day, the deep ocean's
+and the sea ice's colours: every box agrees with its neighbours) and its wind field (the
+renderer moves the clouds by it). A box takes ~40 s in one process; an interrupted build
+resumes, skipping the boxes whose blocks exist. Give each process ~6.5 GB of memory.
+
+`scene-patch` picks the box from the cameras: the ground under every 16th pixel of every view,
+plus a margin of 1°. It also picks the resolution. The full ~490 m is used if the box fits in
+90 Mpx; otherwise each tile is read at fewer pixels. A view of the whole disc from
+geostationary orbit comes out at ~2 km.
+
+## What the builders do
+
+The builders undo the GIBS true-colour enhancement. They take each pixel's own cloud
+reflectance against its clear background, r = (R − Rb) / (1 − Rb):
+
+- over water, the background is a local low percentile plus the sun glint;
+- over land, it is the clear-sky composite or the Blue Marble mapped onto the day.
+
+The clear surface they write is:
+
+- on land, the composite or the Blue Marble;
+- on water, a clear ocean shaded like the Blue Marble's shallow seas.
+
+The sun glint is taken as background only where the satellite's geometry lets the sea glint:
+the angle of the sea facet that would mirror the Sun into the satellite of the pass drawn
+there, from its orbital elements, under ~14–28° (`seams.glint_tilt_grid`; on the images the
+clear sea's brightness peaks at that angle 0 and falls to the background by 15–20°). Each test
+is a soft step: a hard threshold on the blocks' brightness drew polygons with straight edges
+across cloud decks.
+
+Optionally, the builders also:
+
+- merge the seams between passes from the other two VIIRS. Within 60 km of a predicted seam,
+  and in the gaps between swaths, the others fill in:
+  - brought to the main mosaic's brightness where both saw the ground;
+  - shared out among them by preference: a satellite whose geometry shows no glint there and
+    whose large-scale floor is darkest first (another's glint in a gap drew grey bands with
+    straight edges); the preferences share the fill, they do not shrink it (a seam across a
+    cloud deck stayed as a plate with straight edges);
+  - filling less where the main mosaic sees a clear sea and they are brighter (a seam on a
+    calm sea hardly shows, their glint would);
+- blend the junction of two days' mosaics (the strip of another day, see above) over two
+  tiles on the other day's side instead of cutting it: their clouds a day apart, a soft change
+  on the night side instead of a straight line that moonlit clouds showed;
+- add the relief and the cloud-retrieval maps.
+
+The docstring of `orbital_earth/data/patch.py` gives the details.

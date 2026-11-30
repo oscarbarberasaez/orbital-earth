@@ -1,0 +1,432 @@
+# The model
+
+orbital-earth traces one or more rays per pixel from the camera against the WGS84
+ellipsoid, on the GPU with PyTorch.
+
+The ellipsoid is rendered as the sphere of the equatorial radius a, in a space stretched by
+a / b along the polar axis: the stretch maps the ellipsoid onto that sphere exactly. The
+camera, its rays and the Sun's direction are carried into that space. There a point's
+latitude β is the ellipsoid's parametric latitude, and the textures are read at the geodetic
+latitude atan2((a / b) sin β, cos β). Path lengths, heights and cosines are distorted by at
+most a / b − 1 = 0.34 % (an independent check, rays cut with the true ellipsoid in float64 from
+LEO to GEO, recovered the ground point within 0.1 mm and its geodetic latitude within 1e-10°).
+Quantities exponential in height are distorted more: the optical depth along a ray grazing the
+limb is off by up to −1 % at 45° latitude and −2 % near the poles (tangent heights 20–40 km).
+`shape="sphere"` renders the sphere of radius a without the stretch.
+
+Check: under a camera 400 km above 45° N looking down with a 1° field, an edge of the texture
+at 45° geodetic latitude crosses the image centre. On the sphere it falls ~0.19° (~21 km) away,
+out of the image. Each ray gathers four things:
+
+- the light of the clear surface;
+- the light of the clouds, as a volume;
+- the light of a two-dimensional cirrus veil;
+- the scattered light of the air in front of all of them.
+
+The global product supplies the surface and the clouds everywhere. Inside a patch's box, the
+patch replaces them.
+
+## Units
+
+The radiance unit is set by the camera model (`radiometry.CameraModel`). A Lambertian surface of
+albedo *a*, lit by the Sun at normal incidence and seen through no air, has radiance
+*k_rgb · a*, so the solar irradiance is *π k_rgb*. Every output is linear in *k_rgb*.
+
+The default camera has the linear sRGB (Rec. 709) channels of the CIE 1931 observer:
+- the Sun is a 5772 K blackbody: *k_rgb* = (1.110, 0.976, 0.912), luminance 1;
+- the daylight white balance is the inverse of that colour normalised to green, (0.879, 1,
+  1.070). A sunlit white cloud then comes out neutral.
+
+To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the same light
+(`fit_k_rgb`). The Isaac example does this.
+
+## Surface
+
+- **Albedo.** The clear surface of the global product (or of the patch) is read from a texture
+  pyramid at the ray's ground footprint, which is band-limited.
+- **Land.** Inside a patch, the land is shaded by its relief. The ETOPO slopes give the
+  cosine to the Sun; 20 % of the flat ground's light is kept as skylight.
+- **Water.** It is detected as dark and blue, and gets a Cox–Munk sun glint: mean square slope
+  0.003 + 0.00512 W for the wind speed W 10 m above the sea. A global product built for an
+  instant (`globe --at`) with the day's GFS winds carries that instant's wind (wind10.npy,
+  1° cells); otherwise W = 7 m/s everywhere. The width and the peak of the glint follow the
+  local wind: at 4 m/s instead of 7 its lobe is ~20 % narrower, and the tail an oblique view
+  sees 30° from the mirror direction (facets tilted 15°) is half as bright, 40° away ~5 times
+  fainter.
+- **Light on the ground.** It is the direct beam plus the forward-scattered light of the air,
+  exp(−(τ_abs + τ_R/2 + (1 − F) τ_aer)/μ0) (Iqbal 1983), with F = 0.84.
+
+## Atmosphere
+
+- **Rayleigh.** Vertical optical depths 0.061, 0.106 and 0.197 at the channels' effective
+  wavelengths (~620, 540 and 465 nm), scale height 8 km.
+- **Aerosol.** A marine boundary layer (τ ≈ 0.08 at 550 nm over 1.2 km) and a free-tropospheric
+  background (+0.04 over 4 km), with a Henyey–Greenstein phase of g = 0.8 and single-scattering
+  albedo 0.93, the same in every channel by default. The background gives the orange band of the
+  twilight limb. `aerosol="dust"` selects mineral dust: τ ≈ 0.35 at 550 nm over 2 km, Ångström
+  exponent 0.3, single-scattering albedo 0.97 / 0.95 / 0.91 in R / G / B, g = 0.73 (AERONET
+  desert dust climatology). Explicit settings (`aerosol_angstrom`, `aerosol_ssa`, the
+  coefficients at the green channel) override the preset.
+- **Ozone.** The Chappuis band (300 DU) with a tent profile around 25 km.
+- **Single scattering.** Each view ray takes 32 mid-point samples. The transmittance to the
+  Sun is integrated in 16 samples, crowded towards the point, along the refracted ray. The
+  bending is found by bisection.
+- **Higher orders.** All of them come from the isotropic multiple-scattering transfer table of
+  Hillaire (2020), with two refinements:
+  - *the aerosol's forward peak counts as unscattered* (delta scaling, Joseph et al. 1976,
+    with an isotropic remainder). The table spreads the light of every scattering evenly over
+    the sphere; an aerosol of g = 0.8 sends most of it on within ~20° of its way. So the
+    higher orders scatter σ_s (1 − g) of the aerosol, and, consistently, the sunlight reaching
+    each point of the march and the light on its way from it to the camera are extinguished by
+    σ_t − g σ_s; so is an extended source seen through the air (the ground, clouds, city
+    lights: its light scattered within a few degrees blurs it by tens of metres). The solar
+    disc keeps the full extinction. Checked against a backward Monte Carlo of the same
+    atmosphere seen from 420 km (written independently; Sun at 30° and 60°, views at 0–65°
+    in three azimuths, ground albedo 0, 0.05 and 0.15; `tests/data/mc_toa.json`): the
+    top-of-atmosphere radiance errs by −3.5 to −4.3 % on average whatever the albedo (18 % at
+    worst: red, a view at 65° towards a Sun at 60°). Without the scaling it erred by +16 %
+    over a black ground and −1 % over 0.15 (the aerosol's excess offset a ground term too
+    small); with the scaling in the table alone, by −9 to −12 %. The table's azimuth
+    independence and its coarse quadrature (24 steps per direction) remain;
+  - *the second order's ground is the local one.* The table is linear in the ground's albedo,
+    so its ground part is kept apart and scaled, per ray, by the albedo around where the ray
+    meets the ground: the clear surface under the clouds' own reflectance r, r + (1 − r) A,
+    on 0.375° cells (~40 km). Over the sea (A ≈ 0.05) the path radiance is lower and over a
+    desert (A ≈ 0.3) higher than with the Earth's mean 0.15, which is kept for rays that miss
+    the ground (the limb, space) and for the clouds' own lighting.
+- **The Sun.** The Earth hides the solar disc gradually; the disc has a linear limb darkening;
+  grazing rays are refracted, so a setting Sun is flattened and reddened.
+
+## Clouds
+
+**Shape.** Over permanent ice and snow (land the Blue Marble draws bright and grey and the
+month's clear composite also sees bright and grey; poleward of 60° the Blue Marble alone where
+the composite saw too little) and over the sea ice the day's MODIS saw there are no clouds of
+the data: the ice is surface. Elsewhere, the clouds' own reflectance *r* is the VIIRS day with
+the clear background removed: r = (R − Rb)/(1 − Rb), where over the sea ice under the day's clouds
+(its OSI SAF concentration c) Rb = c × the ice's reflectance + (1 − c) × the sea's. From it come:
+
+- the coverage: a smooth step of *r* over 0.03–0.08;
+- the optical depth: two-stream inversion, τ = 2r/((1 − g)(1 − r)) with g = 0.85;
+- a colour within ±5 % of grey.
+
+Every cloud is a column with tapered top and base, standing on the day's retrieved cloud top
+(VIIRS NOAA-20 Cloud Top Height) with a geometric thickness from the ISCCP classes of its top
+and optical thickness (deep convection nearly to the ground, a thin cirrus 1.5 km, a low cloud
+at most its top less 300 m). Tops and thicknesses are spread over the clouds the retrieval
+missed and smoothed over 5 km, each texel weighted by its cloud cover, so that a jump of the top
+is a slope over a few km, not a wall (`data.patch.smooth_columns`); the global layer's maps are
+4 × coarser (~10 km). Where the product has no tops (or with `real_tops=False`), every cloud is
+2 km thick with its top at 2 km, as before. The GIBS colour scale of the retrieval stops at
+12 km: higher tops (tropical towers reach 15–17 km) are drawn at 12 km.
+
+- on the global layer, a fractal value noise frays its coverage below the 2.6 km texel;
+- inside a patch, the clouds are the data's (~490 m).
+
+Each ray marches only below the highest cloud near its path (the tops max-filtered over
+~±40 km, sampled at 33 points along it), not through the shell of the world's highest cloud, so
+low clouds keep the steps of a low shell where no storm stands near (`clouds._shell`).
+
+**Motion.** A daily mosaic shows each cloud when the satellite passed over it. A global product
+built for an instant (`globe --at`) moves every cloud from its pass's time to that instant
+along the wind of its steering height, 400 m below its top (half the thickness for thinner
+clouds; the heights of atmospheric motion vectors fit best 30–50 hPa below the top, Velden &
+Bedka 2009): backward trajectories (midpoint rule, steps ≤ 3 h) on a ~20 km grid through the
+NOAA GFS analyses (1°, 925–150 hPa, every 6 h, interpolated in time and between the levels'
+geopotential heights), iterated so that each cloud is traced back to its own pass's time
+(`data.advect`, `data.winds`). A cloud system moves as one: the steering heights are smoothed
+over 100 km and the winds over 2° (with each texel's own height the texture tore where low and
+high clouds lie side by side, and over hours the wind's small-scale shear drew it into threads,
+which real clouds outlive by regenerating). The clear surface does not move.
+
+Check (independent review), NOAA-21 moved to the times NOAA-20 saw the same clouds (44–56 min
+later or earlier), in 339 tiles of ~250 km in six regions (tropics, mid-latitudes, the southern
+jet): the observed shift has a median of 26.5 km; after the move the median vector error is
+7.1 km with the default smoothing (5.0 km with each texel's own height and the raw wind,
+21 km with a zonal-mean wind), at a 3.9 km test resolution. Moved 9 h, the raw field folds or
+tears 15–27 % of the texture outside the tropics, the smoothed one 0.2–1.3 %. Hours away the
+wind's own error dominates (~100–140 km at 12 h). Against displacements along the
+GFS winds themselves over 12 h at 250 hPa this errs by ~100–140 km (median), where a zonal
+climatology errs by ~500 km and not moving the clouds by ~750 km. Clouds do not grow, decay or
+form: over more than a few hours convective clouds would be elsewhere or gone.
+
+**Shading.** The ray marches through the cloud shell in 64 jittered steps:
+
+- each stretch's optical depth is the column's exact one between its end heights;
+- the source term decays with the self-shadowing of the transport optical depth (1 − g)τ and
+  is integrated in closed form;
+- it is normalised so that a thick slab reflects *C μ0*;
+- the clouds get the skylight (not reddened) and the sunlight through the air above them.
+
+The ground and the air under a cloud are shaded by the cloud's two-stream transmission.
+
+**Relief at a low Sun.** Inside a patch, a height field (r(τ) times 2 km, textured by the
+retrieved optical thickness on bright decks) shades the cloud tops by their slope and casts
+soft shadows along the Sun's azimuth.
+
+**Cirrus.** The retrieval's thin high clouds (and a halo of 40 km around high clouds) form a
+two-dimensional ice veil at 10 km. It is smoothed along its streaks and given synthetic
+filaments oriented by the data. It brightens what lies below it and dims the sunlight on the
+ground. The veil is a function of the place, not of the patch it is computed in: its noises
+are read at the texels' coordinates on the global grid, its filaments in eight fixed
+directions mixed by the local streak direction, and every smoothing is local (no wrap at a
+patch's edges, no mean over the patch). Two patches over the same ground draw the same fibres
+there (tested: `test_the_cirrus_veil_is_a_function_of_the_place_not_of_the_patch`).
+
+**Full resolution where the camera looks** (`EarthRenderer(..., tiles=...)`). With a tiled
+product the renderer assembles, for each view, a patch of the blocks around the ground the
+view needs at full resolution (footprints under twice the global layer's texel): a box of
+4 × 4 blocks (18°) with a block of margin around it (the veil's smoothings, up to ~3°, see
+real ground beyond what is drawn), the clouds moved by the product's wind field to its
+instant. A new patch is assembled only when the needed ground leaves the current box, every
+~100–150 s of a low orbit; `prefetch(camera, when)` assembles the next one in a thread while
+frames render. The patch's share is not its box: it is 1 on the ground the current view needs
+(its focus, recomputed every frame), falls to 0 over 1.5° outside it, and fades from a
+footprint of the global layer's texel (2.6 km) to twice that, where the global layer is as
+fine as the pixels (the patch read finer than its pixels shimmered). Both follow the camera
+smoothly, so a patch replaces another with nothing changing where either is seen: the same
+frame rendered with the patches before and after a switch differs in 0.0–0.1 % of its pixels
+(22.7 % before these changes, the "pop" of a whole region at each switch).
+
+## Night side
+
+The night side has three sources of light:
+
+- **City lights.** They come from the NASA Black Marble 2016 composite (the global product's
+  `lights.png`). The composite's lights are warm white over a stylised bluish Earth, so the
+  linear red less 0.6 × the blue keeps the lights and removes the ground. The composite is a
+  visualisation: against the radiance the day/night band measured on a moonless night
+  (2026-09-13, Europe and the United States, `data.lights.calibrate`), it saturates early, at
+  ~12 nW cm⁻² sr⁻¹ (median 8, upper quartile 17; 12 % of the lit pixels, suburbs and city
+  centres alike), and below that rises as v^0.5–0.85 (taken as 8 v^0.85 nW). The saturated
+  value is ~9·10⁻⁷ of the luminance of a white Lambertian panel square to the Sun (~350 lm W⁻¹
+  in the band). City centres brighter than that are lost in the composite: they render as
+  plateaus. The lights are seen through the clouds and the air.
+- **Moonlight.** It is a second pass of the whole model lit by the Moon. The Moon's direction and
+  distance come from the Astronomical Almanac's low-precision formulae (checked on the 2026
+  lunar and solar eclipses, < 1°). Its irradiance is 2.5·10⁻⁶ of the Sun's at full Moon and mean
+  distance, dimmed with the phase by Allen's law and with the distance squared. Its colour is
+  slightly redder than the Sun's. The pass runs only when some ground in view is at night with
+  the Moon up.
+- **Airglow.** A layer of volume emission at 95 km (Gaussian, σ = 5 km), green (mostly the
+  557.7 nm line of atomic oxygen, outside the sRGB gamut, so desaturated), with a zenith
+  radiance of ~400 rayleigh of visible emission (~1.9·10⁻⁹ of the white panel). Integrated
+  along each ray, it is ~45 times brighter at the limb (the analytic value is a unit test); a
+  ray grazing the lower air sees only the near crossing of the layer, the far one being lost
+  in the air. At the limb it is ~1 % of a saturated city: invisible in an exposure for the
+  cities, a green band in one many times longer, as in the long exposures taken from the ISS.
+  Above it, the red lines of atomic oxygen (630.0 and 636.4 nm, ~150 rayleigh, 1.7·10⁻¹⁰ of
+  the white panel at the zenith) in a thick layer at 250 km (σ = 40 km): a diffuse red glow
+  above the green band. Its intensity varies by several times with the ionosphere; this is a
+  typical value.
+
+The automatic exposure of a night scene is set for the city lights (`look.NIGHT_WHITE`, their
+saturated value): it never opens up further, so a moonlit night stays dark, as a night
+photograph from orbit does, instead of being brought up to the brightness of a day. A longer
+exposure is `to_srgb(..., exposure=k)`.
+
+Against an ISS photograph of north-western Europe at night (iss070e075895, measured on its
+published JPEG decoded as sRGB): with this exposure no city burns (0 % of the lit pixels at the
+clip; the photograph 0.6 %) and the airglow is a faint line, as in the photograph. The lit
+pixels' median is 0.23 of their 99th percentile against the photograph's 0.07, and they are
+fewer (5 % of the lower image against 23 %): the composite's 2 km blur and its saturation flatten
+the cities, and the curve's toe crushes the faintest. The airglow's brightness against the
+cities cannot be checked this way: in the photograph a lit pixel is a lamp-lit street at a few
+hundred metres, here an average over 2 km.
+
+## Earthshine
+
+`EarthRenderer.environment` traces a ray per pixel of an equirectangular map, from a point
+(typically the target), through the same model, without the solar disc. Its layout is
+`frames.latlong_directions`: row 0 is the zenith of the map's axes, the centre column looks
+along +X and the azimuth decreases to the right.
+
+At night the map also holds the city lights, the airglow and the Earth lit by the Moon.
+
+Checks (unit tests), on a uniform grey Earth with no air 400 km up, against a direct quadrature
+of L cos θ cos θ′ / d² over the sphere:
+
+- the Sun over the sub-point, a plate facing the Earth: within 0.5 %;
+- the Sun 45° from the zenith towards the north-east, plates facing east, west, north, south and
+  down (a turned or mirrored map would swap their light): within 1 %;
+- the Sun exactly on a pixel centre above the horizon: that pixel is black (no solar disc);
+- at night, lights at their saturation everywhere: π L (R / (R + h))² on a plate facing the
+  Earth, within 1 %.
+
+The Isaac Sim example lights a panel facing down and each horizontal direction turned away from
+the Sun with the map as a dome, against the map's irradiance. RTX's `UsdPreviewSurface` diffuse
+is weighted, relative to normal incidence, by (1 − F(θ))/(1 − F0) with Schlick's F, F0 = 0.04
+(measured on Isaac Sim 6.1 for roughness 0, 0.5 and 1: 0.968, 0.877, 0.615 and 0.367 at 60, 70,
+80 and 85°, the formula's values to the third decimal). Under a uniform dome the panel gives
+the cosine-weighted mean of that weight, 20/21: a calibration that took it for 1 left the dome
+5 % too bright (a panel facing the Earth, lit near normal incidence, measured +3.5 to +5 %).
+With the weight in the calibration and in the prediction: within −2.3 to +1.4 % on every face
+(a mirror of the dome would change them by 25–67 % at the tested scene). An independent review
+calibrated on the uniform dome seen directly (no material): the same intensity within 0.08 %,
+and at normal incidence and view RTX's diffuse is exactly a/π, so k_rgb is E_sun/π in HdrColor
+radiance. The residual is RTX's dome lighting: under a coloured dome a panel loses 1–4 % per
+channel (the dome seen directly keeps its colour exactly), ~±3 % per channel. RTX's diffuse
+weight depends on the larger of the incidence and viewing angles, w(max(θi, θv)), not on their
+product (measured within 0.3 %, a little lower when both are grazing).
+
+## Sunlight at a point in space (eclipses)
+
+`Atmosphere.sunlight` integrates the limb-darkened solar disc over the apparent directions of
+arrival at a point above the air. A direction whose line passes the Earth's centre at r_t ahead
+of the point carries the light of the true direction bent towards the Earth by
+2 × the horizon refraction × exp(−(r_t − R)/8 km), dimmed by the optical depth of the whole
+line through the air; below the surface it is blocked. Radiance is kept along a ray, so the
+flattening of the refracted disc dims it too. Full sun and the deep umbra are exact without the
+integral. Checks: without air, the visible share of the disc cut by the limb (within 0.01); with
+air, full sun 1.6° above the limb, a bluish phase through the ozone's Chappuis band then
+reddening, light refracted into the geometric umbra, and a monotonic sunset.
+
+## Camera look
+
+`look.camera_look` divides by an exposure white and the white balance, then applies:
+
+- a soft toe;
+- glare: a bloom, and veiling-glare wings for the Sun;
+- 18 % vignetting in the corners;
+- the ACES filmic curve, then sRGB.
+
+The automatic exposure (`look.earth_white`) works as follows:
+
+- it meters the median of the lit background to mid-grey;
+- it is capped at 1.45 times a white proportional to the Sun's cosine at the ground, so a
+  sunlit overcast stays white;
+- it is spared for a wide band of saturated colour (twilight).
+
+The white balance is by default "daylight", so sunlit clouds come out neutral white.
+`CameraModel(white_balance="auto")` balances each image instead, as a camera's automatic white
+balance does: the median colour of the lit background (its brightest 70 %, the target left
+out) becomes neutral. It is closer to astronauts' photographs of hazy, oblique views. In those
+views Rayleigh path radiance is up to ~2/3 of the blue light, and a camera on automatic
+balance removes most of that cast. The price is that clouds are no longer exactly white.
+
+**Sequences** (`look.plan_exposure`, `look.sequence_meter`, `examples/render_orbit.py`).
+A video's exposure is planned over the whole sequence from a fast metering pass of every frame
+(metered on the WGS84 ground alone: the limb's glow and a rising Sun do not set it), not
+followed frame after frame: the whites' log2 are smoothed by a centred Gaussian of 2 frames
+(no lag: a camera that follows its metering left dusks black and dawns burnt). The brightest
+3 % of a frame stays below twice its white, so a dusk's lit band keeps the exposure until it
+is small. The night is held at a white of 2e-6 (moonlit clouds below the white, the cities
+seen; darker than a still's night of 9e-7, where the airglow shows). Between day and night the
+exposure follows only part of the darkening: the whites' log2 drop *t* (0 at day, 1 at night)
+is rendered as *t*^1.3 (`dusk`), so a twilight 6 EV darker than the day shows as a deepening
+blue instead of noon in blue; day and night keep their exposures, with no jump.
+
+These constants were fitted on the geometries of International Space Station photographs:
+desert, sea, overcast and twilight scenes. The automatic exposure is a convenience, an aesthetic
+choice; for physical images use a camera in manual mode (below).
+
+**A camera in manual mode** (`look.photo_look`, `EarthRenderer.to_srgb(..., settings=...)`)
+renders as a camera with an exposure time t, f-number N and ISO S would: the exposure
+E = L t S / N² of each pixel's luminance L (cd m⁻²; a white panel square to the Sun is
+133 000 / π cd m⁻²) through a camera response, nothing fitted to the image. The responses are
+ISO 12232's standard output sensitivity ("iso": 18 % grey at E = 10/q, q = 0.65, linear) and
+the one fitted to NASA's catalogue JPEGs of ISS photographs below ("iss-catalogue-jpeg-20260922",
+provisional).
+
+**Validation against ISS photographs** (`examples/validate_iss.py`, `validate_iss_report.py`):
+37 photographs of 2026-09-22, the day of the data: every one of that day taken with a focal
+length up to 290 mm in daylight (Nikon Z 9, 50–290 mm, 1/640 s, f/14–22, ISO 500–640, shutter
+priority; NASA's 640 px catalogue JPEGs; the other ~1470 are 400 and 1120 mm close-ups), each
+from its catalogue page (time, ISS nadir, altitude, the photo centre estimated by machine
+learning) and its EXIF. The camera's pose is found by matching the photo to an environment map
+rendered from the ISS at that instant (the colour log(blue/red) for the region, then its edges
+and the limb; for the telephotos, around the direction to the catalogue's centre, on a map of
+8192 columns); the two 95 mm photographs failed (consecutive photographs of one scene gave
+incompatible poses) and are left out. On the 35 others (five scenes: the Tibesti and the Nile
+obliquely, the Sahara at nadir, the Nile delta and the Mediterranean, the Levant coast from
+Syria, the Levant coast and the Dead Sea at 78–290 mm), each pixel's rendered luminance with
+the photo's own settings, E = L t S / N², is compared with the photo's luminance:
+
+- what it tests: the exposure's scaling with t S / N² (1.66 stops across the photographs) and,
+  weakly, the radiance across scenes (the rendered luminances span only 1.8 stops);
+- with one response fitted to all (log-linear, γ = 0.74, 18 % grey at E = 7.55) the photos'
+  offsets have a standard deviation of 0.17 stops; each scene evaluated on a response fitted to
+  the four others, 0.24 stops (from −0.38 to +0.56); two photographs of one scene at f/14 and
+  f/22 differ by up to ~0.4 stops: the exposure holds to ~0.2–0.5 stops, not better;
+- absolute: the fitted 18 % grey sits 1.0 stop below ISO 12232's (15.4): the catalogue JPEGs
+  render brighter than the standard and/or the rendered radiance is low; JPEGs cannot tell them
+  apart. The slope of the response (0.74 on all the blocks, 0.76 on the land alone) is not the
+  sRGB-decoded JPEG's of a linear camera either: the camera's tone curve and the render's
+  contrast are confounded;
+- the open sea against the land beside it (`--globe`: the blocks of open water in the
+  product, cloud-free in the photo, against the land blocks, through the response fitted on
+  the land): in the 10 photographs that show it the rendered sea is still brighter than the
+  photographs by a median of 0.22 stops (0.05–0.51; 1.0 in one 290 mm view of 59 blocks).
+  The changes of this release to the scattering and to the glint lowered it by 0.3–0.35 stops
+  (the Nile delta's Mediterranean: from 0.45 to 0.15; the Levant coast seen from Syria: from
+  0.83 to 0.48). That residual depends on the response's slope below the
+  land's luminances, which JPEGs leave uncertain. The Levant coast seen from Syria lies ~20°
+  from the mirror direction of the Sun, where the Cox–Munk glint of the 4 m/s GFS wind is
+  bright; the photographs show none there. On the Dead Sea (facets tilted ~8° from the mirror
+  direction) they show the glint in sharp patches, calm slicks dark and rough water ~3 times
+  as bright as the land, where the uniform Cox–Munk sea gives the whole lake ~1.3–1.4 times
+  the land's brightness: about the mean, without the patches;
+- seen in the comparisons: the Saharan dust plume of that day is missing (the model's aerosol
+  is a background one) and its densest part was taken for a white cloud.
+
+The exposure stays provisional. What would validate it further: scenes of other brightness
+(clouds, glint, low Sun, the limb) on other days, a response fitted on some days and tested on
+others, other cameras.
+
+## Declared approximations
+
+- The air and the cloud shell follow the ellipsoid through the stretch, so their heights
+  carry its 0.34 % distortion (more on optical depths at the limb, see the top).
+- Independent cloud columns, one asymmetry for every cloud, no light from below; tops and
+  thicknesses smoothed over 5 km (global maps at ~10 km); tops capped at 12 km by the data;
+  the cirrus are the veil at 10 km. The imagery is geolocated on the ground: a high cloud seen
+  off-nadir is displaced by its height × tan(view angle) (up to ~20 km), not corrected.
+- Clouds are moved by the wind to a product's instant but do not evolve; a product serves
+  renders within an hour or two of that instant (render-time motion is not applied).
+- The skylight on the surface arrives with the Sun's cosine; no polarisation; three colour
+  channels.
+- The march's sample jitter is drawn per call: images are reproducible for the same batching
+  (`chunk`, by default the memory plan's: the same budget on the same device).
+
+## Computation
+
+What the speed and the memory cost in accuracy (each measured on 1920 x 1080 views against the
+straightforward computation):
+
+- **The sunlight's transmittance** at each point of the march is read from a table of the
+  point's height and the Sun's elevation above its geometric horizon (the atmosphere is
+  spherically symmetric: nothing else enters), 256 x 1024 nodes computed exactly, dense where
+  the Sun sets: within 1e-5 on average and 2.3e-3 at worst of the integral; images within
+  ~1e-6. `Atmosphere({"sun_lut": False})` integrates it at every point instead.
+- **Kernels.** With Triton (Linux), the march's steps, the cloud volume's steps and the
+  airglow are compiled into fused kernels; the first view of a process compiles them (~15-20
+  s with PyTorch's cache warm, ~45 s the first time on a machine); compiled and eager results
+  differ in the last bits (a few pixels at cloud edges by up to ~1 %, where a ray's
+  occupancy test flips).
+- **Skipped where it cannot show:** the airglow on rays brighter than 1e-5 (the airglow
+  reaches ~1e-7 at the limb: < 1 % of those pixels); the night lights in views where no ground
+  has the Sun below ~3 deg of elevation (sunlit ground is ~1e4 times brighter than them; such a
+  view neither reads nor loads them); the clouds' occupancy test reads a 4 times coarser maximum of the coverage
+  (conservative: rays that may meet a cloud still march).
+- **Float32 marches.** The cloud and air marches run in float32. The height of a point is not
+  |x| − R (two radii of 6.4e6 m: ~0.5 m of rounding, ~0.02 optical depths in a thick cloud)
+  but (|x|² − R²)/(|x| + R) with |x|² − R² = q + d(2b + d), q = |o|² − R² from float64 and
+  b = o·r per ray: ~0.05 m. Images within 2e-5 of the float64 march, 10 % less GPU time.
+- **CUDA graphs** (`_core.graphed`, `EarthRenderer(cuda_graphs=...)`). The long loops of small
+  kernels (the cloud march's 64 steps, the air marches' 32, the shell and occupancy samples)
+  are captured once as CUDA graphs and replayed, for calls of up to ~1 M rays (the ray counts
+  padded to 8–16 sizes an octave, maps read in place, the camera and the Sun copied in at each
+  replay). The same images; a moving 256 × 256 camera 0.10 → 0.039 s a frame, 512 × 512 0.085
+  → 0.070 s (at 1080p the GPU's work outweighs the launches). They hold ~1 GB of GPU memory:
+  on by default from a 6 GB budget. A patch's box is held as tensors on the device, so a new
+  patch does not recompile the kernels (it took ~35 s a patch).
+- **Rays at a fraction of the resolution** (`render(..., scale=0.5)`): the view rendered with
+  scale² of the rays and resampled up (bicubic). The sources are no finer than ~490 m: a 1080p
+  camera at 40° from 420 km sees ~160 m a pixel, so 0.5 keeps nearly all of them. Against full
+  resolution: 0.75, 0.3–0.6 % of luminance per pixel on average (0.08 % over 4 × 4 blocks);
+  0.5, 0.6–1.4 % (0.2–0.3 %), more at the limb's sharp edge; 4 × faster at 0.5.
+- **GPU memory** (`memory.plan`): within a budget, 16-bit textures; else 8-bit sRGB ones (the
+  source images' own coding; mip levels requantised: luminance within 0.5 %, 0.03 % on
+  average); else the global layer at 1/2 (5.2 km texels) or 1/4 (10.4 km) of its
+  resolution, averaged in linear light (the clouds and the ground of the global layer then
+  blur; a patch keeps its own); the rays per call fill the rest (fewer calls, faster).

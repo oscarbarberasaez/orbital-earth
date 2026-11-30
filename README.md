@@ -1,0 +1,370 @@
+# orbital-earth
+
+[![Tests](https://github.com/oscarbarberasaez/orbital-earth/actions/workflows/tests.yml/badge.svg)](https://github.com/oscarbarberasaez/orbital-earth/actions/workflows/tests.yml)
+
+A physically based Earth seen from orbit, rendered on the GPU behind objects rendered in
+Blender, MuJoCo, NVIDIA Isaac Sim or any renderer that gives an RGBA image and a camera pose
+(see [docs/assets.md](docs/assets.md): your satellites and simulations over the Earth).
+
+Its parts:
+
+- **Clouds.** The real clouds of a chosen day, from NASA VIIRS imagery, drawn as a volume:
+  - self-shadowing and shadows on the ground;
+  - the relief of the cloud tops at a low Sun;
+  - a fibrous cirrus veil.
+- **Surface.** A clear surface: a month of cloud-free VIIRS days, the Blue Marble Next
+  Generation and the ETOPO relief.
+- **Atmosphere.** Rayleigh, aerosol and ozone, multiple scattering, the refraction of a low
+  Sun, the twilight limb and the sun glint on the sea.
+- **The Sun.** Its disc and its glare.
+- **Camera look.** An ACES curve, a daylight white balance and an automatic exposure fitted on
+  International Space Station photographs.
+
+The renderer works in absolute radiometric units tied to the light of your scene, so the Earth
+and the rendered object share one exposure. It renders a 1080p view in ~0.26 s on an RTX 5080
+(a 256 × 256 one in ~0.04 s), within a GPU memory budget you choose.
+
+[![A whole low orbit in one minute](docs/images/orbit_poster.jpg)](docs/media/orbit_1min_1080p60.mp4)
+
+*A whole orbit at 420 km and 50° of inclination in one minute (1080p, 60 fps,
+[docs/media/orbit_1min_1080p60.mp4](docs/media/orbit_1min_1080p60.mp4)): the clouds of
+2026-09-22 at the imagery's full ~490 m wherever the camera looks, the dusk, the night side
+lit by the Moon with its cities, the sunrise. Rendered with `examples/render_orbit.py`.*
+
+| | |
+|---|---|
+| ![Cumulus over the Pacific](docs/images/orbit_pacific.jpg) | ![The American West](docs/images/orbit_west.jpg) |
+| ![Sun glint on the Southern Ocean](docs/images/orbit_glint.jpg) | ![Dusk over eastern Canada](docs/images/orbit_dusk.jpg) |
+| ![Night over North Africa, moonlit, its cities](docs/images/orbit_night.jpg) | ![Sunrise](docs/images/orbit_sunrise.jpg) |
+| ![Hawaii](docs/images/hawaii.jpg) | ![Limb](docs/images/limb.jpg) |
+| ![Isaac target over the Earth](docs/images/isaac.jpg) | ![The disc from 20 000 km](docs/images/disc.jpg) |
+| [![A satellite rendered in Blender over the Earth](docs/images/blender.jpg)](docs/media/blender_demo_720p.mp4) | [![A tumbling satellite simulated in MuJoCo, seen by a chaser](docs/images/mujoco.jpg)](docs/media/mujoco_demo_720p.mp4) |
+
+*Last row: a satellite rendered in Blender (Cycles, with the Earth's light) and a tumbling
+satellite simulated in MuJoCo seen from a chaser closing in along its orbit, both composed over
+the Earth by `examples/compose.py` (click for the videos; see [docs/assets.md](docs/assets.md)).*
+
+## How it works in one paragraph
+
+Each pixel's ray is traced against the WGS84 ellipsoid on the GPU (PyTorch).
+
+- The clear surface and the clouds come from equirectangular products built from NASA GIBS
+  imagery of one day:
+  - a **global** product at ~2.6 km;
+  - a **tiled** product: the whole globe at the imagery's ~490 m in blocks, loaded around each
+    view as the camera moves (a whole orbit);
+  - or a **patch** at up to ~490 m over the ground a fixed set of cameras sees.
+- The clouds' optical depth comes from their own reflectance (two-stream inversion).
+- The ray marches through the cloud column, then through the air: single scattering along the
+  view ray, all higher orders from a precomputed table, the Sun's transmittance along the
+  refracted ray.
+
+[docs/model.md](docs/model.md) describes the physics and its declared approximations.
+[docs/data.md](docs/data.md) describes the data, their sources and licences.
+
+## Installation
+
+Python 3.10+ with PyTorch, CUDA strongly recommended. The renderer plans its GPU memory within
+a budget (see GPU memory and speed): ~6 GB at full quality for the global product and a
+51 Mpx patch, down to ~2.5 GB (~0.8 GB without the patch).
+
+    # with uv
+    uv venv && uv pip install -e ".[data]"
+    # or with pip, e.g. in Isaac Sim's Python (torch, numpy and OpenCV are already there)
+    python -m pip install -e . --no-deps
+
+The `data` extra (scipy, sgp4) is only needed to build the products (seam merging). With
+Triton installed (Linux) the long elementwise chains are compiled into fused kernels;
+otherwise they run eagerly (`ORBITAL_EARTH_COMPILE=0|1` forces it).
+
+## Quick start with a ready-made product
+
+To see a first image without downloading or building the data, take the global product of
+2026-09-22 (~2.6 km, built with `globe --at 2026-09-22T22:20:00Z`) from the
+[release](https://github.com/oscarbarberasaez/orbital-earth/releases/tag/v1.0.0):
+
+    curl -LO https://github.com/oscarbarberasaez/orbital-earth/releases/download/v1.0.0/globe-2026-09-22.zip
+    unzip globe-2026-09-22.zip
+    echo '{"over": [30, -165, 3000e3], "look_at": [15, -140], "width": 1920, "height": 1080, "hfov_deg": 50}' > camera.json
+    orbital-earth render --globe globe-2026-09-22 --camera camera.json --utc 2026-09-22T22:30:00Z --output pacific.png
+
+That is the Pacific from 3000 km. At ~2.6 km the global product suits views from that high;
+from a low orbit it blurs, and the tiled product or a patch (below) give the ground its ~490 m.
+The archive carries the attribution of its sources (`ATTRIBUTION.txt`). The sections below
+build the same product, and the full-resolution ones, for any date.
+
+## Data
+
+Nothing is downloaded at import time. Pick a date, download its inputs and build the global
+product once:
+
+    orbital-earth download --data D:/earth --date 2026-09-22      # asks before downloading
+    orbital-earth clear    --data D:/earth --date 2026-09-22      # clear-sky composite of the month
+    orbital-earth terrain  --data D:/earth                        # decode ETOPO 2022
+    orbital-earth globe    --data D:/earth --date 2026-09-22 --output D:/earth/globe-2026-09-22
+
+Then either the tiled product (the whole globe at full resolution: 18 GB, ~25 min on 6 cores)
+for cameras that move anywhere:
+
+    orbital-earth tiles --data D:/earth --date 2026-09-22 --globe D:/earth/globe-2026-09-22 --workers 6 --output D:/earth/tiles-2026-09-22
+
+or, per scene, a patch of the ground a fixed set of cameras sees:
+
+    orbital-earth scene-patch --data D:/earth --date 2026-09-22 --views views.json --output D:/earth/patch-scene
+
+For a product meant for an instant (clouds moved by the wind to it, the day's jump on the night
+side), add `--at 2026-09-22T22:20:00Z` to `download`, `globe` and `tiles`.
+
+Sizes, times and licences: [docs/data.md](docs/data.md). The inputs are NASA (GIBS: VIIRS,
+Blue Marble) and NOAA (ETOPO 2022) open data, and CelesTrak orbital elements. Acknowledge them
+in what you publish.
+
+## Usage
+
+```python
+from orbital_earth import Camera, EarthRenderer
+
+renderer = EarthRenderer("D:/earth/globe-2026-09-22", patch="D:/earth/patch-scene")
+
+# a camera 420 km above 23 N 160 W looking at 19.5 N 155.5 W, 1920 x 1080, 40 deg wide
+camera = Camera.over(23.0, -160.0, 420e3, 19.5, -155.5, 1920, 1080, 40.0)
+radiance = renderer.render(camera, "2026-09-22T22:30:00Z")   # (H, W, 3) linear float32
+image = renderer.to_srgb(radiance, camera, "2026-09-22T22:30:00Z")  # (H, W, 3) uint8
+```
+
+The Earth is the WGS84 ellipsoid: `Camera.over`, `geodetic_to_ecef` and the CLI take geodetic
+latitudes and altitudes above the ellipsoid, as GPS receivers and orbit tools give them.
+`EarthRenderer(..., shape="sphere")` renders a sphere of the equatorial radius instead.
+
+Cameras use the computer-vision convention: optical axes x right, y down, z forward, an
+intrinsic matrix `K`, and the position and rotation in ECEF or ECI (J2000). The helpers are:
+
+- `Camera.looking_at` and `Camera.over`;
+- `Camera.from_usd` for an Isaac/USD camera pose with a stage-to-ECEF transform.
+
+The Sun comes from the UTC instant; `sun=` overrides it.
+
+With the tiled product instead of a patch, each view loads the full-resolution ground it needs:
+
+```python
+renderer = EarthRenderer("D:/earth/globe-2026-09-22", tiles="D:/earth/tiles-2026-09-22")
+views = [...]                                   # (camera, when) along a trajectory
+for i, (camera, when) in enumerate(views):
+    if i + 8 < len(views):
+        renderer.prefetch(*views[i + 8])        # the patch 8 frames ahead, assembled in a thread
+    radiance = renderer.render(camera, when, scale=0.5)   # rays at half resolution: 4 x faster
+```
+
+`scale` renders the view with scale² of the rays and resamples it up: the sources are no
+finer than ~490 m, so a 1080p camera that sees ~160 m a pixel keeps nearly all of their detail
+at 0.5 (0.2–0.3 % of luminance off over 4 × 4 blocks). A new patch costs ~2 s, hidden by
+`prefetch`; patches replace each other without anything changing on screen.
+
+### Videos
+
+`examples/render_orbit.py` renders a camera on a circular orbit, looking ahead past the horizon,
+as a resumable sequence of frames and a video. Its exposure is planned over the whole sequence
+(no lag at a dusk or a dawn, a twilight darker than the day, the night held for the city
+lights: [docs/model.md](docs/model.md#camera-look)).
+
+    # a whole orbit in a minute, 1080p 60 fps (the video above: ~40 min on an RTX 5080)
+    python examples/render_orbit.py --globe D:/earth/globe-2026-09-22 --tiles D:/earth/tiles-2026-09-22 --output runs/orbit --frames 3600 --fps 60
+    # 30 s at the real speed (7.66 km/s), 4K
+    python examples/render_orbit.py ... --width 3840 --height 2160 --frames 1800 --fps 60 --step-s 0.0166667 --offset-s 680 --scale 0.5
+
+`examples/orbit_target_video.py` films the same real-speed shot with a satellite in front of the
+camera: the target flies that orbit nadir-pointing, the camera flies around it (70 deg) while
+closing in from 12 to 5 m, Blender renders it with the Earth composed in the loop, and ffmpeg
+makes the video (resumable; only the composed frames kept, ~1 MB each; the shot, the framing
+and the provenance in its docstring):
+
+    python examples/orbit_target_video.py --output runs/orbit-target --asset my_sat.blend --asset-rotation -90 0 -90 --globe ~/earth/globe --tiles ~/earth/tiles --server-python ~/venv/bin/python --video videos/orbit-target.mp4
+
+### GPU memory and speed
+
+`EarthRenderer(..., vram_gb=4)` keeps the renderer within 4 GB of GPU memory (`--vram 4` in the
+CLI); without it the budget is what is free on the device. Within the budget it takes, in
+this order, 16-bit textures; 8-bit sRGB textures (luminance within 0.5 %); the global layer at
+1/2 or 1/4 of its resolution (it blurs; a patch keeps its own); then as many rays per call as
+the rest allows, which is faster. `renderer.memory_plan` shows the choice;
+`texture_bits=8|16` and `globe_reduce=1|2|4` fix it. Measured on an RTX 5080 with the
+15360 x 7680 global product and a 51 Mpx patch, 1920 x 1080 views
+(`examples/benchmark.py`):
+
+| budget | plan (texture bits, global layer, rays per call) | peak GPU memory | day view | night view | earthshine map 2048 x 1024 |
+|---|---|---|---|---|---|
+| free (14.6 GB) | 16, full, 4 M | 5.9 GB | 0.26 s | 0.67 s | 0.54 s |
+| 6 GB | 8, full, 1.25 M (and 1.2 GB for the CUDA graphs) | 4.4 GB | 0.31 s | 0.76 s | 0.54 s |
+| 4 GB | 8, full, 0.4 M | 3.4 GB | 0.54 s | 1.25 s | 0.97 s |
+| 3 GB | 8, 1/2, 0.65 M | 2.5 GB | 0.42 s | 0.94 s | 0.80 s |
+| 2.5 GB | 8, 1/4, 0.45 M | 2.0 GB | 0.45 s | 1.08 s | 0.83 s |
+
+Smaller images cost less, down to a floor of fixed work: a moving 256 x 256 camera on the tiled
+product renders in ~0.04 s a frame (25 fps), 512 x 512 in ~0.07 s, with the CUDA graphs (on by
+default from a 6 GB budget). `render(..., scale=0.5)` renders a 1080p view in ~0.10 s.
+
+Loading the products takes ~7 s. With Triton (Linux) the first view of a process also compiles
+the kernels: ~15-20 s once PyTorch's cache is warm, ~45 s the first time on a machine.
+Without it (`ORBITAL_EARTH_COMPILE=0`, or Windows without Triton) a day view takes ~2.5 s
+and there is no compilation. Before these optimisations a day view took 9 s, a night view
+18 s and loading 59 s, at 6.4 GB.
+
+The look uses a daylight white balance by default, so sunlit clouds stay white.
+`CameraModel(white_balance="auto")` (`--white-balance auto` in the CLI) balances each image
+as a camera on automatic white balance would. Hazy, oblique views then look closer to
+astronauts' photographs.
+
+### Your objects: Blender, MuJoCo, Isaac Sim
+
+orbital-earth draws the Earth; your engine draws the satellite (or the robot, or the debris)
+with a transparent background, composed over the Earth rendered for the same camera, instant
+and light. The simulation runs outside, with its own dynamics, manoeuvres and control: every
+frame it sends a *step* (the instant, the target's position, velocity and attitude, the
+servicer's camera; `orbital_earth/steps.py`), and the engine renders that state. One example per
+engine does it, in the target's LVLH frame of the step:
+
+- `examples/blender_render_target.py` (Cycles): your asset in any format Blender imports
+  (`--asset model.glb`), the Earth's light as the world shader;
+- `examples/mujoco_render_target.py`: your MJCF or mesh (`--asset model.xml`), depth as ground
+  truth;
+- `examples/isaac_render_target.py` (RTX): a USD target (`--target-usd`).
+
+With `--steps -` an engine reads the steps on its standard input as the simulation writes them
+and answers each with the paths of what it rendered, so the simulation can run it in its loop
+(`orbital_earth.client.EngineSession`; `examples/closed_loop.py` corrects a camera's pointing
+from each image it gets back). Every step lights the scene from its own state: the Sun along the
+ephemeris, eclipsed by the Earth through the air, and the Earth's light made for that place and
+instant by `orbital-earth serve`, a server the engine starts (through WSL on Windows) and
+which works while the engine renders; with `--compose` it also renders the Earth behind every
+frame, sent to it through the pipe, its rays at half the resolution by default (the
+recommended `--compose-scale 0.5`). A step with the Earth composed takes 0.3–0.5 s at 720p and
+0.4–0.8 s at 1080p in the three engines on an RTX 5080 (docs/assets.md, §5). Without `--steps`, a scripted orbit
+with a tumbling target and an approaching camera stands in for a simulation:
+
+```
+python examples/mujoco_render_target.py --output runs/mujoco --globe ~/earth/globe-2026-09-22 \
+    --server-python ~/venv/bin/python --compose
+python examples/closed_loop.py --output runs/loop -- python examples/mujoco_render_target.py \
+    --output runs/loop --steps - --globe ~/earth/globe-2026-09-22 --server-python ~/venv/bin/python
+python examples/compose.py --run runs/mujoco --globe D:/earth/globe-2026-09-22 --tiles D:/earth/tiles-2026-09-22 --video 25
+```
+
+[docs/assets.md](docs/assets.md) explains the steps and the closed loop, the stage, the
+cameras, the light's units and the earthshine per engine, how to bring in assets, the run
+contract for your own engine, composing in the loop or afterwards, and the pitfalls.
+
+With a 5772 K light (`colorTemperature`), Isaac's channels match the default camera model to
+0.4 %.
+
+### Earthshine
+
+In low orbit the Earth lights the target's faces turned towards it with up to ~30 % of the
+Sun's irradiance. `EarthRenderer.environment` (`orbital-earth environment` in the CLI) renders
+the light arriving at a point from every direction: the Earth, its clouds and its air, without
+the solar disc. It writes an equirectangular HDR map in the units of the camera model, with a
+JSON beside it giving those units. Use it as the scene's dome light:
+
+    orbital-earth environment --globe D:/earth/globe-2026-09-22 --lat 21 --lon -157.5 --altitude-km 420 --utc 2026-09-22T22:20:00Z --output env.hdr
+
+The engine examples have these maps made in the loop for every step's state (`orbital-earth
+serve`). The Isaac example does three things with them:
+
+- it rescales the map to its light's `k_rgb`;
+- it turns the dome by 180° about Z (Isaac's latlong layout) and hides it from the camera;
+- it calibrates the dome's intensity on a grey panel under a uniform dome. RTX's
+  `UsdPreviewSurface` diffuse is not Lambertian: it is weighted by 1 − F(θ) (Schlick, F0 = 0.04)
+  even with no specular colour, which the calibration and the check take into account.
+
+On panels facing the Earth and each horizontal direction away from the Sun, the measured
+radiance matches the map's prediction within ±2.5 %. A calibration that looks at a uniform dome
+directly, with no material, gives the same intensity within 0.08 %; the residual is RTX's own:
+a panel under a coloured dome loses up to 4 % in one channel while the dome seen directly keeps
+its colour exactly, so dome lighting in RTX holds to ~±3 % per channel. RTX also weights the
+diffuse by the viewing angle: a face is w(max(θ incidence, θ view)) times a Lambertian one, so
+a face seen at 75° comes out ~23 % darker even when lit square on.
+
+The Blender example uses the map as its world shader, unturned (orbital-earth's latlong layout
+is Blender's): its `--check-earthshine` matches the map within 0.4 %. MuJoCo has no
+environment light; its example fits seven directional lights and an ambient term to each map,
+their directions chosen for that light (worst panel 8 % in daylight and at night, 1.2 % at
+sunset). See [docs/assets.md](docs/assets.md).
+
+### Eclipses
+
+`orbital_earth.sunlight(position, utc)` gives the sunlight reaching a point in space relative to
+the full Sun, per channel: 1 in full sun, 0 in the Earth's umbra, and in the penumbra the solar
+disc cut by the Earth and seen through the air (dimmed, refracted, first bluish through the
+ozone then red). Multiplied into an engine's Sun light, a target in the Earth's shadow goes
+dark. From 420 km the Sun sets through the air over ~2.4° of the orbit (~35 s).
+`orbital_earth.eclipse.sunlight_approx` is the same without PyTorch (a table of it, within 0.013),
+for the engine examples.
+
+## Validation
+
+- **Unit tests.** `pytest`; GPU tests run when CUDA is present.
+- **Reference renders.** The renderer was checked against an independent reference
+  implementation of the same model on five views: over the ocean, the Alps, a sunset, a
+  hurricane with the limb, and the whole disc from 6000 km. With identical inputs, the radiance
+  is bit-identical or within 4e-7 relative (≤ 1 sRGB level). The data builder reproduces that
+  implementation's products byte for byte.
+
+## Limits
+
+- **Clouds in time.** A global product built for an instant (`globe --at`) moves each cloud
+  with the NOAA GFS wind at its height from its pass's time to that instant. Clouds do not
+  grow, decay or form, and renders far from that instant see them as they were then.
+- **Clouds in shape.**
+  - Tops and thicknesses come from the day's VIIRS retrieval, smoothed over 5 km (~10 km on the
+    global layer) and capped at 12 km by the GIBS colour scale; the cirrus are a veil at 10 km.
+  - Independent columns: lit sides and shadows between clouds only through an approximate
+    relief term.
+  - Detail below ~490 m (patch) or ~2.6 km (global) is synthetic or absent.
+- **Ice.** Over permanent ice and snow (land that the Blue Marble and the month's clear
+  composite both see white) clouds are not separated from the ice: true colour cannot tell
+  them apart, and the ice is drawn as surface. Over sea ice (its concentration from the OSI SAF
+  microwave analysis, through the clouds) only what is brighter than the ice is cloud, so ice
+  brighter than the day's typical one reads as thin cloud, and clouds over the ice lose
+  contrast.
+- **Night side.** City lights come from the NASA Black Marble 2016 composite at ~2 km, so they
+  are of 2016 and blur into blocks below that scale; they do not light the air around them.
+  The composite saturates at ~12 nW cm⁻² sr⁻¹ (calibrated against the VIIRS radiance): city
+  centres brighter than that are flat plateaus. The moonlit Earth and the airglow (a green
+  layer at 95 km, a red one at 250 km) are physically scaled but approximate; the airglow is a
+  faint line in an exposure for the cities (5 % of a sequence's night white: nearly black in
+  the videos; 11 % of a still's).
+- **Coverage.**
+  - The polar night has no clouds.
+  - The gaps between one satellite's swaths are filled from the other two VIIRS of the day;
+    where none of them saw the ground, there are no clouds.
+  - A daily mosaic jumps by a day somewhere: at the antimeridian, or on the night side of the
+    instant a global product is built for (`globe --at`), so a product serves renders within
+    a few hours of that instant. There the two days are blended over ~4.5° (their clouds a day
+    apart overlap, softly, instead of a straight cut).
+  - The seams between a satellite's passes are filled from the other two; where all three
+    have a seam or a gap, or where only a satellite with glint saw the ground, a faint seam can
+    remain.
+- **Exposure.** The automatic exposure is an aesthetic choice fitted on a handful of
+  astronaut photographs. A camera in manual mode (`to_srgb(..., settings=...)`: exposure time,
+  f-number, ISO) is set by the camera, not the image. Against 35 ISS photographs of the data's
+  day (five scenes, mostly desert, with the Mediterranean and the Levant coast) the exposure's
+  scaling with the settings holds to ~0.2–0.5 stops out of sample; the absolute level is 1.0
+  stop off ISO 12232 for NASA's catalogue JPEGs (camera and radiance not separable from
+  JPEGs); the open sea renders ~0.2 stops brighter than the land beside it would have it
+  (0.05–0.5, uncertain with the JPEGs' tone curve). Provisional.
+- **Memory and time.** See GPU memory and speed: below ~2.5 GB of GPU memory with the global
+  product and a 51 Mpx patch (~0.8 GB with the global product alone) the renderer refuses to
+  plan; a smaller patch, or the CPU, then. With the tiled product the plan counts a patch of
+  6144² texels, a prefetched one with its sources and the CUDA graphs (on an RTX 5080: a peak
+  of ~10 GB of the 14.6 GB free); with a smaller budget it takes smaller patches
+  (`tiled_px`), and below 6 GB it leaves the graphs out.
+  The first view of a process compiles the kernels (~15-45 s, with Triton).
+
+## Citing
+
+If you use orbital-earth in your work, cite it with the data in [CITATION.cff](CITATION.cff)
+(GitHub's "Cite this repository").
+
+## License
+
+Apache-2.0 ([LICENSE](LICENSE)). The data have their own terms ([NOTICE](NOTICE),
+[docs/data.md](docs/data.md)).

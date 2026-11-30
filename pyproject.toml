@@ -1,0 +1,62 @@
+[project]
+name = "orbital-earth"
+version = "1.0.0"
+description = "A physically based Earth seen from orbit (real VIIRS clouds, atmosphere, Sun) to compose behind Blender, MuJoCo and Isaac Sim renders"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.10"
+authors = [{ name = "Óscar Barberá Sáez", email = "obs8@alu.ua.es" }]
+dependencies = [
+    "numpy>=1.24",
+    "opencv-python-headless>=4.8",
+    "pillow>=9.0",
+    "torch>=2.1",
+]
+keywords = ["earth", "rendering", "atmosphere", "clouds", "space", "blender", "mujoco", "isaac-sim", "synthetic-data"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Atmospheric Science",
+    "Topic :: Multimedia :: Graphics :: 3D Rendering",
+]
+
+[project.optional-dependencies]
+data = ["scipy>=1.10", "sgp4>=2.20", "eccodes>=2.30", "h5py>=3.8"]
+
+[project.urls]
+Homepage = "https://github.com/oscarbarberasaez/orbital-earth"
+Repository = "https://github.com/oscarbarberasaez/orbital-earth"
+Issues = "https://github.com/oscarbarberasaez/orbital-earth/issues"
+Documentation = "https://github.com/oscarbarberasaez/orbital-earth/tree/main/docs"
+
+[project.scripts]
+orbital-earth = "orbital_earth.cli:main"
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["orbital_earth"]
+
+[dependency-groups]
+dev = ["pytest>=8.0", "ruff>=0.6", "scipy>=1.10", "sgp4>=2.20"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+src = ["orbital_earth", "tests", "examples"]
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+    "gpu: needs a CUDA GPU",
+    "data: needs the downloaded inputs or built products (ORBITAL_EARTH_DATA, ORBITAL_EARTH_GLOBE)",
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["orbital_earth"]

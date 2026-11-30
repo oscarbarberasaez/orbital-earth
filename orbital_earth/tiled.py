@@ -1,0 +1,278 @@
+"""The tiled product (`data.tiles`) in the renderer: the full-resolution blocks around a view,
+assembled into a patch (`patch.Patch`) on the fly.
+
+`TiledLayer.patch_for(box)` reads the blocks covering a box of latitude and longitude (from a
+cache of decoded blocks in host memory), moves their clouds by the wind field the product
+carries (advection.npz: each texel at the product's instant reads its source where the
+satellite saw it, sampled on the GPU; the clear surface and the relief stay), and builds the
+patch exactly as a patch folder would be (`patch.patch_from_arrays`).
+
+`needed_box(...)` finds what a camera needs: the ground its pixels see with a footprint finer
+than the global layer's texel (where the global layer would blur), as a box of whole blocks
+centred on it and at most `max_px` texels on a side (the patch's memory: ~34 bytes a texel);
+`EarthRenderer` builds a new patch only when the needed part leaves the current one.
+"""
+
+import json
+import math
+import threading
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+from ._core import srgb_decode_table
+from .patch import patch_from_arrays
+
+
+class TiledLayer:
+    """The tiled product in `folder`, for the atmosphere `atm` and the clouds' asymmetry `g`."""
+
+    def __init__(self, folder, atm, g, texture_dtype=torch.float16, cache_blocks=96):
+        self.folder = Path(folder).expanduser()
+        self.index = json.loads((self.folder / "index.json").read_text(encoding="utf-8"))
+        self.atm, self.g, self.texture_dtype = atm, g, texture_dtype
+        self.deg = float(self.index["deg_per_px"])
+        self.block_deg = float(self.index["block_deg"])
+        self.block_px = int(self.index["block_px"])
+        self.rows, self.cols = int(self.index["rows"]), int(self.index["cols"])
+        self.field = None
+        if (self.folder / "advection.npz").exists():
+            f = np.load(self.folder / "advection.npz")
+            self.field = {k: f[k] for k in ("lat", "lon", "src_lat", "src_lon")}
+        self.cache = OrderedDict()
+        self.cache_blocks = int(cache_blocks)
+        self.lock = threading.Lock()
+        self.globe_lock = threading.Lock()
+        self.pool = ThreadPoolExecutor(8)  # zlib and NumPy release the interpreter's lock
+        # the patches' fading into the global layer (_core.patch_weight), set by the renderer:
+        # the global layer's texel (m) and the width of the fade around the focus (deg)
+        self.fade_m = None
+        self.feather_deg = 1.5
+
+    # --- blocks -----------------------------------------------------------------------------
+
+    def _read(self, key):
+        with self.lock:
+            if key in self.cache:
+                self.cache.move_to_end(key)
+                return self.cache[key]
+        row, col = key
+        path = self.folder / f"b{row:03d}_{col:03d}.npz"
+        if path.exists():
+            with np.load(path) as z:
+                arrays = {k: z[k] for k in z.files}
+        else:  # not built (a partial product): the global layer's, resampled
+            arrays = self._from_globe(row, col)
+        with self.lock:
+            self.cache[key] = arrays
+            while len(self.cache) > self.cache_blocks:
+                self.cache.popitem(last=False)
+        return arrays
+
+    def _globe_maps(self):
+        """The global layer's images and cloud maps (host memory, read once)."""
+        with self.globe_lock:
+            if getattr(self, "_globe", None) is None:
+                import cv2
+
+                g = Path(self.index["globe"])
+                maps = {"own": cv2.imread(str(g / "own.png"))[..., ::-1],
+                        "surface": cv2.imread(str(g / "surface.png"))[..., ::-1]}  # fmt: skip
+                for name in ("tops", "thick"):
+                    if (g / f"{name}.npy").exists():
+                        maps[name] = np.load(g / f"{name}.npy").astype(np.float32)
+                self._globe = maps
+        return self._globe
+
+    def _from_globe(self, row, col):
+        """A block of the global layer resampled to the block's grid: no relief, no cirrus
+        veil, no cloud texture (the product's maps at their neutral values)."""
+        import cv2
+
+        g = self._globe_maps()
+        px, d = self.block_px, self.block_deg
+        out = {}
+        for name, image in g.items():
+            h, w = image.shape[:2]
+            ys = (row * d + (np.arange(px) + 0.5) * d / px) / 180.0 * h - 0.5
+            xs = (col * d + (np.arange(px) + 0.5) * d / px) / 360.0 * w - 0.5
+            mx, my = np.meshgrid(xs.astype(np.float32), ys.astype(np.float32))
+            out[name] = cv2.remap(np.ascontiguousarray(image), mx, my, cv2.INTER_LINEAR,
+                                  borderMode=cv2.BORDER_WRAP)  # fmt: skip
+        out["tops"] = out.get("tops", np.full((px, px), 2000.0)).astype(np.float16)
+        out["thick"] = out.get("thick", np.full((px, px), 1000.0)).astype(np.float16)
+        for name in ("terrain", "veil_tau", "veil_halo_tau", "cot"):
+            out[name] = np.zeros((px, px), np.float16)
+        out["cirrus"] = np.zeros((px, px), bool)
+        return out
+
+    def assemble(self, r0, r1, c0, c1):
+        """The maps of block rows r0..r1 and columns c0..c1 (inclusive, columns wrapping)
+        joined into one image each."""
+        keys = [(r, c % self.cols) for r in range(r0, r1 + 1) for c in range(c0, c1 + 1)]
+        blocks = dict(zip(keys, self.pool.map(self._read, keys), strict=True))
+        names = set.intersection(*(set(b) for b in blocks.values()))
+        out = {}
+        for name in names:
+            rows = [np.concatenate([blocks[(r, c % self.cols)][name]
+                                    for c in range(c0, c1 + 1)], axis=1)
+                    for r in range(r0, r1 + 1)]  # fmt: skip
+            out[name] = np.concatenate(rows, axis=0)
+        return out
+
+    # --- the wind's displacement ---------------------------------------------------------------
+
+    def _offsets(self, lat, lon, device):
+        """The field's (source - here) in degrees at latitudes (H,) and longitudes (W,) of a
+        grid: (H, W) each, bilinear in the field's grid (longitude periodic)."""
+        f = self.field
+        dlat = (f["src_lat"] - f["lat"][:, None]).astype(np.float32)
+        dlon = (((f["src_lon"] - f["lon"][None, :]) + 180.0) % 360.0 - 180.0).astype(np.float32)
+        grid_lat, grid_lon = f["lat"], f["lon"]
+        n_lon = len(grid_lon)
+        field = torch.as_tensor(np.stack([dlat, dlon]), device=device)[None]
+        field = torch.cat([field, field[..., :1]], dim=-1)  # one column more: the wrap
+        step_lon = 360.0 / n_lon
+        i = (float(grid_lat[0]) - np.asarray(lat)) / (float(grid_lat[0]) - float(grid_lat[-1]))
+        j = ((np.asarray(lon) - float(grid_lon[0])) % 360.0) / step_lon  # in [0, n_lon)
+        gy = torch.as_tensor(2 * i - 1, dtype=torch.float32, device=device)
+        gx = torch.as_tensor(2 * j / n_lon - 1, dtype=torch.float32, device=device)
+        grid = torch.stack(torch.broadcast_tensors(gx[None, :], gy[:, None]), dim=-1)[None]
+        out = F.grid_sample(field, grid, mode="bilinear", align_corners=True,
+                            padding_mode="border")[0]  # fmt: skip
+        return out[0], out[1]
+
+    def _moved(self, arrays, box, target, device):
+        """The cloud maps of `arrays` (on the block box `box`) on the `target` box (rows, cols
+        within it) moved by the wind: each target texel reads its source."""
+        (r0, r1), (c0, c1) = target
+        lat_max, lon_min = box[1], box[2]
+        rows = torch.arange(r0, r1, device=device, dtype=torch.float64) + 0.5
+        cols = torch.arange(c0, c1, device=device, dtype=torch.float64) + 0.5
+        lat = (lat_max - rows * self.deg).cpu().numpy()
+        lon = (lon_min + cols * self.deg).cpu().numpy()
+        dlat, dlon = self._offsets(lat, lon, device)
+        h, w = arrays["own"].shape[:2]
+        # source texel coordinates in `arrays`, normalised for grid_sample (texel centres)
+        src_r = torch.as_tensor(rows, dtype=torch.float32)[:, None] - dlat / self.deg
+        src_c = torch.as_tensor(cols, dtype=torch.float32)[None, :] + dlon / self.deg
+        grid = torch.stack([(src_c / w) * 2 - 1, (src_r / h) * 2 - 1], dim=-1)[None]
+        lut = torch.tensor(srgb_decode_table(), device=device)
+        out = {}
+        for name, value in arrays.items():
+            if name in ("surface", "terrain"):  # the ground does not move
+                out[name] = value[r0:r1, c0:c1]
+                continue
+            t = torch.as_tensor(np.ascontiguousarray(value), device=device)
+            channels = []
+            # one channel at a time (a source of ~60 Mpx: its RGB at once as int64 indices and
+            # float32 took ~2.5 GB while the current patch was held)
+            for c in range(t.shape[2] if t.ndim == 3 else 1):
+                ch = t[..., c] if t.ndim == 3 else t
+                # the colour in linear light: the warp averages reflectances
+                ch = lut[ch.long()] if name == "own" else ch.float()
+                channels.append(F.grid_sample(ch[None, None], grid, mode="bilinear",
+                                              align_corners=False,
+                                              padding_mode="border")[0, 0])  # fmt: skip
+                del ch
+            moved = torch.stack(channels, dim=-1) if t.ndim == 3 else channels[0]
+            del channels
+            if name == "cirrus":
+                moved = moved > 0.5
+            elif name != "own":
+                moved = moved.half()
+            out[name] = moved
+        return out
+
+    # --- the patch of a box -------------------------------------------------------------------
+
+    def block_range(self, lat_min, lat_max, lon_min, lon_max):
+        """Block rows and columns (inclusive; columns may run past the antimeridian)."""
+        r0 = max(0, int(math.floor((90.0 - lat_max) / self.block_deg)))
+        r1 = min(self.rows - 1, int(math.ceil((90.0 - lat_min) / self.block_deg)) - 1)
+        c0 = int(math.floor((lon_min + 180.0) / self.block_deg))
+        c1 = int(math.ceil((lon_max + 180.0) / self.block_deg)) - 1
+        return r0, max(r0, r1), c0, max(c0, c1)
+
+    def patch_for(self, lat_min, lat_max, lon_min, lon_max):
+        """The patch of the blocks covering the box (deg), its clouds moved by the wind."""
+        device = self.atm.device
+        r0, r1, c0, c1 = self.block_range(lat_min, lat_max, lon_min, lon_max)
+        meta = {"deg_per_px": self.deg,
+                "box_deg": {"lat_max": 90.0 - r0 * self.block_deg,
+                            "lat_min": 90.0 - (r1 + 1) * self.block_deg,
+                            "lon_min": -180.0 + c0 * self.block_deg,
+                            "lon_max": -180.0 + (c1 + 1) * self.block_deg}}  # fmt: skip
+        if self.field is None:
+            arrays = self.assemble(r0, r1, c0, c1)
+        else:
+            # the sources: the box grown by the largest move inside it (in whole blocks)
+            lat = np.linspace(meta["box_deg"]["lat_max"], meta["box_deg"]["lat_min"], 64)
+            lon = np.linspace(meta["box_deg"]["lon_min"], meta["box_deg"]["lon_max"], 64)
+            dlat, dlon = self._offsets(lat, lon, device)
+            m_lat = float(dlat.abs().max()) + self.deg
+            m_lon = float(dlon.abs().max()) + self.deg
+            gr = math.ceil(m_lat / self.block_deg)
+            gc = math.ceil(m_lon / self.block_deg)
+            sr0, sr1 = max(0, r0 - gr), min(self.rows - 1, r1 + gr)
+            sc0, sc1 = c0 - gc, c1 + gc
+            source = self.assemble(sr0, sr1, sc0, sc1)
+            box = (90.0 - (sr1 + 1) * self.block_deg, 90.0 - sr0 * self.block_deg,
+                   -180.0 + sc0 * self.block_deg)  # fmt: skip
+            b = self.block_px
+            target = (((r0 - sr0) * b, (r1 + 1 - sr0) * b), ((c0 - sc0) * b, (c1 + 1 - sc0) * b))
+            arrays = self._moved(source, box, target, device)
+            del source
+        patch = patch_from_arrays(arrays, meta, self.atm, self.g, self.texture_dtype)
+        if self.fade_m:
+            def scalar(x):
+                return torch.tensor(float(x), dtype=torch.float64, device=device)
+
+            patch = patch._replace(fade=scalar(self.fade_m),
+                                   feather=scalar(math.radians(self.feather_deg)),
+                                   focus=torch.zeros(4, dtype=torch.float64, device=device))
+        return patch
+
+
+def needed_box(view, camera_k, width, height, globe_texel_m, max_deg, samples=48):
+    """The box (lat_min, lat_max, lon_min, lon_max; deg, longitudes possibly past 180) a view
+    needs at full resolution: around the ground its pixels see with a footprint finer than
+    `globe_texel_m`, at most `max_deg` on a side (the finest footprints kept first), or None
+    when no pixel needs it. `view`: the renderer's view dict; `camera_k`: its intrinsics."""
+    from ._core import geodetic, pixel_rays, ray_sphere
+
+    dev = view["origin"].device
+    u = torch.linspace(0.5, width - 0.5, samples, dtype=torch.float64, device=dev)
+    v = torch.linspace(0.5, height - 0.5, max(2, samples * height // max(width, 1)),
+                       dtype=torch.float64, device=dev)  # fmt: skip
+    vv, uu = torch.meshgrid(v, u, indexing="ij")
+    k = torch.as_tensor(camera_k, dtype=torch.float64, device=dev)
+    rays = pixel_rays(view["frame_from_optical"], k, uu.reshape(-1), vv.reshape(-1))
+    hit, d = ray_sphere(view["origin"], rays)
+    if not bool(hit.any()):
+        return None
+    p = view["origin"] + d[:, None] * rays
+    normal = p / torch.linalg.norm(p, dim=1, keepdim=True)
+    cosine = torch.clamp(-(rays * normal).sum(dim=1), min=0.05)
+    footprint = d / float(k[0, 0]) / torch.sqrt(cosine)  # m per pixel on the ground
+    fine = hit & (footprint < globe_texel_m)
+    if not bool(fine.any()):
+        return None
+    fixed = (p[fine] @ view["turn"].T).to(torch.float64)
+    r = torch.linalg.norm(fixed, dim=1)
+    lat = torch.rad2deg(geodetic(torch.arcsin(torch.clamp(fixed[:, 2] / r, -1, 1))))
+    lon = torch.rad2deg(torch.atan2(fixed[:, 1], fixed[:, 0]))
+    order = torch.argsort(footprint[fine])
+    lat, lon = lat[order].cpu().numpy(), lon[order].cpu().numpy()
+    # longitudes unwrapped around the finest point; then the finest points that fit the size
+    lon = lon[0] + ((lon - lon[0] + 180.0) % 360.0 - 180.0)
+    keep = (np.abs(lat - lat[0]) <= max_deg / 2) & (np.abs(lon - lon[0]) <= max_deg / 2)
+    lat, lon = lat[keep], lon[keep]
+    return (float(lat.min()), float(lat.max()), float(lon.min()), float(lon.max()))
+
+
+__all__ = ["TiledLayer", "needed_box"]

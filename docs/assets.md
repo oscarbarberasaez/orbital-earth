@@ -1,0 +1,320 @@
+# Your objects over the Earth: satellites, robots, simulations
+
+orbital-earth renders only the Earth. Everything else — a satellite, a servicer's robot arm, a
+debris fragment — is rendered by an engine you already use (Blender, MuJoCo, Isaac Sim or your
+own), with a transparent background, and composed over the Earth rendered for the same camera,
+instant and light. The simulation (the spacecraft's dynamics, their manoeuvres, your perception
+and control) runs outside: it sends the state of every frame, and the engine renders it. This
+page covers:
+
+- the steps a simulation sends, and the closed loop;
+- the stage: the engine's world placed on the Earth;
+- lighting it in the units the Earth is rendered in, as the state changes;
+- getting your assets in;
+- composing the result.
+
+```
+your simulation              the engine (Blender, MuJoCo, Isaac)        orbital-earth serve
+---------------              -----------------------------------        -------------------
+a step every frame:   --->   stage = the target's LVLH frame now  <---  the Earth's light for
+  utc, target's              Sun along the ephemeris, eclipsed           this state (a map)
+  position, velocity,        the target, the camera where you put them
+  attitude, the camera       -> RGBA (transparent) + depth         --->  the Earth behind it,
+                      <---   the answer: the frame's paths         <---  the camera look
+```
+
+The repository has one example per engine. All three render the same steps and write the same
+*run* folder, which `examples/compose.py` composes afterwards; with `--compose` the Earth is
+composed in the loop instead.
+
+| | Blender (Cycles) | MuJoCo | Isaac Sim (RTX) |
+|---|---|---|---|
+| example | `examples/blender_render_target.py` | `examples/mujoco_render_target.py` | `examples/isaac_render_target.py` |
+| assets | glTF/GLB, OBJ, FBX, STL, USD, Alembic, .blend | MJCF (with its meshes), OBJ, STL | USD |
+| earthshine | world shader, exact (±0.4 %) | 7 lights + ambient fitted to each map (worst panel 8 %) | dome light (±2.5 %, RTX's diffuse; 8–14 % at sunset) |
+| output | linear float, EXR | 8 bits, linear (a gain per frame in the shadow) + depth | half float, `HdrColor` (a gain per frame in the shadow) |
+| time per step, 720p / 1080p, the Earth composed in the loop (RTX 5080, see §5) | 0.30 / 0.42 s (32 samples, denoised on the GPU) | 0.40 / 0.83 s (2 × 2 supersampled; colour, depth, segmentation) | 0.35 / 0.54 s (16 RTX subframes) |
+
+## 1. Steps: the simulation sends, the engine renders
+
+A step is the state of the scene at one frame, one JSON object (`orbital_earth/steps.py`):
+
+```json
+{"name": "frame0007",
+ "utc": "2026-09-22T22:20:00.7Z",
+ "frame": "eci",
+ "target": {"position": [x, y, z], "velocity": [vx, vy, vz], "quaternion_wxyz": [w, x, y, z]},
+ "camera": {"position": [x, y, z], "quaternion_wxyz": [w, x, y, z]}}
+```
+
+- Positions in metres, the velocity inertial (m/s), all in `"frame"`: `"eci"` (J2000, as
+  `orbital_earth.frames`) or `"ecef"`. The quaternions give the body's axes in that frame; the
+  camera looks along its −Z with +Y up (the OpenGL, Blender, MuJoCo and USD convention).
+- With `"frame": "stage"`, the target's attitude and the camera are given directly in the
+  target's LVLH frame (the camera in metres from the target, or as a 4 × 4 `world_from_camera`),
+  and the target's position and velocity in `"target_frame"` (`"eci"` or `"ecef"`).
+
+Each example takes them with `--steps`:
+
+- `--steps steps.jsonl`: a file, one step per line (a simulation run beforehand);
+- `--steps -`: the standard input, one step at a time as the simulation writes it. After each
+  step the engine answers on its standard output with a line `ORBITAL_EARTH_REPLY {json}`: the
+  paths of the frame (`rgba`, the linear colour and alpha), its depth (MuJoCo), its composed
+  image (`composed`, with `--compose`), its `gain`, `k_rgb` and the sunlight it received. A
+  line `{"op": "quit"}` ends it.
+
+`orbital_earth.client.EngineSession` runs an engine this way from your simulation:
+
+```python
+from orbital_earth.client import EngineSession
+
+engine = EngineSession(["python", "examples/mujoco_render_target.py", "--output", "runs/sim",
+                        "--steps", "-", "--globe", "...", "--compose"])
+while running:
+    step = my_simulation.state_as_step()       # the dict above, from your own dynamics
+    answer = engine.render(step)               # the engine renders it and answers
+    image = load(answer["composed"])           # what the camera sees, the Earth behind
+    my_simulation.control(perceive(image))     # your perception and control decide the next
+engine.close()
+```
+
+`examples/closed_loop.py` is this loop, complete: the camera starts pointed 7° off the target
+and corrects its pointing from each image (the target's centroid); in four steps it is within
+0.4°, with MuJoCo or Isaac Sim behind it. Without `--steps`, the examples render a scripted
+stand-in for a simulation (`orbital_earth.steps.demo_steps`: a circular orbit, a tumbling
+target, a camera closing in along the V-bar); `python -m orbital_earth.steps` prints its steps.
+
+## 2. The stage: your engine's world placed on the Earth
+
+Engines work in a local Cartesian world in metres; orbital-earth works in ECEF (WGS84). The
+link is a rigid transform, `world_to_ecef` (4 × 4): the stage's origin and axes in ECEF
+(`orbital_earth.stage.StageFrame`, NumPy alone, so it imports in Blender's, MuJoCo's or Isaac's
+Python).
+
+The examples render each step in **the target's LVLH frame at that step** (`Step.stage`): its
+origin at the target, X along the velocity, Z to the zenith, Y completing the right hand. The
+target sits at the origin with the step's attitude, the camera where the simulation put it. A
+manoeuvre of the target moves the stage with it (the next step's position and velocity), a
+manoeuvre of the servicer moves the camera; every frame gets its own `world_to_ecef` in
+`run.json`, and orbital-earth renders the ground moving below. The Earth is below (−Z); at
+420 km its limb is ~20° below the horizontal plane.
+
+```python
+from orbital_earth.stage import StageFrame
+
+stage = StageFrame.lvlh(position_ecef, velocity_ecef)   # or StageFrame.enu(lat, lon, alt)
+stage.world_to_ecef   # 4 x 4, what run.json stores
+stage.sun(utc)        # unit vector to the Sun, in the stage
+stage.nadir()         # unit vector to the Earth's centre, in the stage
+```
+
+**Cameras.** Pose matrices are `world_from_camera` (4 × 4), the camera looking along its −Z.
+The intrinsics are a pinhole matrix `K` in pixels; `orbital_earth.stage.intrinsics(width,
+height, hfov_deg)` builds it centred. Match it in the engine: Blender sensor fit HORIZONTAL and
+lens = sensor width / (2 tan(hfov / 2)); MuJoCo `fovy` the vertical field of view; USD focal
+length and apertures in tenths of a scene unit.
+
+## 3. Light in the Earth's units, from the step's state
+
+The Earth and the object must share one exposure, so orbital-earth renders the Earth in the
+pixel units of your engine's light. The link is one number per channel, `k_rgb`: **the pixel
+value of a white Lambertian panel square to the Sun, per unit albedo**. Each example measures
+it: a grey Lambertian panel (albedo 0.5) facing the Sun light, rendered alone, its centre value
+divided by 0.5. Cycles with a sun lamp of strength π gives k ≈ 1.000; MuJoCo with a light
+`diffuse` of 0.8 gives 0.800.
+
+**The Sun.** Every step, the engine's distant light points along `stage.sun(utc)` (Blender's
+sun lamp and USD's `DistantLight` shine along their −Z; MuJoCo's `light.dir` is the way the
+light travels, `−sun`), with the solar disc's 0.53° for soft shadow edges.
+
+**Eclipses.** In low orbit an object spends about a third of each orbit in the Earth's shadow.
+Every step the examples scale their sun by `orbital_earth.eclipse.sunlight_approx(position,
+sun)` (NumPy alone): the solar disc cut by the Earth and seen through the air, dimmed and
+reddened, 0 in the umbra. It reads a table of the full model (`orbital_earth.sunlight`, with
+PyTorch) and follows it to 0.013 at worst over 800 random penumbra cases from 180 km to
+40 000 km (`tests/test_eclipse.py`). `run.json` records it per frame (`sunlight_rgb`).
+
+### Earthshine, made in the loop
+
+The Earth lights the object's faces turned towards it with up to ~30 % of the Sun's
+irradiance; in low orbit it is the main light on the dark side. orbital-earth renders it as an
+equirectangular HDR map: the light arriving at a point from every direction (Earth, clouds and
+air, without the solar disc). A map is the Earth seen from one place at one instant, and the
+object does not stay there: it moves 7.7 km a second, what is below changes, and in the shadow
+the Earth below turns dark. So the examples have the maps made **in the loop, for the state of
+the step**, by `orbital-earth serve` (`orbital_earth.server`), a process that keeps orbital-earth
+loaded and answers requests on its standard input:
+
+- the engine starts it (`--globe`, `--server-python`; on Windows through WSL, where PyTorch runs
+  several times faster: `orbital_earth.client.EarthServer`), with at most `--server-vram` GB of
+  the GPU (default 8: the rest stays the engine's; the tiled Earth at 1080p needs more than 6);
+- every `--environment-every` seconds of the steps' time (default 1 s; 0: every step) it asks
+  for the map at the step's target, in the step's stage axes, and lights with it until the next
+  (a map takes ~0.08 s at 256 × 128 once the server is warm, the first one ~20 s);
+- the maps after the first are made **in parallel with the engine**: asked for at the step
+  that is due, while the engine renders it, and used from the next step (one step late: 0.1 s
+  of the steps' time at 10 steps a second, against the second a map is kept);
+- nothing is planned ahead: whatever the simulation does next, the next map is made for it.
+
+Through a sunset (70 s at 2 frames a second, a map a second) the Earth's light on the target
+falls from 3.4e-4 to 5.7e-5 of the Sun's, frame after frame. Each engine rescales the maps to
+its own light by `k_rgb / k_server`:
+
+- **Blender:** the map is the world shader (orbital-earth's latlong layout is Blender's own, no
+  rotation). `--check-earthshine` renders a Lambertian panel facing nadir, ahead, left, behind
+  and right under the world alone against the integral of the map: within 0.4 %.
+- **MuJoCo:** its rasteriser has no environment lighting and draws 8 lights. For every map the
+  example fits seven directional lights plus an ambient term to the irradiance the Earth gives a
+  face in every direction (non-negative least squares over 400 directions), their directions
+  chosen for that light: the nadir and a ring 40° below the horizontal when the light is broad
+  (the lit disc, the night side), or the strongest of 96 candidates when it is narrow (at sunset
+  only the lit limb, low on one side, still shines). `--check-earthshine`, panels in 14
+  directions: worst 8.0 % in daylight, 7.8 % at night, 1.2 % at sunset.
+- **Isaac Sim:** the map is a dome light turned 180° about Z (Isaac's layout), hidden from the
+  camera, calibrated on a panel. RTX draws one dome light (with several, the last defined wins)
+  and lights with a new texture within an update. RTX's diffuse is weighted by Fresnel, which
+  limits the match to ±2.5 % (see the README's Earthshine section). Measured on panels against
+  the map: within 1.9 % in daylight, 2.3 % at night (1e-8 of the Sun); at sunset, when the light
+  is a thin lit limb, RTX gives a face turned to it 8–14 % less (1024-pixel maps, the default;
+  22 % with 512).
+
+**8 bits and half floats.** MuJoCo writes 8 bits and Isaac's `HdrColor` is half float; in the
+Earth's shadow the light falls by up to ~10^7 (city lights, airglow, the moonlit Earth). Both
+examples then raise every light of the step by a gain that brings its brightest face back to the
+top of the range (up to `--max-gain`, 1e8), record it per frame (`gain`), and the composition
+divides by it. At night over Hawaii the raw MuJoCo frame spans 0–0.43 for a radiance of ~1e-8
+of the full Sun. Against the night Earth a satellite lit by it alone is a dark silhouette: its
+faces return less than the Earth behind them sends.
+
+Offline, `orbital-earth environment` makes one map and `orbital-earth environments --plan`
+makes a series from a plan (`orbital_earth.stage.write_environment_plan`, `EnvironmentSeries`)
+for runs whose trajectory is known beforehand.
+
+## 4. Your assets
+
+### Blender
+
+    blender -b --python examples/blender_render_target.py -- --output runs/my-sat \
+        --asset my_satellite.glb --globe ~/earth/globe --server-python ~/venv/bin/python
+
+`--asset` imports by file extension (`.glb/.gltf`, `.obj`, `.fbx`, `.stl`, `.usd/.usdc/.usdz`,
+`.abc`, `.blend`) under an empty, "Body", child of the "Target" empty posed every step.
+`--asset-scale` turns your units into metres (0.001 for millimetres) and `--asset-rotation X Y
+Z` (Euler XYZ, deg) turns the asset's axes into the target's body axes of the steps (e.g.
+`-90 0 -90` takes a model's +Y to the body's -Z and its +Z to the body's +X). Blender's
+importers turn glTF's and OBJ's Y-up into Blender's Z-up. A `.blend` is appended: its objects
+that render, with their materials and packed textures as they are in the file (its cameras and
+lights are left out; textures it does not pack must sit where it says). `--resume` skips the
+steps already done in `--output` (an interrupted run goes on; the in-loop exposure starts again
+from the first new frame), `--cpu` renders and denoises on the CPU, leaving the GPU alone, and
+`--drop-raw` (with `--compose`) keeps only the composed images, deleting each step's raw RGBA
+(`.npy`, 14.7 MB at 1280 x 720) and EXR once composed. Keep the Principled BSDF: metallic foil (MLI) reflects the Earth through the world
+shader. The example writes 32-bit scene-linear EXR (view transform Standard); do not bake AgX
+or Filmic into the frames.
+
+### MuJoCo
+
+    python examples/mujoco_render_target.py --output runs/my-sat --asset my_satellite.xml \
+        --globe ~/earth/globe --server-python ~/venv/bin/python
+
+- **An MJCF file:** its bodies are attached under the target body with their meshes, textures
+  and materials (`MjSpec.attach_body`, prefixed `asset/`), its free joints removed.
+- **An `.obj` or `.stl` file:** one mesh geom (`--asset-scale` to metres). MuJoCo reads the
+  mesh's coordinates as they are (no Y-up conversion): turn a Y-up mesh in your MJCF.
+- **Poses.** The target and the camera are mocap bodies posed by the steps. Bodies of your own
+  under the target (an arm, appendages) can still be simulated by MuJoCo between steps.
+- **Ground truth.** Every frame's `<name>-depth.npy` holds the depth in metres (inf where there
+  is nothing); `run.json` the stage, the camera, the target's attitude and the light.
+- **Alpha** comes from the segmentation, rendered at s × s pixels a pixel (`--supersample`,
+  default 2); colour is averaged over the covered sub-pixels only. Keep the Sun's `diffuse`
+  below 1 (default 0.8) so that bright faces do not clip in 8 bits.
+
+### Isaac Sim
+
+    C:\isaacsim\python.bat examples\isaac_render_target.py --output runs\my-sat ^
+        --target-usd my_satellite.usd --globe ~/earth/globe --server-python ~/venv/bin/python
+
+The asset is referenced under the target prim, posed every step, in metres (set
+`metersPerUnit` on your stage, or scale the reference). Use `UsdPreviewSurface` or MDL
+materials. Isaac's Kit takes over Python's standard streams: the example reads the steps and
+writes its answers on the process's own, so `--steps -` works as with the others.
+
+### Your own engine
+
+Any renderer that gives linear RGBA for a camera pose works: read the steps
+(`orbital_earth.steps.read_steps`), light the scene from each (`Step.stage`, `stage.sun`,
+`sunlight_approx`, the maps of `EarthServer.environment` through `EarthLightLoop`), and write
+the run folder with `orbital_earth.stage.RunWriter`:
+
+```python
+from orbital_earth.stage import RunWriter, intrinsics
+from orbital_earth.steps import read_steps, reply
+
+K = intrinsics(1280, 720, 50.0)
+writer = None
+for step in read_steps("-"):
+    rgba = my_engine.render(step.stage, step.target_pose, step.world_from_camera)
+    writer = writer or RunWriter("runs/mine", 1280, 720, K, step.stage, k_rgb=k_rgb)
+    writer.add(step.name, step.utc, step.world_from_camera, rgba, frame=step.stage)
+    reply(name=step.name, rgba=f"runs/mine/{step.name}.npy")
+```
+
+The contract (`run.json` plus one `.npy` per frame) is documented in `orbital_earth/stage.py`.
+The colour is *not* premultiplied by the alpha; pixels where the Earth shows have alpha 0.
+
+## 5. Composing
+
+**In the loop** (`--compose`): after every frame the engine sends it to the server through
+the pipe (half floats, no files: 16 MB at 1080p in ~0.013 s), which renders the Earth for the
+engine's camera at the step's instant, composes the object over it in linear light and applies
+the camera look on the GPU, with an automatic exposure that follows the sequence (a white
+lagging by ~0.3 s, as a camera's), and sends back the PNG, written as
+`<output>/composed/<name>.png` and named in the answer. **The Earth's rays at half the
+resolution are the recommended default** (`--compose-scale 0.5`: 4 × fewer rays, resampled to
+the camera's size; against all of them, 2.2 levels of 255 on average at 1080p, in the finest
+cloud detail); `--compose-scale 1` renders them all. A 1080p composition takes ~0.21 s at 0.5
+and ~0.44 s at 1. In a Python with PyTorch the same is `EarthRenderer.render(camera, utc,
+scale=0.5)` and `composite_hdr`, with `Camera.from_usd(world_from_camera, K, width, height,
+world_to_ecef)`.
+
+Time per step through `EngineSession` (the simulation's side: sending the step, the engine's
+render, the Earth composed, the answer), the examples' trajectory at 10 steps a second, a map
+a second, RTX 5080 (median; the steps where a new map arrives take 0.1–0.4 s more):
+
+| | 720p | 720p, Earth composed | 1080p | 1080p, Earth composed |
+|---|---|---|---|---|
+| Blender (Cycles, 32 samples) | 0.17 s | 0.30 s | 0.37 s | 0.42 s |
+| MuJoCo | 0.29 s | 0.40 s | 0.66 s | 0.83 s |
+| Isaac Sim (16 subframes) | 0.24 s | 0.35 s | 0.29 s | 0.54 s |
+
+Blender denoises with OpenImageDenoise on the GPU and keeps its scene between frames
+(persistent data): on the CPU the denoiser alone took ~3 s a frame. MuJoCo's steps that receive
+a new map refit its seven lights (~0.35 s on the CPU).
+
+**Afterwards**, in an environment with orbital-earth and PyTorch:
+
+    python examples/compose.py --run runs/my-sat --globe <globe> --tiles <tiles> --video 30
+
+For every frame it places the engine's camera in ECEF with the frame's transform, renders the
+Earth at the frame's UTC in the units of `k_rgb`, composes the object over it (its `gain`
+undone) and applies the camera look. The exposure is planned over the whole sequence
+(`look.plan_exposure`): no flicker, no lag. It writes `composed/<frame>.png`,
+`composed/<frame>-earth.png` (the Earth alone) and, with `--video FPS`, `composed/video.mp4`.
+
+## 6. Pitfalls
+
+- **Units.** Engines assume metres; a CAD export in millimetres makes a 10-km satellite. Use
+  `--asset-scale` or scale on import.
+- **Velocity.** The stage's X axis follows the target's *inertial* velocity. An Earth-relative
+  velocity turns it by a few degrees.
+- **Premultiplied alpha.** Blender's EXR and many engines premultiply colour by alpha. The run
+  contract wants straight colour: divide by alpha where it is above zero.
+- **Tone curves.** Composing in display space (sRGB, AgX, Filmic) breaks the shared exposure.
+  Compose linear and let orbital-earth apply the look once.
+- **Time.** The step's `utc` drives the Sun, the eclipse, the Earth's light and the Earth
+  itself: send the instant your simulation is at.
+- **Clipping planes.** Space scenes span 10 cm to kilometres; set near and far planes to match
+  (Blender `clip_start` and `clip_end`, MuJoCo `visual.map.znear`/`zfar`).
+- **Reflections of the Earth.** Only the environment map puts the Earth into the engine's
+  reflections. The composed Earth is a background image, so it does not appear in the object's
+  mirrors without the map.
