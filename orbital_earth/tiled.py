@@ -27,6 +27,8 @@ import torch.nn.functional as F
 from ._core import srgb_decode_table
 from .patch import patch_from_arrays
 
+VEIL_RING_BLOCKS = 2  # blocks around a patch whose cirrus orients its veil (_veil_wide)
+
 
 class TiledLayer:
     """The tiled product in `folder`, for the atmosphere `atm` and the clouds' asymmetry `g`."""
@@ -45,6 +47,8 @@ class TiledLayer:
             self.field = {k: f[k] for k in ("lat", "lon", "src_lat", "src_lon")}
         self.cache = OrderedDict()
         self.cache_blocks = int(cache_blocks)
+        self.veil_cache = OrderedDict()  # (row, col) -> the block's coarse veil sheet (host)
+        self.veil_cache_blocks = 4096  # 64 kB each: the whole product's would fit
         self.lock = threading.Lock()
         self.globe_lock = threading.Lock()
         self.pool = ThreadPoolExecutor(8)  # zlib and NumPy release the interpreter's lock
@@ -123,6 +127,84 @@ class TiledLayer:
                     for r in range(r0, r1 + 1)]  # fmt: skip
             out[name] = np.concatenate(rows, axis=0)
         return out
+
+    def _veil_read(self, key):
+        """("coarse", the block's cached coarse cirrus sheet) or ("arrays", the maps it is made
+        of) (read in the pool's threads: no GPU work there, it would run on their stream)."""
+        with self.lock:
+            if key in self.veil_cache:
+                self.veil_cache.move_to_end(key)
+                return "coarse", self.veil_cache[key]
+            arrays = self.cache.get(key)
+        if arrays is None:  # only the maps it needs (not the block cache's whole block)
+            path = self.folder / f"b{key[0]:03d}_{key[1]:03d}.npz"
+            if path.exists():
+                with np.load(path) as z:
+                    arrays = {k: z[k] for k in ("own", "cirrus", "veil_tau", "veil_halo_tau")
+                              if k in z.files}  # fmt: skip
+            else:
+                arrays = self._from_globe(*key)
+        return "arrays", arrays
+
+    def _veil_coarse(self, keys):
+        """The blocks' cirrus sheets at 1/VEIL_Q resolution (patch.veil_block_coarse), cached;
+        None for a block without cirrus maps."""
+        from .patch import veil_block_coarse
+
+        out = {}
+        for key, (kind, value) in zip(keys, self.pool.map(self._veil_read, keys), strict=True):
+            if kind == "arrays":
+                value = veil_block_coarse(self.atm, value, self.g, self.atm.device)
+                with self.lock:
+                    self.veil_cache[key] = value
+                    while len(self.veil_cache) > self.veil_cache_blocks:
+                        self.veil_cache.popitem(last=False)
+            out[key] = value
+        return out
+
+    def _veil_wide(self, r0, r1, c0, c1, device):
+        """The cirrus sheet at 1/VEIL_Q resolution over the blocks r0..r1, c0..c1 grown by
+        VEIL_RING_BLOCKS (its streaks' orientation reaches ~1800 texels, beyond the patch's
+        margin), moved by the wind like the patch's maps: (map, (row, col) of the patch's first
+        coarse texel in it), or None without cirrus maps. A function of the place only: two
+        patches over the same ground get the same orientation."""
+        from .patch import VEIL_Q
+
+        ring = VEIL_RING_BLOCKS
+        wr0, wr1 = max(0, r0 - ring), min(self.rows - 1, r1 + ring)
+        wc0, wc1 = c0 - ring, c1 + ring
+        b = self.block_px // VEIL_Q  # coarse texels a block
+        step = self.deg * VEIL_Q  # deg a coarse texel
+        lat_max, lon_min = 90.0 - wr0 * self.block_deg, -180.0 + wc0 * self.block_deg
+        if self.field is None:
+            sr0, sr1, sc0, sc1 = wr0, wr1, wc0, wc1
+        else:  # the sources: grown by the largest move (as patch_for)
+            lat = np.linspace(lat_max, 90.0 - (wr1 + 1) * self.block_deg, 64)
+            lon = np.linspace(lon_min, -180.0 + (wc1 + 1) * self.block_deg, 64)
+            dlat, dlon = self._offsets(lat, lon, device)
+            gr = math.ceil((float(dlat.abs().max()) + step) / self.block_deg)
+            gc = math.ceil((float(dlon.abs().max()) + step) / self.block_deg)
+            sr0, sr1, sc0, sc1 = max(0, wr0 - gr), min(self.rows - 1, wr1 + gr), wc0 - gc, wc1 + gc
+        keys = [(r, c % self.cols) for r in range(sr0, sr1 + 1) for c in range(sc0, sc1 + 1)]
+        coarse = self._veil_coarse(keys)
+        if any(v is None for v in coarse.values()):
+            return None
+        source = np.concatenate([np.concatenate([coarse[(r, c % self.cols)]
+                                                 for c in range(sc0, sc1 + 1)], axis=1)
+                                 for r in range(sr0, sr1 + 1)], axis=0)  # fmt: skip
+        source = torch.as_tensor(source, device=device)
+        if self.field is not None:
+            rows = (wr0 - sr0) * b + np.arange((wr1 + 1 - wr0) * b) + 0.5
+            cols = (wc0 - sc0) * b + np.arange((wc1 + 1 - wc0) * b) + 0.5
+            s_lat, s_lon = 90.0 - sr0 * self.block_deg, -180.0 + sc0 * self.block_deg
+            dlat, dlon = self._offsets(s_lat - rows * step, s_lon + cols * step, device)
+            h, w = source.shape
+            src_r = torch.as_tensor(rows, dtype=torch.float32, device=device)[:, None] - dlat / step
+            src_c = torch.as_tensor(cols, dtype=torch.float32, device=device)[None, :] + dlon / step
+            grid = torch.stack([(src_c / w) * 2 - 1, (src_r / h) * 2 - 1], dim=-1)[None]
+            source = F.grid_sample(source[None, None], grid, mode="bilinear",
+                                   align_corners=False, padding_mode="border")[0, 0]  # fmt: skip
+        return source, ((r0 - wr0) * b, (c0 - wc0) * b)
 
     # --- the wind's displacement ---------------------------------------------------------------
 
@@ -227,7 +309,10 @@ class TiledLayer:
             target = (((r0 - sr0) * b, (r1 + 1 - sr0) * b), ((c0 - sc0) * b, (c1 + 1 - sc0) * b))
             arrays = self._moved(source, box, target, device)
             del source
-        patch = patch_from_arrays(arrays, meta, self.atm, self.g, self.texture_dtype)
+        wide = None
+        if self.atm.cirrus and "cirrus" in arrays:
+            wide = self._veil_wide(r0, r1, c0, c1, device)
+        patch = patch_from_arrays(arrays, meta, self.atm, self.g, self.texture_dtype, wide)
         if self.fade_m:
             def scalar(x):
                 return torch.tensor(float(x), dtype=torch.float64, device=device)

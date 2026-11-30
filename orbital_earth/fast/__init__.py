@@ -22,6 +22,6 @@ import importlib.util
 if importlib.util.find_spec("warp") is None:
     raise ImportError("orbital_earth.fast needs NVIDIA Warp: pip install warp-lang")
 
-from .renderer import FastRenderer  # noqa: E402
+from .renderer import FastRenderer, RealtimeOptions  # noqa: E402
 
-__all__ = ["FastRenderer"]
+__all__ = ["FastRenderer", "RealtimeOptions"]

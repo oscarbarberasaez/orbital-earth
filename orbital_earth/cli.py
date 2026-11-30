@@ -197,7 +197,8 @@ def cmd_render(a):
 
     renderer = EarthRenderer(a.globe, a.patch, memory_fraction=a.memory_fraction,
                              vram_gb=a.vram, tiles=a.tiles,
-                             camera_model=CameraModel(white_balance=a.white_balance))
+                             camera_model=CameraModel(white_balance=a.white_balance),
+                             backend=a.backend, quality=a.quality)
     radiance = renderer.render(camera, a.utc, supersample=a.supersample, scale=a.scale)
     image = renderer.to_srgb(radiance, camera, a.utc)
     Path(a.output).parent.mkdir(parents=True, exist_ok=True)
@@ -212,7 +213,7 @@ def cmd_environment(a):
     from .render import EarthRenderer, write_hdr
 
     renderer = EarthRenderer(a.globe, a.patch, memory_fraction=a.memory_fraction,
-                             vram_gb=a.vram)
+                             vram_gb=a.vram, backend=a.backend)
     position = geodetic_to_ecef(a.lat, a.lon, 1000.0 * a.altitude_km)
     axes = enu_axes(a.lat, a.lon) if a.axes == "enu" else None
     env = renderer.environment(position, a.utc, axes=axes, width=a.width)
@@ -242,7 +243,7 @@ def cmd_environments(a):
     if not todo:
         return
     renderer = EarthRenderer(a.globe, a.patch, memory_fraction=a.memory_fraction,
-                             vram_gb=a.vram)  # fmt: skip
+                             vram_gb=a.vram, backend=a.backend)  # fmt: skip
     t0 = time.time()
     for i, m in enumerate(todo):
         env = renderer.environment(np.asarray(m["position_ecef"]), m["utc"],
@@ -359,6 +360,11 @@ def main(argv=None):
                    help="GPU memory budget in GB (default: what is free on the device)")
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--hdr", type=Path, help="also save the linear radiance (.npy)")
+    p.add_argument("--backend", choices=("auto", "torch", "warp"), default="auto",
+                   help="what renders: warp (the fast GPU kernel, orbital-earth[fast]) where it "
+                   "can run, else torch (auto); or one of them")
+    p.add_argument("--quality", choices=("exact", "realtime"), default="exact",
+                   help="the warp backend's estimator: exact, or realtime (approximations)")
     p.set_defaults(func=cmd_render)
 
     p = sub.add_parser("environment", help="the light from the Earth at a point (HDR dome)")
@@ -375,6 +381,9 @@ def main(argv=None):
     p.add_argument("--vram", type=float, default=None,
                    help="GPU memory budget in GB (default: what is free on the device)")
     p.add_argument("--output", type=Path, required=True, help=".hdr file")
+    p.add_argument("--backend", choices=("auto", "torch", "warp"), default="auto",
+                   help="what renders: warp (the fast GPU kernel, orbital-earth[fast]) where it "
+                   "can run, else torch (auto); or one of them")
     p.set_defaults(func=cmd_environment)
 
     p = sub.add_parser("environments", help="the earthshine maps of a plan (a run's series)")
@@ -386,6 +395,9 @@ def main(argv=None):
     p.add_argument("--memory-fraction", type=float, default=None)
     p.add_argument("--vram", type=float, default=None,
                    help="GPU memory budget in GB (default: what is free on the device)")
+    p.add_argument("--backend", choices=("auto", "torch", "warp"), default="auto",
+                   help="what renders: warp (the fast GPU kernel, orbital-earth[fast]) where it "
+                   "can run, else torch (auto); or one of them")
     p.set_defaults(func=cmd_environments)
 
     p = sub.add_parser("serve", help="the Earth's light and the Earth on request (JSON lines)")
@@ -393,8 +405,13 @@ def main(argv=None):
     p.add_argument("--patch")
     p.add_argument("--tiles")
     p.add_argument("--vram", type=float, default=None, help="GPU memory budget in GB")
+    p.add_argument("--backend", choices=("auto", "torch", "warp"), default="auto",
+                   help="what renders: warp (the fast GPU kernel, orbital-earth[fast]) where it "
+                   "can run, else torch (auto); or one of them")
+    p.add_argument("--quality", choices=("exact", "realtime"), default="exact",
+                   help="the warp backend's estimator: exact, or realtime (approximations)")
     p.set_defaults(func=lambda a: __import__("orbital_earth.server", fromlist=["serve"]).serve(
-        a.globe, a.patch, a.tiles, a.vram))
+        a.globe, a.patch, a.tiles, a.vram, a.backend, a.quality))
 
     a = parser.parse_args(argv)
     a.func(a)
