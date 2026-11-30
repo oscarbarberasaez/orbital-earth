@@ -1,13 +1,22 @@
 import math
+import os
 
 import numpy as np
 import pytest
 
 from orbital_earth.look import (
+    COLOUR_AREA,
+    COLOUR_LEVEL,
+    COLOUR_RATIO,
+    GLARE_KNEE,
+    GLARE_WINGS,
     LUMA,
     METER_CAP,
     MID_GREY,
+    MIN_LIT_FRACTION,
+    MIN_TARGET_PX,
     TARGET_LEVEL,
+    TOE,
     WHITE_BALANCE,
     AutoExposure,
     camera_look,
@@ -219,3 +228,216 @@ def test_a_sequence_exposure_is_planned_without_lag():
     rad[0, :5] = 2.0  # 5 % bright
     assert look.sequence_meter(rad, 0.3) == pytest.approx(1.0, rel=1e-3)
     assert look.sequence_meter(rad[1:], 0.3) == pytest.approx(0.3)  # no bright part left
+
+
+# --- the tensor look against its first implementation ------------------------------------------
+# A frozen copy of the first PyTorch look (spatial blurs; metering by selecting and sorting the
+# pixels): the fast one (FFT blurs, fused passes, metering from one sort) must give the same
+# whites and the same images within an 8-bit level.
+
+
+def _old_quantile(x, q):
+    import torch
+
+    n = x.numel()
+    pos = q * (n - 1)
+    lo = int(math.floor(pos))
+    hi = min(lo + 1, n - 1)
+    s = torch.sort(x).values
+    return float(s[lo] + (s[hi] - s[lo]) * (pos - lo))
+
+
+def _old_blur(x, sigma):
+    import torch
+    import torch.nn.functional as F
+
+    r = math.ceil(7 * sigma)
+    t = torch.arange(-r, r + 1, dtype=torch.float32, device=x.device)
+    k = torch.exp(-0.5 * (t / sigma) ** 2)
+    k = k / k.sum()
+
+    def reflect(n):
+        i = torch.arange(-r, n + r, device=x.device)
+        if n == 1:
+            return torch.zeros_like(i)
+        i = torch.remainder(i, 2 * (n - 1))
+        return torch.where(i < n, i, 2 * (n - 1) - i)
+
+    y = x.permute(2, 0, 1)[:, None]
+    h, w = y.shape[-2:]
+    y = F.conv2d(y.index_select(3, reflect(w)), k.view(1, 1, 1, -1))
+    y = F.conv2d(y.index_select(2, reflect(h)), k.view(1, 1, -1, 1))
+    return y[:, 0].permute(1, 2, 0)
+
+
+def _old_camera_look(radiance, white, exposure=1.0, toe=TOE, balance=WHITE_BALANCE, blur=0.0):
+    import torch
+    import torch.nn.functional as F
+
+    x = radiance.to(torch.float32) / float(white) * float(exposure)
+    x = x * torch.tensor(balance, dtype=torch.float32, device=x.device)
+    if blur > 0 and blur * 7 >= 1:
+        x = _old_blur(x, float(blur))
+    if toe:
+        x = x * x / (x + toe) * (1 + toe)
+    bright = torch.clamp(x - 1.0, min=0.0)
+    normal = torch.clamp(bright, max=GLARE_KNEE)
+    x = x + 0.25 * (0.6 * _old_blur(normal, 6) + 0.4 * _old_blur(normal, 30))
+    extra = bright - normal
+    if float(extra.max()) > 0:
+        h, w = extra.shape[:2]
+        small = F.interpolate(extra.permute(2, 0, 1)[None], size=(max(h // 4, 1), max(w // 4, 1)),
+                              mode="area")[0].permute(1, 2, 0)  # fmt: skip
+        for sigma, weight in GLARE_WINGS:
+            if sigma < 10:
+                x = x + weight * _old_blur(extra, sigma)
+            else:
+                wide = F.interpolate(_old_blur(small, sigma / 4).permute(2, 0, 1)[None],
+                                     size=(h, w), mode="bilinear", align_corners=False)[0]
+                x = x + weight * wide.permute(1, 2, 0)
+    h, w = x.shape[:2]
+    yy = torch.arange(h, dtype=torch.float32, device=x.device)[:, None]
+    xx = torch.arange(w, dtype=torch.float32, device=x.device)[None, :]
+    r2 = ((xx - w / 2) ** 2 + (yy - h / 2) ** 2) / ((w / 2) ** 2 + (h / 2) ** 2)
+    x = x * (1 - 0.18 * r2)[..., None]
+    y = torch.clamp(x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14), 0, 1)
+    srgb = torch.where(y <= 0.0031308, 12.92 * y, 1.055 * torch.pow(y, 1 / 2.4) - 0.055)
+    return (torch.clamp(srgb, 0, 1) * 255 + 0.5).to(torch.uint8)
+
+
+def _old_meter(radiance, alpha=None, balance=WHITE_BALANCE):
+    import torch
+
+    rgb = radiance.to(torch.float32).reshape(-1, 3)
+    luminance = rgb @ torch.tensor(LUMA, device=rgb.device)
+    target = luminance[:0]
+    mask = None
+    if alpha is not None:
+        mask = torch.as_tensor(alpha, device=rgb.device).reshape(-1) > 0.5
+        target, luminance = luminance[mask], luminance[~mask]
+    peak = _old_quantile(target, 0.99) if target.numel() >= MIN_TARGET_PX else 0.0
+    reference = peak if peak > 0 else (_old_quantile(luminance, 0.995)
+                                       if luminance.numel() else 0.0)  # fmt: skip
+    if reference <= 0:
+        return None
+    lit = luminance[luminance > 1e-2 * reference]
+    if lit.numel() < MIN_LIT_FRACTION * luminance.numel():
+        return peak / TARGET_LEVEL if peak > 0 else None
+    white = _old_quantile(lit, 0.5) / MID_GREY
+    rgb = rgb if mask is None else rgb[~mask]
+    x = rgb * (torch.tensor(balance, dtype=torch.float32, device=rgb.device) / white)
+    high = x.max(dim=1).values
+    coloured = (high > 1.0) & (high < GLARE_KNEE) & (high > COLOUR_RATIO * x.min(dim=1).values)
+    if float(coloured.float().mean()) < COLOUR_AREA:
+        return white
+    return white * max(1.0, _old_quantile(high[coloured], 0.995) / COLOUR_LEVEL)
+
+
+def _assert_within_a_level(a, b, off_by_one=1e-4):
+    """Every pixel within an 8-bit level, and few off by one (a value at a level's edge)."""
+    d = (a.to(int) - b.to(int)).abs()
+    assert int(d.max()) <= 1
+    assert float((d > 0).float().mean()) <= off_by_one
+
+
+def _hdr_scenes(rng, h, w):
+    """Synthetic extremes: a dark sea under black space, bright clouds above the white, a
+    twilight band of saturated orange, a solar disc at 1e5 times the white, city lights."""
+    base = (rng.random((h, w, 3)) ** 3).astype(np.float32) * 0.1
+    base[: h // 5] = 0.0
+    clouds = base.copy()
+    clouds[h // 2 :, : w // 2] = 0.3 + 2.0 * rng.random((h - h // 2, w // 2, 1))
+    twilight = base.copy()
+    twilight[h // 5 : h // 5 + max(h // 8, 1)] = (0.6, 0.15, 0.02)
+    sun = twilight.copy()
+    sun[h // 8 : h // 8 + 3, w // 3 : w // 3 + 3] = 1e5
+    night = (rng.random((h, w, 3)) ** 8).astype(np.float32) * 1e-6
+    return {"clouds": clouds, "twilight": twilight, "sun": sun, "night": night}
+
+
+def _devices():
+    import torch
+
+    return ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+
+
+@pytest.mark.parametrize("device", _devices())
+def test_the_fast_tensor_look_matches_its_first_implementation(device):
+    import torch
+
+    from orbital_earth import _look_torch
+
+    rng = np.random.default_rng(7)
+    for h, w in ((120, 216), (37, 53), (3, 4), (1, 9)):
+        for name, image in _hdr_scenes(rng, h, w).items():
+            rad = torch.from_numpy(image).to(device)
+            # the solar disc also under a night's exposure: 1e10 times the white
+            whites = {"night": (2e-7,), "sun": (0.05, 1e-5)}.get(name, (0.05,))
+            for white in whites:
+                for kw in ({}, {"blur": 1.5}, {"toe": 0.0, "exposure": 2.0},
+                           {"balance": (0.9, 1.0, 1.2)}):  # fmt: skip
+                    a = _old_camera_look(rad, white, **kw)
+                    b = _look_torch.camera_look(rad, white, **kw)
+                    assert b.dtype == torch.uint8 and b.shape == a.shape
+                    _assert_within_a_level(a, b, 1e-3)
+
+
+@pytest.mark.parametrize("device", _devices())
+def test_the_fast_metering_gives_the_same_whites(device):
+    import torch
+
+    from orbital_earth import _look_torch
+
+    rng = np.random.default_rng(11)
+    for name, image in _hdr_scenes(rng, 96, 160).items():
+        rad = torch.from_numpy(image).to(device)
+        target = torch.zeros(rad.shape[:2], device=device)
+        target[40:60, 70:100] = 1.0
+        lit_target = rad.clone()
+        lit_target[target > 0.5] = 0.9
+        for r, alpha in ((rad, None), (rad, torch.zeros_like(target)), (lit_target, target)):
+            assert _look_torch.meter(r, alpha) == _old_meter(r, alpha), name
+    assert _look_torch.meter(torch.zeros((8, 8, 3), device=device)) is None
+    alone = torch.full((50, 50, 3), 0.5, device=device)  # the target alone, no background
+    assert _look_torch.meter(alone, torch.ones((50, 50), device=device)) == pytest.approx(
+        0.5 / TARGET_LEVEL, rel=1e-6)
+
+
+@pytest.mark.gpu
+@pytest.mark.data
+@pytest.mark.skipif(not os.environ.get("ORBITAL_EARTH_GLOBE"), reason="ORBITAL_EARTH_GLOBE unset")
+def test_the_fast_look_on_rendered_frames():
+    """1080p views of the global product (day, limb, dawn terminator, twilight limb, the solar
+    disc in the frame, the city lights of Europe at night): the same white, the same image
+    within an 8-bit level on 99.99 % of the pixels."""
+    import torch
+
+    from orbital_earth import Camera, EarthRenderer, _look_torch
+    from orbital_earth.frames import geodetic_to_ecef, intrinsics, look_at, sun_direction
+
+    if not torch.cuda.is_available():
+        pytest.skip("no CUDA GPU")
+    r = EarthRenderer(os.environ["ORBITAL_EARTH_GLOBE"])
+    day, dawn = "2026-09-22T22:30:00Z", "2026-09-22T16:00:00Z"
+    pos = geodetic_to_ecef(0.0, -160.0, 420e3)
+    up = pos / np.linalg.norm(pos)
+    s = sun_direction(dawn)
+    horizontal = (s - (s @ up) * up) / np.linalg.norm(s - (s @ up) * up)
+    to_sun = math.cos(math.radians(15)) * horizontal - math.sin(math.radians(15)) * up
+    oblique = Camera.over(23.0, -160.0, 420e3, 19.5, -155.5, 1920, 1080, 39.6)
+    limb = Camera.over(23.0, -160.0, 420e3, 5.0, -140.0, 1920, 1080, 73.7)
+    views = [
+        (oblique, day),
+        (limb, day),
+        (oblique, "2026-09-22T16:40:00Z"),
+        (limb, "2026-09-22T16:20:00Z"),
+        (Camera(pos, look_at(pos, pos + 1e6 * to_sun, up=up), intrinsics(1920, 1080, 73.7),
+                1920, 1080), dawn),  # fmt: skip
+        (Camera.over(46.0, 2.0, 420e3, 49.0, 5.0, 1920, 1080, 39.6), "2026-09-22T22:00:00Z"),
+    ]
+    for camera, when in views:
+        rad = r.render(camera, when, as_tensor=True)
+        alpha = torch.zeros(rad.shape[:2], device=rad.device)
+        white = r.white(rad, camera, when, alpha)
+        assert _look_torch.meter(rad, alpha) == _old_meter(rad, alpha)
+        _assert_within_a_level(_old_camera_look(rad, white), _look_torch.camera_look(rad, white))
