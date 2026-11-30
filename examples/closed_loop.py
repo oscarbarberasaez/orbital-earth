@@ -16,7 +16,9 @@ one step at a time, each built from the answer to the previous one.
 import argparse
 import json
 import math
+import statistics
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -68,9 +70,12 @@ def main():
         # current pointing (its quaternion in ECI)
         m = quaternion_to_matrix(d["camera"]["quaternion_wxyz"]) @ correction
         d["camera"]["quaternion_wxyz"] = matrix_to_quaternion(m)
+        t0 = time.perf_counter()
         answer = session.render(d)
+        t1 = time.perf_counter()
         # perception: the target's centroid in the frame; control: turn the camera towards it
         alpha = np.load(answer["rgba"])[..., 3]
+        t2 = time.perf_counter()
         ys, xs = np.nonzero(alpha > 0.5)
         if len(xs):
             u, v = xs.mean(), ys.mean()
@@ -82,12 +87,17 @@ def main():
         else:
             off = None
         log.append({"name": answer["name"], "off_axis_deg": off,
-                    "composed": answer.get("composed")})
+                    "composed": answer.get("composed"), "step_ms": 1e3 * (t1 - t0),
+                    "read_ms": 1e3 * (t2 - t1), "engine": answer.get("timing")})  # fmt: skip
         print(f"{answer['name']}: target {off if off is None else round(off, 3)} deg off the "
-              f"camera's axis", flush=True)
+              f"camera's axis ({1e3 * (t1 - t0):.0f} ms)", flush=True)
     session.close()
     a.output.mkdir(parents=True, exist_ok=True)
     (a.output / "loop.json").write_text(json.dumps(log, indent=1), encoding="utf-8")
+    steady = log[3:] or log  # the first steps start the server's kernels
+    print(f"step: median {statistics.median(x['step_ms'] for x in steady):.1f} ms over "
+          f"{len(steady)} steps (the engine's answer; reading its frame "
+          f"{statistics.median(x['read_ms'] for x in steady):.1f} ms more)", flush=True)
 
 
 if __name__ == "__main__":

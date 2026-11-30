@@ -17,8 +17,12 @@
 import contextlib
 import json
 import os
+import secrets
 import shlex
+import socket
 import subprocess
+import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -29,28 +33,78 @@ __all__ = ["EarthServer", "EarthLightLoop", "EngineSession"]
 class EarthServer:
     """`orbital-earth serve` started as a subprocess (`command`: a list, or a command line).
     Requests go out in order and their answers come back in order; a request can be sent ahead
-    and its answer collected later (`environment_async`), so the server works while the engine
-    renders. Frames travel through the pipe, not through files."""
+    and its answer collected later (`environment_async`, `earth`), so the server works while
+    the engine renders. Frames travel through the pipe, not through files; with `transport`
+    "tcp" (or "auto") through a TCP connection to the server's address instead when one can be
+    made (through WSL: the VM's, several times faster than the pipe through wsl.exe), else
+    through the pipe (`self.transport` says which)."""
 
-    def __init__(self, command):
+    def __init__(self, command, transport="pipe"):
         if isinstance(command, str):
             command = command if os.name == "nt" else shlex.split(command)
         self.proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self._rx, self._tx, self._sock = self.proc.stdout, self.proc.stdin, None
         self._next, self._pending, self._done = 0, [], {}
+        self._earths, self._earth_count = {}, 0
+        self.write_errors = []  # files the server could not write
         ready = self._read_one()
         self.k_rgb = ready["k_rgb"]  # the units of its maps
+        self.protocol = int(ready.get("protocol", 1))
+        self.transport = "pipe"
+        if transport in ("tcp", "auto") and self.protocol >= 2:
+            self._connect_tcp()
+        elif transport not in ("pipe", "tcp", "auto"):
+            raise ValueError(f"unknown transport {transport!r} (pipe, tcp or auto)")
 
     @classmethod
-    def start(cls, globe, python="python3", tiles=None, vram=None, wsl=None):
+    def start(cls, globe, python="python3", tiles=None, vram=None, wsl=None, transport=None):
         """Serve `globe` (and `tiles`: paths as the server sees them) with `python`: through WSL
-        on Windows (`wsl` default True there), else a local subprocess."""
+        on Windows (`wsl` default True there), else a local subprocess. `transport` (default:
+        "auto" through WSL, else "pipe"): see the class."""
         wsl = os.name == "nt" if wsl is None else wsl
+        transport = transport or ("auto" if wsl else "pipe")
         if wsl:
-            return cls(cls.wsl_command(python, globe, tiles=tiles, vram=vram))
+            return cls(cls.wsl_command(python, globe, tiles=tiles, vram=vram), transport)
         command = [python, "-m", "orbital_earth", "serve", "--globe", str(globe)]
         command += ["--tiles", str(tiles)] if tiles else []
         command += ["--vram", str(vram)] if vram else []
-        return cls(command)
+        return cls(command, transport)
+
+    def _connect_tcp(self, timeout=1.5):
+        """Move to a TCP connection to the server (its "tcp" request); the pipe if none."""
+        token = secrets.token_hex(16)
+        try:
+            offer = self.request(op="tcp", token=token, timeout=10.0)
+        except RuntimeError as e:
+            print(f"orbital-earth serve: no TCP ({e}); through the pipe", file=sys.stderr)
+            return
+        hosts = offer.get("hosts", [])
+        if os.name == "nt" and offer.get("platform") != "win32":
+            # Windows' localhost forwarding into WSL stalls tens of ms: the VM's address only
+            hosts = [h for h in hosts if not h.startswith("127.")]
+        sock = None
+        for host in hosts[:3]:
+            try:
+                sock = socket.create_connection((host, int(offer["port"])), timeout=timeout)
+                sock.sendall(token.encode("utf-8") + b"\n")
+                break
+            except OSError:
+                sock = None
+        if sock is None:  # an empty line: the server stops waiting for a connection
+            self._tx.write(b"\n")
+            self._tx.flush()
+        verdict = self._read_one()  # on the pipe, whatever happened
+        if sock is not None and verdict.get("tcp"):
+            sock.settimeout(None)
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            self._sock = sock
+            self._rx = sock.makefile("rb", buffering=1 << 20)
+            self._tx = sock.makefile("wb", buffering=1 << 20)
+            self.transport = f"tcp {sock.getpeername()[0]}"
+        else:
+            if sock is not None:
+                sock.close()
+            print("orbital-earth serve: no TCP connection; through the pipe", file=sys.stderr)
 
     @staticmethod
     def wsl_command(python, globe, repo=None, tiles=None, vram=None):
@@ -71,41 +125,51 @@ class EarthServer:
     # the protocol: a JSON line, then `payload` bytes if it says so; answers the same way
 
     def _read_exact(self, n):
-        chunks, left = [], n
-        while left:
-            chunk = self.proc.stdout.read(left)
-            if not chunk:
+        buf = bytearray(n)
+        view, pos = memoryview(buf), 0
+        while pos < n:
+            k = self._rx.readinto(view[pos:])
+            if not k:
                 raise RuntimeError(f"orbital-earth serve ended (exit {self.proc.poll()})")
-            chunks.append(chunk)
-            left -= len(chunk)
-        return b"".join(chunks)
+            pos += k
+        return bytes(buf) if n < (1 << 16) else buf
 
     def _read_one(self):
-        line = self.proc.stdout.readline()
+        line = self._rx.readline()
         if not line:
             raise RuntimeError(f"orbital-earth serve ended (exit {self.proc.poll()})")
         message = json.loads(line)
         if message.get("payload"):
             message["_payload"] = self._read_exact(int(message["payload"]))
+        if message.get("write_errors"):
+            self.write_errors += message["write_errors"]
+            print("orbital-earth serve could not write:", *message["write_errors"],
+                  file=sys.stderr, flush=True)  # fmt: skip
         return message
 
     def send(self, payload=None, **req):
-        """Send a request (and its bytes) without waiting: a ticket for `wait`."""
+        """Send a request (and its bytes: bytes, a memoryview or a C-contiguous array) without
+        waiting: a ticket for `wait`."""
+        if isinstance(payload, np.ndarray):
+            payload = memoryview(np.ascontiguousarray(payload)).cast("B")
         if payload is not None:
             req["payload"] = len(payload)
-        self.proc.stdin.write(json.dumps(req).encode("utf-8") + b"\n")
+        self._tx.write(json.dumps(req).encode("utf-8") + b"\n")
         if payload is not None:
-            self.proc.stdin.write(payload)
-        self.proc.stdin.flush()
+            self._tx.write(payload)
+        self._tx.flush()
         ticket, self._next = self._next, self._next + 1
         self._pending.append(ticket)
         return ticket
 
-    def wait(self, ticket):
-        """The answer to a request sent before (the earlier ones read and kept on the way)."""
+    def _collect(self, ticket):
         while ticket not in self._done:
             self._done[self._pending.pop(0)] = self._read_one()
-        message = self._done.pop(ticket)
+        return self._done.pop(ticket)
+
+    def wait(self, ticket):
+        """The answer to a request sent before (the earlier ones read and kept on the way)."""
+        message = self._collect(ticket)
         if "error" in message:
             raise RuntimeError(f"orbital-earth serve: {message['error']}")
         return message
@@ -134,35 +198,144 @@ class EarthServer:
 
         return Pending()
 
+    @staticmethod
+    def _camera(world_from_camera, K, width, height, frame):
+        return {"world_from_camera": np.asarray(world_from_camera).tolist(),
+                "K": np.asarray(K).tolist(), "width": int(width), "height": int(height),
+                "world_to_ecef": frame.world_to_ecef.tolist()}  # fmt: skip
+
+    def earth(self, world_from_camera, K, width, height, frame, utc, scale=0.5, supersample=1):
+        """The Earth for a camera rendered ahead, while the engine renders its frame: send it
+        as soon as the step's state is known and pass what it returns as `compose`'s `earth`
+        (with the same camera, instant, `scale` and `supersample`). None from a server that
+        cannot (`compose` then renders it)."""
+        if self.protocol < 2:
+            return None
+        name = f"earth{self._earth_count}"
+        self._earth_count += 1
+        self._earths[name] = self.send(
+            op="earth", id=name, utc=str(utc), scale=float(scale), supersample=int(supersample),
+            camera=self._camera(world_from_camera, K, width, height, frame))
+        return name
+
     def compose(self, world_from_camera, K, width, height, frame, utc, rgba, k_rgb, out=None,
-                gain=1.0, sequence="", dt=0.0, lag=0.3, scale=0.5, supersample=1):
+                gain=1.0, sequence="", dt=0.0, lag=0.3, scale=0.5, supersample=1, earth=None,
+                bbox="auto", premultiplied=False, reply="png", profile=False):
         """The Earth behind an engine's frame (`rgba`: linear RGBA, straight colour, in the
-        units `k_rgb`, raised by `gain`; sent through the pipe as half floats) for its camera,
-        its rays at `scale` of the resolution (0.5: 4 x fewer, the fastest; for a video 1, with
+        units `k_rgb`, raised by `gain`; sent as half floats) for its camera, its rays at
+        `scale` of the resolution (0.5: 4 x fewer, the fastest; for a video 1, with
         `supersample` 2: 2 x 2 rays a pixel averaged, no blocks nor stair steps where the view
-        grazes the clouds near the limb), the camera
-        look with an automatic exposure following the sequence: an 8-bit PNG, written to `out`
-        if given. Returns {"png": bytes, "white", "out"}."""
-        rgba = np.ascontiguousarray(np.asarray(rgba, np.float16))
-        camera = {"world_from_camera": np.asarray(world_from_camera).tolist(),
-                  "K": np.asarray(K).tolist(), "width": int(width), "height": int(height),
-                  "world_to_ecef": frame.world_to_ecef.tolist()}  # fmt: skip
-        answer = self.request(rgba.tobytes(), op="compose", camera=camera, utc=str(utc),
-                              shape=list(rgba.shape), dtype="float16",
-                              k_rgb=[float(k) for k in k_rgb], gain=float(gain),
-                              sequence=sequence, dt=float(dt), lag=float(lag),
-                              scale=float(scale), supersample=int(supersample))  # fmt: skip
-        png = answer.pop("_payload")
-        if out is not None:
-            out = Path(out)
-            out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_bytes(png)
-        return {**answer, "png": png, "out": str(out) if out else None}
+        grazes the clouds near the limb), the camera look with an automatic exposure following
+        the sequence: an 8-bit image.
+
+        - `earth`: what `earth` returned for this camera: its render, made while the engine
+          rendered, is used;
+        - `bbox`: the part of the frame sent, (x0, y0, x1, y1) in pixels (the ends excluded),
+          the rest of the frame the Earth alone (as a zero alpha there gives, to the bit);
+          "auto" (default): the box of what the alpha (and with `premultiplied` the colour)
+          covers; None: the whole frame. `rgba` is the whole frame, or the box alone;
+        - `premultiplied`: the colour already multiplied by the alpha;
+        - `reply`: "png" (default: its bytes come back and `out`, if given, is written before
+          this returns), "raw" (the RGB, (H, W, 3) uint8, comes back as "rgb") or "none"; with
+          "raw" or "none" the server writes `out` (a path as it sees it: Windows paths are
+          read under /mnt) behind the answer, off the step's time: `flush` waits for them;
+        - `profile`: the server's time per stage in the answer's "profile" (ms).
+
+        Returns {"png": bytes or None, "rgb": array or None, "white", "out", ...}."""
+        if self.protocol < 2:  # a server of the first protocol: the whole frame, a PNG
+            earth, bbox, reply, premultiplied = None, None, "png", False
+        earth_ticket = self._earths.pop(earth, None) if earth is not None else None
+        if rgba is not None:
+            rgba = np.asarray(rgba)
+            if bbox is not None and rgba.shape[:2] == (int(height), int(width)):
+                if isinstance(bbox, str):
+                    bbox = covered_box(rgba, premultiplied)
+                x0, y0, x1, y1 = bbox
+                rgba = rgba[y0:y1, x0:x1]
+            elif isinstance(bbox, str):
+                raise ValueError(f"rgba {rgba.shape[:2]} is not the frame's ({height}, {width}): "
+                                 "give the bbox it is cut to")  # fmt: skip
+            if bbox is not None and tuple(bbox) == (0, 0, int(width), int(height)):
+                bbox = None  # the whole frame: the first protocol's request
+        elif bbox is None or isinstance(bbox, str):
+            bbox = (0, 0, 0, 0)
+        req = {"op": "compose", "camera": self._camera(world_from_camera, K, width, height,
+                                                      frame),
+               "utc": str(utc), "k_rgb": [float(k) for k in k_rgb], "gain": float(gain),
+               "sequence": sequence, "dt": float(dt), "lag": float(lag), "scale": float(scale),
+               "supersample": int(supersample)}  # fmt: skip
+        if rgba is not None and rgba.size:
+            rgba = np.ascontiguousarray(rgba, np.float16)
+            req.update(shape=list(rgba.shape), dtype="float16")
+        else:
+            rgba = None
+        if bbox is not None:
+            req["bbox"] = [int(v) for v in bbox]
+        if premultiplied:
+            req["premultiplied"] = True
+        if earth_ticket is not None:
+            req["earth"] = earth
+        if reply != "png":
+            req["reply"] = reply
+            if out is not None:  # absolute: the server's working directory is not ours
+                req["out"] = str(Path(out).resolve())
+        if profile:
+            req["profile"] = True
+        t0 = time.perf_counter()
+        ticket = self.send(rgba, **req)
+        t1 = time.perf_counter()
+        if earth_ticket is not None:
+            self._collect(earth_ticket)  # its answer (an error there: rendered by compose)
+        answer = self.wait(ticket)
+        if profile:  # and the client's: its request out, the answer back
+            answer["profile"] = {**answer.get("profile", {}), "client_send": 1e3 * (t1 - t0),
+                                 "client_wait": 1e3 * (time.perf_counter() - t1)}  # fmt: skip
+        data = answer.pop("_payload", None)
+        png = rgb = None
+        if reply == "png":
+            png = bytes(data)
+            if out is not None:
+                out = Path(out)
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_bytes(png)
+        elif reply == "raw":
+            rgb = np.frombuffer(data, np.uint8).reshape(answer["shape"])
+        return {**answer, "png": png, "rgb": rgb, "out": str(out) if out else None}
+
+    def flush(self):
+        """Wait for the files the server still writes (`compose` with `reply` "raw" or
+        "none"); an error if some could not be written."""
+        if self.protocol >= 2:
+            self.request(op="flush")
+        if self.write_errors:
+            raise RuntimeError(f"orbital-earth serve could not write: {self.write_errors}")
 
     def close(self):
+        """Quit the server once it has written its files; an error if some could not be."""
         with contextlib.suppress(Exception):
             self.request(op="quit")
+        for f in (self._tx, self._rx) if self._sock is not None else ():
+            with contextlib.suppress(Exception):
+                f.close()
+        if self._sock is not None:
+            self._sock.close()
+        with contextlib.suppress(Exception):
+            self.proc.stdin.close()
         self.proc.wait(timeout=30)
+        if self.write_errors:
+            raise RuntimeError(f"orbital-earth serve could not write: {self.write_errors}")
+
+
+def covered_box(rgba, premultiplied=False):
+    """The box (x0, y0, x1, y1; the ends excluded) of what a frame's alpha covers (with
+    `premultiplied`, also its colour where the alpha is zero); (0, 0, 0, 0) if nothing."""
+    covered = np.asarray(rgba[..., 3]) > 0
+    if premultiplied:
+        covered |= (np.asarray(rgba[..., :3]) != 0).any(axis=-1)
+    rows, cols = np.flatnonzero(covered.any(axis=1)), np.flatnonzero(covered.any(axis=0))
+    if not len(rows):
+        return (0, 0, 0, 0)
+    return (int(cols[0]), int(rows[0]), int(cols[-1]) + 1, int(rows[-1]) + 1)
 
 
 class EngineSession:

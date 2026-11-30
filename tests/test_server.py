@@ -1,0 +1,214 @@
+"""The server's second protocol (orbital_earth.server, orbital_earth.client.EarthServer) on a
+small synthetic Earth (tests/test_render.py's): every new way of asking for a frame gives the
+first protocol's frame to the bit."""
+
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+torch = pytest.importorskip("torch")
+cv2 = pytest.importorskip("cv2")
+
+from orbital_earth.client import EarthServer, covered_box  # noqa: E402
+from orbital_earth.stage import StageFrame, look_at_gl  # noqa: E402
+
+TESTS = Path(__file__).resolve().parent
+WHEN = "2026-09-22T12:00:00Z"
+WIDTH, HEIGHT = 32, 24
+K = np.array([[60.0, 0, WIDTH / 2], [0, 60.0, HEIGHT / 2], [0, 0, 1]])
+STAGE = StageFrame.enu(5.0, 10.0, 400e3)  # by day, the Sun over 0 N 0 E
+POSE = look_at_gl((0.0, 0.0, 0.0), (0.3, 0.2, -1.0))  # looking down at the Earth
+
+SERVER = """
+import sys
+sys.path[:0] = [{repo!r}, {tests!r}]
+from test_render import renderer
+from orbital_earth.server import Session
+out = sys.stdout.buffer
+sys.stdout = sys.stderr
+Session(renderer({device!r})).run(sys.stdin.buffer, out)
+"""
+
+DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+
+
+def start(tmp_path, device="cpu", transport="pipe"):
+    script = tmp_path / f"server_{device}.py"
+    script.write_text(SERVER.format(repo=str(TESTS.parent), tests=str(TESTS), device=device),
+                      encoding="utf-8")  # fmt: skip
+    return EarthServer([sys.executable, str(script)], transport=transport)
+
+
+def target(premultiplied=False):
+    """A target in the middle of the frame: dyadic values, exact in half floats and when
+    premultiplied by its alpha (0, 0.5 or 1)."""
+    rgba = np.zeros((HEIGHT, WIDTH, 4), np.float32)
+    yy, xx = np.mgrid[0:HEIGHT, 0:WIDTH]
+    rgba[6:15, 9:21, 0] = 0.25 + (xx[6:15, 9:21] % 4) / 8
+    rgba[6:15, 9:21, 1] = 0.5
+    rgba[6:15, 9:21, 2] = (yy[6:15, 9:21] % 3) / 4
+    rgba[6:15, 9:21, 3] = 1.0
+    rgba[6:15, 9, 3] = rgba[14, 9:21, 3] = 0.5  # a soft edge
+    if premultiplied:
+        rgba[..., :3] *= rgba[..., 3:]
+    return rgba
+
+
+def compose(server, rgba, **kw):
+    kw = {"scale": 1.0, "supersample": 1, "gain": 2.0, "dt": 0.0, **kw}
+    return server.compose(POSE, K, WIDTH, HEIGHT, STAGE, WHEN, rgba, [0.5, 0.6, 0.7], **kw)
+
+
+def first_protocol(server, rgba):
+    """The request as the first protocol's client made it: the whole frame, a PNG back."""
+    rgba = np.asarray(rgba, np.float16)
+    camera = {"world_from_camera": POSE.tolist(), "K": K.tolist(), "width": WIDTH,
+              "height": HEIGHT, "world_to_ecef": STAGE.world_to_ecef.tolist()}  # fmt: skip
+    answer = server.request(rgba.tobytes(), op="compose", camera=camera, utc=WHEN,
+                            shape=list(rgba.shape), dtype="float16", k_rgb=[0.5, 0.6, 0.7],
+                            gain=2.0, sequence="", dt=0.0, lag=0.3, scale=1.0,
+                            supersample=1)  # fmt: skip
+    return bytes(answer["_payload"])
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_every_new_way_gives_the_first_protocols_frame(tmp_path, device):
+    server = start(tmp_path, device)
+    try:
+        assert server.protocol == 2
+        reference = first_protocol(server, target())
+        image = cv2.imdecode(np.frombuffer(reference, np.uint8), cv2.IMREAD_COLOR)[..., ::-1]
+        assert image.shape == (HEIGHT, WIDTH, 3) and image.std() > 0
+        # the client's default: the box the target covers alone, a PNG back
+        a = compose(server, target(), bbox=None)
+        b = compose(server, target())
+        assert a["png"] == reference and b["png"] == reference
+        assert covered_box(target()) == (9, 6, 21, 15)
+        # the box given, the frame already cut to it
+        c = compose(server, target()[6:15, 9:21], bbox=(9, 6, 21, 15))
+        assert c["png"] == reference
+        # premultiplied colour
+        d = compose(server, target(premultiplied=True), premultiplied=True)
+        assert d["png"] == reference
+        # float32 bytes (exact in half floats here)
+        camera = {"world_from_camera": POSE.tolist(), "K": K.tolist(), "width": WIDTH,
+                  "height": HEIGHT, "world_to_ecef": STAGE.world_to_ecef.tolist()}  # fmt: skip
+        f32 = server.request(target().tobytes(), op="compose", camera=camera, utc=WHEN,
+                             shape=[HEIGHT, WIDTH, 4], dtype="float32", k_rgb=[0.5, 0.6, 0.7],
+                             gain=2.0, scale=1.0)  # fmt: skip
+        assert bytes(f32["_payload"]) == reference
+        # the raw 8-bit image back
+        e = compose(server, target(), reply="raw")
+        assert e["png"] is None and np.array_equal(e["rgb"], image)
+        # the Earth rendered ahead, while "the engine renders", then used
+        earth = server.earth(POSE, K, WIDTH, HEIGHT, STAGE, WHEN, scale=1.0)
+        f = compose(server, target(), earth=earth, reply="raw")
+        assert f["earth_reused"] and np.array_equal(f["rgb"], image)
+        # rendered ahead for another view: rendered again, still the right frame
+        other = server.earth(look_at_gl((0, 0, 0), (0, 0, -1)), K, WIDTH, HEIGHT, STAGE, WHEN,
+                             scale=1.0)  # fmt: skip
+        g = compose(server, target(), earth=other)
+        assert not g["earth_reused"] and g["png"] == reference
+        # nothing covered: the Earth alone, as with a zero alpha everywhere
+        alone = first_protocol(server, np.zeros((HEIGHT, WIDTH, 4), np.float32))
+        h = compose(server, np.zeros((HEIGHT, WIDTH, 4), np.float32))
+        assert h["png"] == alone and h["png"] != reference
+        # no answer's bytes, the PNG written behind it
+        out = tmp_path / "frames" / "f0.png"
+        i = compose(server, target(), reply="none", out=out)
+        assert i["png"] is None and i["rgb"] is None
+        server.flush()
+        assert out.read_bytes() == reference
+        assert not list(out.parent.glob("*.part"))
+        j = compose(server, target(), reply="png", profile=True)
+        assert j["png"] == reference and set(j["profile"]) >= {"earth", "look", "encode"}
+    finally:
+        server.close()
+
+
+def test_a_file_the_server_cannot_write_is_an_error_at_close(tmp_path):
+    server = start(tmp_path)
+    blocked = tmp_path / "not-a-folder"
+    blocked.write_text("a file", encoding="utf-8")
+    compose(server, target(), reply="none", out=blocked / "f0.png")
+    compose(server, target(), reply="none", out=tmp_path / "ok" / "f1.png")
+    with pytest.raises(RuntimeError, match="could not write"):
+        server.close()
+    assert (tmp_path / "ok" / "f1.png").exists()  # the others written all the same
+
+
+def test_the_files_are_all_written_when_the_server_quits(tmp_path):
+    server = start(tmp_path)
+    outs = [tmp_path / "frames" / f"f{i}.png" for i in range(12)]
+    for out in outs:
+        compose(server, target(), reply="none", out=out)
+    server.close()  # no flush: quitting waits for them
+    assert len({o.read_bytes() for o in outs}) == 1
+
+
+def test_tcp_carries_the_same_frames_as_the_pipe(tmp_path):
+    pipe = start(tmp_path)
+    try:
+        reference = compose(pipe, target(), reply="raw")["rgb"]
+    finally:
+        pipe.close()
+    tcp = start(tmp_path, transport="tcp")
+    try:
+        assert tcp.transport.startswith("tcp")
+        earth = tcp.earth(POSE, K, WIDTH, HEIGHT, STAGE, WHEN, scale=1.0)
+        a = compose(tcp, target(), earth=earth, reply="raw")
+        assert a["earth_reused"] and np.array_equal(a["rgb"], reference)
+        b = compose(tcp, target())
+        assert np.array_equal(cv2.imdecode(np.frombuffer(b["png"], np.uint8),
+                                           cv2.IMREAD_COLOR)[..., ::-1], reference)
+    finally:
+        tcp.close()
+
+
+def test_no_tcp_connection_leaves_the_pipe(tmp_path, monkeypatch):
+    import orbital_earth.client as client
+
+    def refuse(*args, **kwargs):
+        raise OSError("refused")
+
+    monkeypatch.setattr(client.socket, "create_connection", refuse)
+    server = start(tmp_path, transport="auto")
+    try:
+        assert server.transport == "pipe"
+        assert compose(server, target())["png"] == first_protocol(server, target())
+    finally:
+        server.close()
+
+
+def test_a_first_protocol_server_gets_first_protocol_requests(tmp_path):
+    # a server without "protocol" in its ready line: no "earth", the whole frame, a PNG
+    script = tmp_path / "old_server.py"
+    script.write_text("""
+import json, sys
+inp, out = sys.stdin.buffer, sys.stdout.buffer
+out.write(json.dumps({"ready": True, "k_rgb": [1, 1, 1]}).encode() + b"\\n"); out.flush()
+while True:
+    line = inp.readline()
+    if not line:
+        break
+    req = json.loads(line)
+    payload = inp.read(req["payload"]) if req.get("payload") else b""
+    if req["op"] == "quit":
+        out.write(b'{"ok": true}\\n'); out.flush(); break
+    body = json.dumps(sorted(req)).encode()
+    out.write(json.dumps({"white": len(payload), "payload": len(body)}).encode() + b"\\n")
+    out.write(body); out.flush()
+""", encoding="utf-8")
+    server = EarthServer([sys.executable, str(script)], transport="auto")
+    try:
+        assert server.protocol == 1 and server.transport == "pipe"
+        assert server.earth(POSE, K, WIDTH, HEIGHT, STAGE, WHEN) is None
+        answer = compose(server, target(), reply="raw", earth="earth0")
+        assert answer["white"] == HEIGHT * WIDTH * 4 * 2  # the whole frame, half floats
+        assert "bbox" not in json.loads(answer["png"]) and "reply" not in json.loads(
+            answer["png"])
+    finally:
+        server.close()
