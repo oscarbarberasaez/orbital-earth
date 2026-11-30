@@ -1,0 +1,525 @@
+"""The host side of the monolithic kernel: the parameters of an `EarthRenderer` gathered once
+(its tensors wrapped where they lie, no copies), the patch's whenever the renderer holds a new
+one, a frame's rays and lights per call, one radiance launch per frame (after two tiny ones at
+night: whether the Moon's pass is drawn and the gate of the night lights), no host
+synchronisation of its own."""
+
+import math
+
+import numpy as np
+import torch
+
+from ..constants import EARTH_RADIUS
+
+MOON_GRID = 64  # EarthRenderer.needs_moon's step (pixels)
+
+
+def _warp():
+    import warp as wp
+
+    wp.config.quiet = True
+    wp.init()
+    return wp
+
+
+class FastRenderer:
+    """`EarthRenderer.render` and `EarthRenderer.environment` as one NVIDIA Warp kernel per
+    frame, on an existing CUDA renderer: its global layer, its patch or tiled product (the
+    patch it holds at each frame, after its own `_tiled_patch`), its atmosphere and camera
+    model, read in place.
+
+    The same arguments and outputs as the renderer's methods. `jitter`: the cloud march's
+    sample offsets, "hash" (default) a hash of each sub-pixel's position in the image
+    (independent of the calls; constant from frame to frame, like the reference's), or
+    "exact" the reference's own draws (`torch.rand` per call of `chunk` rays from the globe's
+    `jitter_seed`), for a frame equal to the renderer's up to rounding. The reference draws
+    the night lights in the calls where some ray sees the ground at night; with "exact" so does
+    this, with "hash" the gate is the whole frame's (the same as the reference's when the frame
+    is one call, as at its default `chunk`), so that no call or rows split shows in the image.
+    `early_exit`: stop a ray's cloud march once its transmittance is below it (0, the default:
+    the exact march).
+
+    The first launch compiles the kernel (~25 s cold; cached on disk by Warp after that)."""
+
+    def __init__(self, renderer, jitter="hash", early_exit=0.0):
+        wp = self.wp = _warp()
+        from . import kernels
+
+        self.k = kernels
+        self.renderer = renderer
+        if renderer.device.type != "cuda":
+            raise ValueError("FastRenderer needs a CUDA renderer")
+        if jitter not in ("hash", "exact"):
+            raise ValueError('jitter: "hash" or "exact"')
+        self.jitter_mode = jitter
+        self.early_exit = float(early_exit)
+        self.device = f"cuda:{renderer.device.index}"
+        self._keep = []  # the tensors the structs point to
+        dev = renderer.device
+        self._stub = {
+            torch.float16: torch.zeros((2, 3), dtype=torch.float16, device=dev),
+            torch.uint8: torch.zeros((2, 3), dtype=torch.uint8, device=dev),
+        }
+        self._lut = self._array(self._decode_table(dev))
+        self.air = self._air(renderer.atmosphere)
+        self.surface = self._surface(renderer.globe)
+        self.clouds = self._clouds(renderer.globe, renderer.atmosphere)
+        self._lights_on = False
+        self._patch_of = None  # the renderer's patch the struct was built from
+        self._patch_keep = []
+        self.patch = self._no_patch()
+        self._jitter = {}
+        self._jitter_stub = self._array(torch.zeros(1, dtype=torch.float32, device=dev))
+        self._flags = torch.zeros(1, dtype=torch.int32, device=dev)
+        self._moon = torch.zeros(1, dtype=torch.int32, device=dev)  # the Moon's pass, or not
+        self._moon_wp = wp.from_torch(self._moon)
+        self._streams = {}
+
+    # --- parameters ----------------------------------------------------------------------------
+
+    def _array(self, t, dtype=None, keep=None):
+        t = t.contiguous()
+        (self._keep if keep is None else keep).append(t)
+        return self.wp.from_torch(t, dtype=dtype) if dtype else self.wp.from_torch(t)
+
+    @staticmethod
+    def _decode_table(device):
+        from .._core import texel_load
+
+        return texel_load(torch.arange(256, dtype=torch.uint8, device=device)).contiguous()
+
+    def _tex(self, texture, keep=None):
+        """The Tex of a globe.Texture (or of a patch's atlas and levels, scale 1)."""
+        atlas, levels = texture.atlas, texture.levels
+        t = self.k.Tex()
+        if atlas.dtype == torch.uint8:
+            t.bits8 = 1
+            t.a8 = self._array(atlas, keep=keep)
+            t.a16 = self._array(self._stub[torch.float16], keep=keep)
+        elif atlas.dtype == torch.float16:
+            t.bits8 = 0
+            t.a16 = self._array(atlas, keep=keep)
+            t.a8 = self._array(self._stub[torch.uint8], keep=keep)
+        else:
+            raise NotImplementedError(f"FastRenderer: textures of {atlas.dtype}")
+        t.lut = self._lut
+        t.levels = self._array(levels, keep=keep)
+        t.count = int(levels.shape[0])
+        t.texel = float(np.float32(math.pi * EARTH_RADIUS) / np.float32(int(levels[0, 1])))
+        t.scale = float(getattr(texture, "scale", 1.0))
+        return t
+
+    def _air(self, atm):
+        wp, k = self.wp, self.k
+        if not atm.sun_lut:
+            raise NotImplementedError("FastRenderer: the sunlight tables (sun_lut) only")
+        if not atm.ms_delta:
+            raise NotImplementedError("FastRenderer: ms_delta_scaling only")
+
+        def vec(t):
+            return wp.vec3(*(float(x) for x in t.detach().cpu()))
+
+        a = k.Air()
+        a.rayleigh, a.ext, a.sca, a.ozone = (vec(atm.rayleigh), vec(atm.ext_rgb),
+                                             vec(atm.sca_rgb), vec(atm.ozone))  # fmt: skip
+        a.h_rayleigh, a.h_mie, a.h_bg = atm.h_rayleigh, atm.h_mie, atm.h_bg
+        a.bg_ratio, a.g, a.top, a.top64 = atm.bg_ratio, atm.g, atm.top, atm.top
+        a.steps = atm.steps
+        a.lut_low, a.lut_high = atm._lut_low, atm._lut_high
+        a.ms_albedo = atm.ms_albedo
+        a.path = vec(atm.path)
+        a.water_red = float(atm.water["max_red"])
+        a.water_ratio = float(atm.water["blue_over_red"])
+        a.wind = atm.wind
+        a.sun_radius, a.refraction = atm.sun_radius, atm.refraction
+        a.terrain_sky = atm.terrain_sky
+        a.relief_diffuse, a.relief_max = atm.relief_diffuse, atm.relief_max
+        a.relief_soft = atm.relief_soft
+        # the relief shadow's distances, as the reference's float32 (no float64 pow per pixel)
+        a.relief_d = self._array(torch.tensor([400.0 * 1.29**k for k in range(16)],
+                                              dtype=torch.float32, device=self.renderer.device))
+        a.veil_height = atm.veil_height
+        a.cirrus_1g = 1.0 - atm.cirrus_g
+        a.sun_table = self._array(atm._sun_table_of(atm.ms_extinction)[0])
+        light = atm.lost_light if atm.illumination != "direct" else None
+        a.light_table = self._array(atm._sun_table_of(light)[0])
+        a.multiple = int(atm.ms_lut is not None)
+        dummy = torch.zeros((2, 2, 3), dtype=torch.float32, device=atm.device)
+        a.ms_lut = self._array(atm.ms_lut if a.multiple else dummy)
+        a.ms_lut_ground = self._array(atm.ms_lut_ground if a.multiple else dummy)
+        return a
+
+    def _surface(self, globe):
+        s = self.k.Surface()
+        s.ground = self._tex(globe.ground)
+        s.lights = s.ground  # until the night lights are read (`_lights`)
+        dev = globe.ground.atlas.device
+        s.has_wind = int(globe.wind is not None)
+        s.wind = self._array(globe.wind if s.has_wind else torch.zeros((2, 2), device=dev))
+        s.has_ms_albedo = int(globe.ms_albedo is not None)
+        s.ms_albedo = self._array(globe.ms_albedo if s.has_ms_albedo
+                                  else torch.zeros((3, 2, 2), device=dev))  # fmt: skip
+        return s
+
+    def _lights(self):
+        """The night lights' texture (globe.lights, read on first use as the renderer does)."""
+        if not self._lights_on:
+            lights = self.renderer.globe.lights
+            if lights is None:
+                return False
+            if lights.atlas.shape[1] != 1:
+                raise NotImplementedError("FastRenderer: one-channel night lights only")
+            self.surface.lights = self._tex(lights)
+            self._lights_on = True
+        return True
+
+    def _clouds(self, globe, atm):
+        wp, k = self.wp, self.k
+        c = k.Clouds()
+        c.on = int(globe.top_m > 0)
+        c.coverage, c.coverage_max = self._array(globe.coverage), self._array(globe.coverage_max)
+        c.top, c.top_max = self._array(globe.top), self._array(globe.top_max)
+        c.thick, c.tau = self._array(globe.thick), self._array(globe.tau)
+        c.colour = self._tex(globe.cloud)
+        self._top_shell(c, globe.top_m)
+        c.height_scale = globe.height_scale
+        c.steps = globe.steps
+        c.g1 = 1 - globe.g
+        c.edge, c.amplitude = globe.edge, globe.amplitude
+        if len(globe.scales) > 4:
+            raise NotImplementedError("FastRenderer: at most 4 noise octaves")
+        c.scales = wp.vec4(*(list(globe.scales) + [1.0] * (4 - len(globe.scales))))
+        c.n_scales = len(globe.scales)
+        c.seed = globe.seed
+        c.low, c.high = globe.taper
+        c.shadows = int(globe.shadows)
+        c.has_sky = int(globe.sky is not None)
+        c.sky = wp.vec3(*(globe.sky if globe.sky is not None else (0.0, 0.0, 0.0)))
+        c.skip_samples = globe.skip_samples
+        c.skip_max_path = globe.skip_max_path_m
+        # the fractions of the path of the skip and shell samples, the reference's Python
+        # floats (exact float64: no float64 division per sample on the device)
+        n = globe.skip_samples
+        dev = self.renderer.device
+        c.occ_c = self._array(torch.tensor([(j + 0.5) / n for j in range(n)],
+                                           dtype=torch.float64, device=dev))
+        c.shell_c = self._array(torch.tensor([j / (2 * n) for j in range(2 * n + 1)],
+                                             dtype=torch.float64, device=dev))
+        c.rayleigh_g = float(atm.rayleigh[1])
+        c.mie_scattering = atm.mie_scattering
+        c.early_exit = self.early_exit
+        return c
+
+    def _top_shell(self, c, top_m):
+        """The shell of the highest cloud (clouds.radiance's top_r) and its height."""
+        globe = self.renderer.globe
+        top_r = EARTH_RADIUS + (top_m + 0.1 * globe.thickness_m) * globe.height_scale + 1.0
+        c.top_r = top_r
+        c.ceiling = float(top_r - EARTH_RADIUS)
+
+    def _no_patch(self):
+        p = self.k.Patch()
+        p.on = 0
+        h = self._array(torch.zeros((2, 2), dtype=torch.float16, device=self.renderer.device))
+        p.cover = p.tau = p.top = p.thick = h
+        p.clear_r = p.clear_g = p.clear_b = h
+        p.relief_h = p.relief_e = p.relief_n = h
+        p.terrain_e = p.terrain_n = h
+        p.veil = h
+        p.colour = self.surface.ground
+        p.has_clear = p.has_terrain = p.has_veil = p.has_fade = 0
+        p.focus = self._array(torch.zeros(4, dtype=torch.float64, device=self.renderer.device))
+        return p
+
+    def _sync_patch(self):
+        """The Patch of the renderer's current patch (built again when it holds another one),
+        and the shell of the highest cloud with its tops."""
+        patch = self.renderer.patch
+        if patch is self._patch_of:
+            return
+        globe = self.renderer.globe
+        self._patch_keep = []  # the previous patch's tensors released
+        if patch is None:
+            self.patch = self._no_patch()
+            self._top_shell(self.clouds, globe.top_m)
+            self._patch_of = None
+            return
+        if patch.thick is None:
+            raise NotImplementedError("FastRenderer: patches with their thickness map only")
+        keep = self._patch_keep
+        p = self.k.Patch()
+        p.on = 1
+        lat0, lat1 = float(patch.lat0), float(patch.lat1)
+        p.lat0, p.lat1 = lat0, lat1
+        p.mid = 0.5 * (lat0 + lat1)
+        p.scale = math.pi / (lat1 - lat0)
+        p.lon0, p.span = float(patch.lon0), float(patch.span)
+        p.cover = self._array(patch.cover, keep=keep)
+        p.tau = self._array(patch.tau, keep=keep)
+        p.top = self._array(patch.top, keep=keep)
+        p.thick = self._array(patch.thick, keep=keep)
+
+        class _T:
+            atlas, levels, scale = patch.atlas, patch.levels, 1.0
+
+        p.colour = self._tex(_T, keep=keep)
+        stub = self._array(torch.zeros((2, 2), dtype=torch.float16, device=patch.top.device),
+                           keep=keep)  # fmt: skip
+        p.has_clear = int(bool(patch.clear))
+        maps = patch.clear if patch.clear else (stub, stub, stub)
+        p.clear_r, p.clear_g, p.clear_b = (m if m is stub else self._array(m, keep=keep)
+                                           for m in maps)  # fmt: skip
+        p.relief_h, p.relief_e, p.relief_n = (self._array(m, keep=keep) for m in patch.relief)
+        p.has_terrain = int(patch.terrain is not None)
+        if p.has_terrain:
+            p.terrain_e = self._array(patch.terrain[0], keep=keep)
+            p.terrain_n = self._array(patch.terrain[1], keep=keep)
+        else:
+            p.terrain_e = p.terrain_n = stub
+        p.has_veil = int(patch.veil is not None)
+        p.veil = self._array(patch.veil, keep=keep) if p.has_veil else stub
+        p.has_fade = int(getattr(patch, "fade", None) is not None)
+        if p.has_fade:
+            p.fade, p.feather = float(patch.fade), float(patch.feather)
+            p.focus = self.wp.from_torch(patch.focus)  # set per view by the renderer, in place
+        else:
+            p.fade, p.feather = 1.0, 1.0
+            p.focus = self._array(torch.zeros(4, dtype=torch.float64, device=patch.top.device),
+                                  keep=keep)  # fmt: skip
+        # the patch's own tops (full resolution) can stand higher (as clouds.radiance)
+        top_m = globe.top_m
+        rows = max(1, (1 << 21) // patch.top.shape[1])
+        top_m = max(top_m, max(float((patch.top[r : r + rows].float()
+                                      + 0.1 * patch.thick[r : r + rows].float()).max())
+                               for r in range(0, patch.top.shape[0], rows)))  # fmt: skip
+        self._top_shell(self.clouds, top_m)
+        self.patch = p
+        self._patch_of = patch
+
+    # --- a frame ---------------------------------------------------------------------------------
+
+    def _space(self, position, rotation, sun):
+        """Into the rendering space (as EarthRenderer.view): z stretched by a / b."""
+        s = np.diag([1.0, 1.0, self.renderer.stretch])
+        sun = s @ sun
+        return s @ position, (None if rotation is None else s @ rotation), sun / np.linalg.norm(
+            sun)
+
+    def _light(self, sun, k_rgb, disc, night):
+        """A Light: `sun` (unit, rendering space), the camera model's `k_rgb`, the solar disc,
+        and with `night` the city lights and the airglow (EarthRenderer._night)."""
+        from ..clouds import AIRGLOW_FLOOR
+        from ..render import AIRGLOW_LAYERS, NIGHT_LIGHTS_COLOUR, NIGHT_LIGHTS_RADIANCE
+
+        wp = self.wp
+        lt = self.k.Light()
+        lt.sun = wp.vec3d(*sun)
+        lt.k_rgb = wp.vec3(*(float(x) for x in k_rgb))
+        lt.disc = int(bool(disc))
+        lt.has_lights, lt.n_glow = 0, 0
+        lt.lights = lt.glow0 = lt.glow1 = wp.vec3(0.0, 0.0, 0.0)
+        lt.glow_h0 = lt.glow_w0 = lt.glow_h1 = lt.glow_w1 = 1.0
+        lt.floor = AIRGLOW_FLOOR * max(float(x) for x in k_rgb)
+        if night:
+            lum = self.renderer.camera_model.k_luminance
+            lt.lights = wp.vec3(*(NIGHT_LIGHTS_RADIANCE * lum * c for c in NIGHT_LIGHTS_COLOUR))
+            lt.has_lights = int(self._lights())
+            layers = [(wp.vec3(*(z * lum * c for c in colour)), h, w)
+                      for z, colour, h, w in AIRGLOW_LAYERS]  # fmt: skip
+            if len(layers) > 2:
+                raise NotImplementedError("FastRenderer: at most two airglow layers")
+            lt.n_glow = len(layers)
+            lt.glow0, lt.glow_h0, lt.glow_w0 = layers[0]
+            if len(layers) > 1:
+                lt.glow1, lt.glow_h1, lt.glow_w1 = layers[1]
+        return lt
+
+    def _lights_of(self, when, sun, night, moon, disc):
+        """The Sun's Light and the Moon's (EarthRenderer._passes)."""
+        from ..frames import moon_position, moonlight, sun_direction
+        from ..render import MOON_COLOUR
+
+        r = self.renderer
+        sun = sun_direction(when, "ecef") if sun is None else np.asarray(sun, np.float64)
+        sun_light = self._light(self._space(np.zeros(3), None, sun)[2], r.camera_model.k, disc,
+                                night)  # fmt: skip
+        moon_light = sun_light
+        if moon:
+            direction, _ = moon_position(when)
+            ratio = moonlight(when)
+            k_moon = tuple(k * ratio * c for k, c in zip(r.camera_model.k, MOON_COLOUR,
+                                                          strict=True))  # fmt: skip
+            moon_light = self._light(self._space(np.zeros(3), None, direction)[2], k_moon, False,
+                                     False)  # fmt: skip
+        return sun_light, moon_light
+
+    def _geo(self, position, rotation, k, mode):
+        wp = self.wp
+        g = self.k.Geo()
+        g.origin = wp.vec3d(*position)
+        g.turn = wp.mat33d(*np.eye(3).ravel())
+        g.turn32 = wp.mat33(*np.eye(3).ravel())
+        g.axis32 = wp.vec3(0.0, 0.0, 1.0)
+        g.inv_k = wp.mat33d(*np.linalg.inv(k).ravel())
+        g.rotation = wp.mat33d(*np.asarray(rotation, np.float64).ravel())
+        g.axes = wp.mat33d(*np.eye(3).ravel())
+        g.k00 = float(k[0, 0])
+        g.stretch = g.stretch64 = float(self.renderer.stretch)
+        g.mode = mode
+        g.ss, g.first, g.sub_width, g.step, g.chunk, g.env_height = 1, 0, 1, 1, 1, 1
+        g.hash_jitter = int(self.jitter_mode == "hash")
+        g.seed = int(self.renderer.globe.jitter_seed)
+        return g
+
+    def _jitter_table(self, sizes):
+        """The reference's jitter of a frame: one torch.rand draw from the globe's seed per
+        call (`sizes`: the rays of each call), concatenated in the order of the rays."""
+        key = tuple(sizes)
+        table = self._jitter.get(key)
+        if table is None:
+            dev = self.renderer.device
+            parts = []
+            for n in sizes:
+                gen = torch.Generator(device=dev).manual_seed(self.renderer.globe.jitter_seed)
+                parts.append(torch.rand(n, generator=gen, device=dev, dtype=torch.float64)
+                             .to(torch.float32))  # fmt: skip
+            table = torch.cat(parts)
+            self._jitter = {key: table}  # one frame size at a time
+        return table
+
+    def _stream(self):
+        s = torch.cuda.current_stream(self.renderer.device)
+        stream = self._streams.get(s.cuda_stream)
+        if stream is None:
+            stream = self._streams[s.cuda_stream] = self.wp.stream_from_torch(s)
+        return stream
+
+    def _launch(self, geo, sun_light, moon_light, moon, out, n_out, n_rays, calls, sizes,
+                whole=None, moon_grid=None):  # fmt: skip
+        """The kernels: whether the Moon's pass is drawn (`moon`; if `moon_grid` = (the
+        camera's inverse intrinsics, columns, rows), where EarthRenderer.needs_moon would, on
+        the device), the night lights' gate (per call of the reference, or over `whole` = (its
+        geometry, its sub-rays): the whole frame) and the radiance."""
+        wp, k = self.wp, self.k
+        flag_geo, flag_rays = (geo, n_rays) if whole is None else whole
+        stream = self._stream()
+        self.clouds.early_exit = self.early_exit
+        self._moon.zero_()
+        if moon and moon_grid is None:
+            self._moon.fill_(1)
+        elif moon:
+            inv_k, cols, rows = moon_grid
+            wp.launch(k.moon_flag, dim=cols * rows,
+                      inputs=[geo, inv_k, MOON_GRID, cols, sun_light.sun, moon_light.sun,
+                              self._moon_wp], device=self.device, stream=stream)  # fmt: skip
+        if sun_light.has_lights:
+            if self._flags.numel() < calls:
+                self._flags = torch.zeros(calls, dtype=torch.int32, device=self.renderer.device)
+            self._flags.zero_()
+            flags = wp.from_torch(self._flags)
+            wp.launch(k.dark_flags, dim=flag_rays, inputs=[flag_geo, sun_light.sun, flags],
+                      device=self.device, stream=stream)  # fmt: skip
+        else:
+            flags = wp.from_torch(self._flags)
+        if self.jitter_mode == "exact" and self.clouds.on:
+            jitter = wp.from_torch(self._jitter_table(sizes))
+        else:
+            jitter = self._jitter_stub
+        flat = wp.from_torch(out.view(-1, 3), dtype=wp.vec3)
+        wp.launch(k.radiance, dim=n_out,
+                  inputs=[geo, sun_light, moon_light, self._moon_wp, self.air, self.surface,
+                          self.clouds, self.patch, flags, jitter, flat],
+                  device=self.device, stream=stream)  # fmt: skip
+
+    # --- the renderer's methods ----------------------------------------------------------------
+
+    def render(self, camera, when, supersample=1, rows=None, chunk=None, sun=None, night=True,
+               as_tensor=False, scale=1.0):  # fmt: skip
+        """As EarthRenderer.render: the linear radiance (H, W, 3, float32) of the Earth seen by
+        `camera` at `when` (the rows' range, `supersample` rays per pixel side, `scale` with
+        the bicubic resampling; `chunk` sets the calls of the reference: with the "exact"
+        jitter, their draws)."""
+        from ..frames import as_utc
+        from ..render import scaled_camera
+
+        r = self.renderer
+        if scale != 1.0:
+            if rows is not None:
+                raise ValueError("rows and scale together are not supported")
+            low = scaled_camera(camera, scale)
+            out = self.render(low, when, supersample, None, chunk, sun, night, True)
+            out = torch.nn.functional.interpolate(out.permute(2, 0, 1)[None],
+                                                  size=(camera.height, camera.width),
+                                                  mode="bicubic", align_corners=False)
+            out = torch.clamp(out[0].permute(1, 2, 0), min=0.0).contiguous()
+            return out if as_tensor else out.cpu().numpy()
+        when = as_utc(when)
+        if r.tiled is not None:  # the patch this view needs (the renderer's own logic)
+            r._tiled_patch(r.view(camera, when, sun), camera)
+        self._sync_patch()
+        moon = night and sun is None  # and where needs_moon would: decided on the device
+        ss = int(supersample)
+        first, last = (0, camera.height) if rows is None else rows
+        position, rotation = camera.in_ecef(when)
+        sun_vec = None if sun is None else np.asarray(sun, np.float64)
+        position, rotation, _ = self._space(position, rotation, np.ones(3))
+        k = np.asarray(camera.K, np.float64).copy()
+        k[0, :] *= ss
+        k[1, :] *= ss
+        geo = self._geo(position, rotation, k, 0)
+        width = camera.width * ss
+        n_sub = (last - first) * ss
+        step = max(1, (chunk or r.chunk) // width)
+        geo.width, geo.ss, geo.first, geo.sub_width, geo.step = camera.width, ss, first * ss, \
+            width, step
+        sizes = [min(step, n_sub - r0) * width for r0 in range(0, n_sub, step)]
+        sun_light, moon_light = self._lights_of(when, sun_vec, night, moon, True)
+        out = torch.empty((last - first, camera.width, 3), dtype=torch.float32, device=r.device)
+        whole = None
+        if self.jitter_mode == "hash":  # the lights' gate of the whole frame (see the class)
+            geo.step = 1 << 30
+            whole = self._geo(position, rotation, k, 0)
+            whole.width, whole.ss, whole.sub_width, whole.step = camera.width, ss, width, 1 << 30
+            whole = (whole, camera.height * ss * width)
+        grid = (self.wp.mat33d(*np.linalg.inv(np.asarray(camera.K, np.float64)).ravel()),
+                -(-camera.width // MOON_GRID), -(-camera.height // MOON_GRID))
+        self._launch(geo, sun_light, moon_light, moon, out, (last - first) * camera.width,
+                     n_sub * width, len(sizes), sizes, whole, grid)  # fmt: skip
+        return out if as_tensor else out.cpu().numpy()
+
+    def environment(self, position, when, axes=None, width=512, frame="ecef", sun=None,
+                    chunk=None, night=True, as_tensor=False):  # fmt: skip
+        """As EarthRenderer.environment: the equirectangular map (width / 2, width, 3, float32)
+        of the radiance arriving at `position` (`as_tensor`: on the device, no copy)."""
+        from ..frames import as_utc
+
+        r = self.renderer
+        when = as_utc(when)
+        position = np.asarray(position, np.float64)
+        axes = np.eye(3) if axes is None else np.asarray(axes, np.float64)
+        if frame == "eci":
+            from ..frames import eci_to_ecef
+
+            m = eci_to_ecef(when)
+            position, axes = m @ position, m @ axes
+        elif frame != "ecef":
+            raise ValueError(f"unknown frame {frame!r}")
+        self._sync_patch()
+        width = int(width)
+        height = width // 2
+        position, _, _ = self._space(position, None, np.ones(3))
+        k = np.diag([width / (2 * math.pi), width / (2 * math.pi), 1.0])
+        geo = self._geo(position, np.eye(3), k, 1)
+        geo.axes = self.wp.mat33d(*axes.ravel())
+        geo.width, geo.env_height = width, height
+        n = width * height
+        geo.chunk = chunk or r.chunk
+        if self.jitter_mode == "hash":  # the lights' gate of the whole map (see the class)
+            geo.chunk = max(geo.chunk, n)
+        sizes = [min(geo.chunk, n - r0) for r0 in range(0, n, geo.chunk)]
+        sun_vec = None if sun is None else np.asarray(sun, np.float64)
+        moon = night and sun is None
+        sun_light, moon_light = self._lights_of(when, sun_vec, night, moon, False)
+        out = torch.empty((height, width, 3), dtype=torch.float32, device=r.device)
+        self._launch(geo, sun_light, moon_light, moon, out, n, n, len(sizes), sizes)
+        return out if as_tensor else out.cpu().numpy()
