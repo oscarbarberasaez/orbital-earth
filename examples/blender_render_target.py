@@ -38,6 +38,23 @@ denoises on the CPU, leaving the GPU alone (a test while it is busy). --drop-raw
 1280 x 720) and its EXR are deleted once it is composed, for a video whose frames are the
 composed images (~1 MB each instead of ~16 MB).
 
+Each step's time: with --compose the Earth is asked for as soon as the step's state is known (the
+server renders it while Blender renders the target); the frame is read back once (a 32-bit EXR,
+RLE: lossless and the fastest Blender writes), only the box its alpha covers is made straight
+(divided by the alpha) and sent, and the frame's .npy is written in a thread while the server
+composes (on disk when the step is answered; with --drop-raw it is not written and the EXR is
+deleted). The server writes the composed PNG behind its answer (complete when it appears, all of
+them before the run ends; --compose-png: before the step is answered). A new map of the Earth's
+light is copied into the world's image in place as soon as the server has made it, after the
+step's answer (before the next step arrives); Cycles' next render then takes ~0.13 s more at
+1080p, as after any change of the world. --timing adds each stage's time to the answers.
+
+Faster, and approximate (measured against the default in the comparison the docs point to):
+--samples (the Cycles samples, denoised by OpenImageDenoise), --render-box (only the box the
+target's bounds project to is rendered: Cycles' time, the denoiser's and the read-back's scale
+with it; the denoiser then sees the box alone) and --engine eevee (Blender's rasteriser: shadow
+maps instead of traced shadows, the Earth's light unshadowed and its reflections from a probe).
+
     blender -b --python examples/blender_render_target.py -- --output runs/blender-demo \
         --globe ~/earth/globe-2026-09-22 --server-python ~/venv/bin/python --compose
     blender -b --python examples/blender_render_target.py -- --output runs/sim --steps - ...
@@ -57,7 +74,7 @@ from pathlib import Path
 
 import bpy
 import numpy as np
-from mathutils import Matrix
+from mathutils import Matrix, Vector
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -86,7 +103,13 @@ parser.add_argument("--asset-rotation", type=float, nargs=3, default=(0.0, 0.0, 
 parser.add_argument("--width", type=int, default=1280)
 parser.add_argument("--height", type=int, default=720)
 parser.add_argument("--hfov-deg", type=float, default=50.0)
-parser.add_argument("--samples", type=int, default=128)
+parser.add_argument("--samples", type=int, default=128,
+                    help="Cycles' samples a pixel (denoised), EEVEE's with --engine eevee")
+parser.add_argument("--engine", choices=("cycles", "eevee"), default="cycles",
+                    help="eevee: Blender's rasteriser, faster and approximate (see above)")
+parser.add_argument("--render-box", action="store_true",
+                    help="render only the box the target's bounds cover in the frame (a margin "
+                    "around): faster, the denoiser seeing the box alone (see above)")
 parser.add_argument("--sun-strength", type=float, default=math.pi,
                     help="the sun lamp's irradiance in Blender's units (pi: a white panel ~1)")
 parser.add_argument("--globe", help="orbital-earth's global product, as the server sees it: "
@@ -110,6 +133,14 @@ parser.add_argument("--compose-scale", type=float, default=0.5,
 parser.add_argument("--compose-supersample", type=int, default=1,
                     help="the composed Earth's rays a pixel side (2 with --compose-scale 1: "
                     "a video's quality, no blocks nor stair steps on the clouds near the limb)")
+parser.add_argument("--compose-png", action="store_true",
+                    help="the composed PNG written before the step is answered (its encoding, "
+                    "~35 ms at 1080p, then on every step's time); by default the server writes "
+                    "it behind the answer (complete when it appears; all of them before the "
+                    "run ends)")
+parser.add_argument("--timing", action="store_true",
+                    help="each step's answer carries the time of its stages (ms), the server's "
+                    "too")
 parser.add_argument("--check-earthshine", action="store_true",
                     help="render a white panel facing the Earth and the four horizontal "
                     "directions, lit by the first map alone, against the irradiance it "
@@ -157,6 +188,17 @@ scene.view_settings.view_transform = "Standard"  # (EXR output stays scene-linea
 scene.render.image_settings.file_format = "OPEN_EXR"
 scene.render.image_settings.color_depth = "32"
 scene.render.image_settings.color_mode = "RGBA"
+# lossless: the pixels ZIP gives, written in ~8 ms instead of ~19 at 1080p (measured)
+scene.render.image_settings.exr_codec = "RLE"
+if args.engine == "eevee":
+    engines = {e.identifier for e in scene.render.bl_rna.properties["engine"].enum_items}
+    scene.render.engine = "BLENDER_EEVEE" if "BLENDER_EEVEE" in engines else (
+        "BLENDER_EEVEE_NEXT")
+    eevee = scene.eevee
+    eevee.taa_render_samples = args.samples
+    eevee.use_shadows = True
+    eevee.use_raytracing = True  # the metal reflects the target's own parts (screen space)
+    eevee.ray_tracing_method = "SCREEN"  # and the Earth (the world's probe) beyond them
 
 steps = (read_steps(args.steps) if args.steps else
          (Step.from_dict(d, i) for i, d in enumerate(demo_steps(
@@ -310,6 +352,8 @@ sun_data.energy = args.sun_strength
 sun_data.angle = math.radians(0.53)
 sun = bpy.data.objects.new("Sun", sun_data)
 scene.collection.objects.link(sun)
+if args.engine == "eevee" and hasattr(sun_data, "use_shadow_jitter"):
+    sun_data.use_shadow_jitter = True  # the disc's soft shadow, over the samples
 
 
 def point_sun(direction):
@@ -336,6 +380,8 @@ scene.world = world
 world.use_nodes = True
 background = world.node_tree.nodes["Background"]
 background.inputs["Color"].default_value = (0.0, 0.0, 0.0, 1.0)
+if args.engine == "eevee" and hasattr(world, "probe_resolution"):
+    world.probe_resolution = "1024"  # the Earth in the metal's reflections
 
 
 def render_rgba(path, width, height):
@@ -343,6 +389,7 @@ def render_rgba(path, width, height):
     colour unpremultiplied (Cycles stores it multiplied by the alpha)."""
     scene.render.filepath = str(path)
     scene.render.resolution_x, scene.render.resolution_y = width, height
+    scene.render.use_border = scene.render.use_crop_to_border = False
     bpy.ops.render.render(write_still=True)
     image = bpy.data.images.load(str(path))
     pixels = np.empty(width * height * 4, np.float32)
@@ -352,6 +399,90 @@ def render_rgba(path, width, height):
     alpha = rgba[..., 3:4]
     rgba[..., :3] = np.where(alpha > 1e-6, rgba[..., :3] / np.maximum(alpha, 1e-6), 0.0)
     return rgba
+
+
+RENDERED = {"MESH", "CURVE", "CURVES", "SURFACE", "META", "FONT", "POINTCLOUD", "VOLUME",
+            "GREASEPENCIL"}  # fmt: skip
+BOX_MARGIN = 8  # pixels around the target's projected bounds (the pixel filter's 1.5)
+
+
+def target_box(width, height):
+    """The box (x0, y0, x1, y1; the ends excluded) the target's bounds cover in the camera's
+    frame, BOX_MARGIN around; None when they reach behind the camera or something instances
+    more geometry (the whole frame then)."""
+    bpy.context.view_layer.update()
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    to_camera = camera.matrix_world.inverted()
+    us, vs = [], []
+    for obj in root.children_recursive:
+        if obj.hide_render:
+            continue
+        if obj.instance_type != "NONE" or len(obj.particle_systems):
+            return None
+        if obj.type not in RENDERED:
+            continue
+        evaluated = obj.evaluated_get(depsgraph)
+        m = to_camera @ evaluated.matrix_world
+        for corner in evaluated.bound_box:
+            x, y, z = m @ Vector(corner)
+            if z > -camera_data.clip_start:
+                return None
+            us.append(K[0, 0] * x / -z + K[0, 2])
+            vs.append(K[1, 1] * -y / -z + K[1, 2])
+    if not us:
+        return None
+    x0 = max(0, math.floor(min(us)) - BOX_MARGIN)
+    y0 = max(0, math.floor(min(vs)) - BOX_MARGIN)
+    x1 = min(width, math.floor(max(us)) + 1 + BOX_MARGIN)
+    y1 = min(height, math.floor(max(vs)) + 1 + BOX_MARGIN)
+    if x1 - x0 < 16 or y1 - y0 < 16:  # off the frame, or nearly: the whole frame
+        return None
+    return x0, y0, x1, y1
+
+
+def render_frame(path, box=None, times=None):
+    """A step's frame rendered to `path` (32-bit EXR; `box`: that part of the frame alone, the
+    EXR cropped to it) and read back: the straight colour and alpha (the colour divided by the
+    alpha as render_rgba does, to the bit) of the box its alpha covers, rows top first, and that
+    box in the frame (x0, y0, x1, y1); (None, (0, 0, 0, 0)) if nothing covers the frame.
+    `times` (a dict) gets the render's (with the EXR's writing), the read-back's and the
+    division's ms."""
+    t0 = time.perf_counter()
+    width, height = args.width, args.height
+    r = scene.render
+    r.resolution_x, r.resolution_y = width, height
+    r.use_border = r.use_crop_to_border = box is not None
+    x0, y0, x1, y1 = box or (0, 0, width, height)
+    if box is not None:  # Blender's border: fractions of the frame from its bottom left,
+        # truncated to pixels (half a pixel in: the intended ones)
+        r.border_min_x, r.border_max_x = (x0 + 0.5) / width, (x1 + 0.5) / width
+        r.border_min_y, r.border_max_y = (height - y1 + 0.5) / height, (height - y0 + 0.5) / height
+    r.filepath = str(path)
+    bpy.ops.render.render(write_still=True)
+    t1 = time.perf_counter()
+    image = bpy.data.images.load(str(path))
+    w, h = image.size
+    if (w, h) != (x1 - x0, y1 - y0):
+        raise RuntimeError(f"Blender rendered {w} x {h} for the box {box}")
+    pixels = np.empty(w * h * 4, np.float32)
+    image.pixels.foreach_get(pixels)
+    bpy.data.images.remove(image)
+    t2 = time.perf_counter()
+    rgba = pixels.reshape(h, w, 4)  # rows bottom first
+    covered = rgba[..., 3] > 0
+    rows, cols = np.flatnonzero(covered.any(axis=1)), np.flatnonzero(covered.any(axis=0))
+    if not len(rows):
+        if times is not None:
+            times.update(render=1e3 * (t1 - t0), read=1e3 * (t2 - t1), straight=0.0)
+        return None, (0, 0, 0, 0)
+    r0, r1, c0, c1 = int(rows[0]), int(rows[-1]) + 1, int(cols[0]), int(cols[-1]) + 1
+    crop = rgba[r0:r1, c0:c1][::-1].copy()
+    alpha = crop[..., 3:4]
+    crop[..., :3] = np.where(alpha > 1e-6, crop[..., :3] / np.maximum(alpha, 1e-6), 0.0)
+    if times is not None:
+        times.update(render=1e3 * (t1 - t0), read=1e3 * (t2 - t1),
+                     straight=1e3 * (time.perf_counter() - t2))  # fmt: skip
+    return crop, (x0 + c0, y0 + h - r1, x0 + c1, y0 + h - r0)
 
 
 # --- the calibration: a white panel square to the Sun, alone -------------------------------
@@ -389,17 +520,74 @@ for child in root.children_recursive:
 
 # --- the Earth's light as the world (earthshine), in the units of this sun lamp -------------
 
-server, earth_light = None, None
+class MapsAhead:
+    """EarthLightLoop's `start` (the maps made while Blender renders) whose maps can be taken as
+    soon as their answer is in: `ready()` after a step's composition (the server answers in
+    order: the maps asked for before it are made)."""
+
+    def __init__(self, start):
+        self.start, self.open = start, []
+
+    def __call__(self, frame, utc, width, out):
+        pending = self.start(frame, utc, width, out)
+
+        class Pending:
+            path = None
+
+            def result(self):
+                if self.path is None:
+                    self.path = str(pending.result())
+                return self.path
+
+        self.open.append(Pending())
+        return self.open[-1]
+
+    def ready(self):
+        """The paths of the maps asked for so far (made: none is waited for after a
+        composition)."""
+        paths = [pending.result() for pending in self.open]
+        self.open.clear()
+        return paths
+
+
+def set_map(path):
+    """The world's image of the Earth's light holds the map at `path`: read by Blender's own
+    loader and copied into the image in place (the world's shader untouched; the pixels, and
+    the lighting, those of loading the file as the image)."""
+    global shown_map
+    loaded = bpy.data.images.load(str(path))
+    w, h = loaded.size
+    pixels = np.empty(w * h * 4, np.float32)
+    loaded.pixels.foreach_get(pixels)
+    image = env.image
+    if image is None or tuple(image.size) != (w, h):
+        old, image = image, bpy.data.images.new("Earthshine", w, h, alpha=True,
+                                                float_buffer=True)  # fmt: skip
+        image.colorspace_settings.name = loaded.colorspace_settings.name
+        image.alpha_mode = loaded.alpha_mode
+        env.image = image
+        if old is not None:
+            bpy.data.images.remove(old)
+    bpy.data.images.remove(loaded)
+    image.pixels.foreach_set(pixels)
+    image.update()
+    image.update_tag()
+    shown_map = str(path)
+
+
+server, earth_light, maps, shown_map = None, None, None, None
 if args.globe:
     server = EarthServer.start(args.globe, args.server_python, vram=args.server_vram,
                                tiles=args.tiles if args.compose else None)  # fmt: skip
+    maps = MapsAhead(server.environment_async)
     earth_light = EarthLightLoop(server.environment, args.output / "earthshine",
                                  args.environment_every, args.environment_width,
-                                 start=server.environment_async)  # fmt: skip
+                                 start=maps)  # fmt: skip
     earth_light.count = len(list(earth_light.folder.glob("env*.hdr")))  # (resumed: new names)
     first_map, _ = earth_light.at(first)
     env = world.node_tree.nodes.new("ShaderNodeTexEnvironment")
-    env.image = bpy.data.images.load(str(first_map))
+    env.image = None
+    set_map(first_map)
     mapping = world.node_tree.nodes.new("ShaderNodeMapping")
     coords = world.node_tree.nodes.new("ShaderNodeTexCoord")
     # orbital-earth's latlong layout is Blender's own (its centre along +X, a quarter of the
@@ -484,14 +672,37 @@ def provenance():
             "raw_dropped": args.drop_raw}
 
 
-writer = RunWriter(args.output, args.width, args.height, K, first.stage, engine="blender-cycles",
-                   k_rgb=k_rgb, extra={"blender": bpy.app.version_string,
-                                       "asset": str(args.asset) if args.asset else "built-in",
-                                       "provenance": provenance()})  # fmt: skip
+class EntriesWriter(RunWriter):
+    """--drop-raw: run.json's entries alone (the composed images are the frames: no .npy)."""
+
+    def add(self, name, utc, world_from_camera, rgba=None, frame=None, **extra):
+        entry = {"name": name, "utc": str(utc),
+                 "world_from_camera": np.asarray(world_from_camera).tolist(), **extra}
+        if frame is not None:
+            entry["world_to_ecef"] = frame.world_to_ecef.tolist()
+        self.frames.append(entry)
+        self._append(entry)
+
+
+# the steps: render each as it comes. The Earth is asked for as soon as a step's state is known
+# (the server renders it while Blender renders the target); the frame's .npy is written in a
+# thread while the server composes, and is on disk when the step is answered
+writer = (EntriesWriter if args.drop_raw else RunWriter)(
+    args.output, args.width, args.height, K, first.stage, engine=f"blender-{args.engine}",
+    k_rgb=k_rgb, extra={"blender": bpy.app.version_string,
+                        "asset": str(args.asset) if args.asset else "built-in",
+                        "provenance": provenance()}, background=True)  # fmt: skip
 writer.frames = list(done)
-last = None
+last, after = None, {}
 for step in steps:
+    t0 = time.perf_counter()
+    times, after = after, {}
     stage, when = step.stage, step.when
+    earth = None
+    if args.compose and server:  # rendered by the server while Blender renders
+        earth = server.earth(step.world_from_camera, K, args.width, args.height, stage,
+                             step.utc, scale=args.compose_scale,
+                             supersample=args.compose_supersample)  # fmt: skip
     point_sun(stage.sun(when))
     # the Earth's shadow: the sun lamp dimmed and reddened in the penumbra, off in the umbra
     shine = sunlight_approx(stage.origin, stage.axes @ stage.sun(when))
@@ -501,36 +712,68 @@ for step in steps:
     map_path = None
     if earth_light:  # the Earth's light for this step's state
         map_path, new = earth_light.at(step)
-        if new:
-            old = env.image
-            env.image = bpy.data.images.load(str(map_path))
-            bpy.data.images.remove(old)
+        if new and str(map_path) != shown_map:  # (else in the world since the last answer)
+            tm = time.perf_counter()
+            set_map(map_path)
+            times["new_map"] = 1e3 * (time.perf_counter() - tm)
     root.matrix_world = Matrix(step.target_pose.tolist()) @ Matrix.Scale(root.scale[0], 4)
     camera.matrix_world = Matrix(step.world_from_camera.tolist())
+    box = target_box(args.width, args.height) if args.render_box else None
+    t1 = time.perf_counter()
     exr = work / f"{step.name}.exr"
-    rgba = render_rgba(exr, args.width, args.height)
-    writer.add(step.name, step.utc, step.world_from_camera, rgba, frame=stage,
+    rgba, covered = render_frame(exr, box, times)
+    t2 = time.perf_counter()
+    frame_rgba = None
+    if not args.drop_raw:  # the whole frame for the run folder: nothing outside the box
+        frame_rgba = np.zeros((args.height, args.width, 4), np.float32)
+        if rgba is not None:
+            x0, y0, x1, y1 = covered
+            frame_rgba[y0:y1, x0:x1] = rgba
+    writer.add(step.name, step.utc, step.world_from_camera, frame_rgba, frame=stage,
                target_quaternion_wxyz=step.raw["target"].get("quaternion_wxyz"),
                sunlight_rgb=shine.round(6).tolist(),
                earthshine=str(map_path) if map_path else None)
     answer = {"name": step.name, "rgba": str(args.output / f"{step.name}.npy"), "k_rgb": k_rgb,
               "gain": 1.0, "sunlight_rgb": shine.round(6).tolist()}  # fmt: skip
+    t3 = time.perf_counter()
     if args.compose and server:
         dt = (when - last).total_seconds() if last else 0.0
-        answer["composed"] = server.compose(
+        composed = server.compose(
             step.world_from_camera, K, args.width, args.height, stage, step.utc, rgba,
             k_rgb, args.output / "composed" / f"{step.name}.png", dt=dt,
-            scale=args.compose_scale, supersample=args.compose_supersample)["out"]
+            scale=args.compose_scale, supersample=args.compose_supersample, earth=earth,
+            bbox=covered, reply="png" if args.compose_png else "none",
+            profile=args.timing)  # fmt: skip
+        answer["composed"] = composed["out"]
+        if args.timing:
+            times["server"] = composed.get("profile")
+    t4 = time.perf_counter()
+    writer.wait(step.name)  # the frame's file on disk before it is answered
     last = when
     if args.drop_raw:  # the composed image is the frame
-        (args.output / f"{step.name}.npy").unlink()
         exr.unlink(missing_ok=True)
         answer["rgba"] = None
+    if args.timing:
+        t5 = time.perf_counter()
+        times.update(lights=1e3 * (t1 - t0), frame=1e3 * (t2 - t1), files=1e3 * (t3 - t2),
+                     compose=1e3 * (t4 - t3), files_wait=1e3 * (t5 - t4),
+                     step=1e3 * (t5 - t0), bbox=list(covered),
+                     render_box=list(box) if box else None)  # fmt: skip
+        answer["timing"] = {k: round(v, 2) if isinstance(v, float) else v
+                            for k, v in times.items()}  # fmt: skip
     reply(**answer)
     print(step.name, "done, sunlight", shine.round(4), flush=True)
+    if args.compose and maps is not None:  # a map made by now: into the world before the next
+        # step arrives (as EarthLightLoop would give it to that step), off the step's time
+        for path in maps.ready():
+            tm = time.perf_counter()
+            set_map(path)
+            after["new_map_after_answer"] = 1e3 * (time.perf_counter() - tm)
+writer.wait()
 if server:
     earth_light.close()
-    server.close()
+    server.close()  # once the composed images are all written
 writer.frames.sort(key=lambda f: as_utc(f["utc"]))  # (resumed: in the steps' order)
 writer.save()
+writer.close()
 print("run written to", args.output)

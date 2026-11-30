@@ -101,6 +101,57 @@ def test_the_single_render_is_the_three_renders_frame_to_the_bit():
     assert check() == {1: 0.0, 2: 0.0, 3: 0.0}
 
 
+def reference_irradiance(radiance, normals):
+    """The irradiance as the example first computed it, a normal at a time."""
+    from orbital_earth.frames import latlong_directions
+
+    h, w = radiance.shape[:2]
+    dirs = latlong_directions(w)
+    elevation = math.pi / 2 - (np.arange(h) + 0.5) * math.pi / h
+    solid = (2 * math.pi / w) * (math.pi / h) * np.cos(elevation)[:, None]
+    return np.array([(radiance * (np.clip(dirs @ n, 0, None) * solid)[..., None]).sum((0, 1))
+                     / math.pi for n in np.atleast_2d(normals)])  # fmt: skip
+
+
+def reference_nnls(design, target, iterations):
+    """The fit's projected gradient as the example first computed it."""
+    step = 1.0 / np.linalg.eigvalsh(design.T @ design).max()
+    x = np.zeros((design.shape[1], target.shape[1]))
+    for _ in range(iterations):
+        x = np.clip(x - step * design.T @ (design @ x - target), 0, None)
+    return x
+
+
+def test_the_earthshine_lights_are_the_first_ways_to_the_rounding():
+    """The cached weights and the Gram matrix change the sums' order alone: the same light
+    directions, the colours to ~1e-13, on a broad light (a lit disc) and a narrow one (a lit
+    limb: a bright band at the horizon)."""
+    import pytest
+
+    pytest.importorskip("mujoco")
+    ex = example()
+    from orbital_earth.frames import latlong_directions
+
+    dirs = latlong_directions(64)
+    broad = np.clip(-dirs[..., 2:3], 0, None) * np.array([0.3, 0.32, 0.35], np.float32)
+    limb = np.exp(-((dirs[..., 2:3] + 0.3) / 0.03) ** 2) * np.clip(dirs[..., :1], 0, None)
+    for radiance in (broad.astype(np.float32), (2.0 * limb).astype(np.float32)):
+        target = ex.irradiance_target(radiance, np.eye(3))
+        reference = reference_irradiance(radiance, ex.NORMALS)
+        assert np.abs(target - reference).max() <= 1e-12 * np.abs(reference).max()
+        new = ex.fit_lights(reference)
+        old_nnls, ex._nnls = ex._nnls, reference_nnls
+        try:
+            old = ex.fit_lights(reference)
+        finally:
+            ex._nnls = old_nnls
+        assert np.array_equal(new[0], old[0])  # the same directions
+        scale = np.abs(old[1]).max()
+        assert np.abs(new[1] - old[1]).max() <= 1e-11 * scale  # the lights
+        assert np.abs(new[2] - old[2]).max() <= 1e-11 * scale  # the ambient
+        assert abs(new[3] - old[3]) <= 1e-11 and new[4] == old[4]  # rms, brightest face
+
+
 if __name__ == "__main__":
     w, h = (int(sys.argv[1]), int(sys.argv[2])) if len(sys.argv) > 2 else (320, 180)
     worst = check(w, h)

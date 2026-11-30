@@ -96,6 +96,9 @@ parser.add_argument("--environment-every", type=float, default=1.0,
                     "every step)")
 parser.add_argument("--environment-width", type=int, default=256,
                     help="the maps' width (pixels; the lights are fitted to them)")
+parser.add_argument("--environment-raw", action="store_true",
+                    help="ask the server for each map's floats in its answer (no .hdr read "
+                    "back; a server that cannot sends none and the file is read)")
 parser.add_argument("--compose", action="store_true",
                     help="also the Earth behind every frame, in the loop (<output>/composed)")
 parser.add_argument("--compose-scale", type=float, default=0.5,
@@ -119,19 +122,39 @@ parser.add_argument("--check-earthshine", action="store_true",
 
 # --- the Earth's light as MuJoCo lights ------------------------------------------------------
 
-def irradiance(radiance, normals):
+_WEIGHTS = {}  # (width, normals) -> irradiance_weights
+
+
+def irradiance_weights(width, normals, keep=True):
+    """The weight of each pixel of an equirectangular map `width` wide (its own layout,
+    orbital_earth.frames.latlong_directions) in the irradiance of each normal (N, 3):
+    max(0, n.d) dOmega / pi, (H W, N) float64; kept for the next maps (`keep`, up to 512 MB:
+    a 256-wide map's for 400 normals is 105 MB)."""
+    normals = np.ascontiguousarray(np.atleast_2d(normals), np.float64)
+    key = (int(width), normals.tobytes())
+    weights = _WEIGHTS.get(key)
+    if weights is not None:
+        return weights
+    h = width // 2
+    dirs = latlong_directions(width).reshape(-1, 3)
+    elevation = math.pi / 2 - (np.arange(h) + 0.5) * math.pi / h
+    solid = np.repeat((2 * math.pi / width) * (math.pi / h) * np.cos(elevation), width)
+    weights = dirs @ normals.T
+    np.maximum(weights, 0, out=weights)
+    weights *= (solid / math.pi)[:, None]
+    if keep and weights.nbytes <= 512 << 20:
+        _WEIGHTS[key] = weights
+    return weights
+
+
+def irradiance(radiance, normals, keep=False):
     """(1 / pi) x the integral of L(d) max(0, n.d) dOmega over an equirectangular map in its
     own layout (orbital_earth.frames.latlong_directions), for each normal (N, 3): what a
-    MuJoCo directional light needs to light a face square to it as the map does."""
+    MuJoCo directional light needs to light a face square to it as the map does. One product
+    with irradiance_weights (`keep`: kept for the next maps)."""
     h, w = radiance.shape[:2]
-    dirs = latlong_directions(w)
-    elevation = math.pi / 2 - (np.arange(h) + 0.5) * math.pi / h
-    solid = (2 * math.pi / w) * (math.pi / h) * np.cos(elevation)[:, None]
-    out = []
-    for n in np.atleast_2d(normals):
-        weight = np.clip(dirs @ n, 0, None) * solid
-        out.append((radiance * weight[..., None]).sum((0, 1)) / math.pi)
-    return np.array(out)
+    weights = irradiance_weights(w, normals, keep)
+    return (np.asarray(radiance, np.float64).reshape(h * w, -1).T @ weights).T
 
 
 def fibonacci(count):
@@ -150,15 +173,32 @@ EARTH_LIGHTS = 7  # MuJoCo's renderer draws 8 lights: these and the Sun
 def irradiance_target(radiance, to_map):
     """The light the map gives each of NORMALS (in the stage; `to_map` turns them into the
     map's axes), per unit albedo: (400, 3). Linear in the map: blend these to blend maps."""
-    return irradiance(radiance, NORMALS @ to_map.T)
+    return irradiance(radiance, NORMALS @ to_map.T, keep=True)
+
+
+_GRAMS = {}  # design's bytes -> (its Gram matrix, the step)
 
 
 def _nnls(design, target, iterations):
-    """min |design x - target| with x >= 0, per column of target, by projected gradient."""
-    step = 1.0 / np.linalg.eigvalsh(design.T @ design).max()
+    """min |design x - target| with x >= 0, per column of target, by projected gradient:
+    x <- max(0, x - step (D^T D x - D^T t)), the Gram matrix D^T D (and the step, 1 / its
+    largest eigenvalue) kept per design (the same iterates as with D itself, to the rounding)."""
+    key = (design.shape, design.tobytes())
+    if key not in _GRAMS:
+        if len(_GRAMS) > 16:
+            _GRAMS.clear()
+        gram = design.T @ design
+        _GRAMS[key] = gram, 1.0 / np.linalg.eigvalsh(gram).max()
+    gram, step = _GRAMS[key]
+    rhs = design.T @ target
     x = np.zeros((design.shape[1], target.shape[1]))
+    g = np.empty_like(x)
     for _ in range(iterations):
-        x = np.clip(x - step * design.T @ (design @ x - target), 0, None)
+        np.matmul(gram, x, out=g)
+        g -= rhs
+        g *= step
+        x -= g
+        np.maximum(x, 0, out=x)
     return x
 
 
@@ -486,18 +526,22 @@ def main():
         server = EarthServer.start(a.globe, a.server_python, vram=a.server_vram,
                                    tiles=a.tiles if a.compose else None)  # fmt: skip
         print("the Earth server through", server.transport, file=sys.stderr, flush=True)
-        earth_light = EarthLightLoop(server.environment, a.output / "earthshine",
-                                     a.environment_every, a.environment_width,
-                                     start=server.environment_async)  # fmt: skip
 
-        def fit_map(path):
+        def fit_map(path, radiance=None):
             """The lights fitted to a map (in the stage's axes of its step, the server's
-            units rescaled to this light)."""
-            radiance = read_hdr(path) * (np.array(k_rgb) / np.array(server.k_rgb))
+            units rescaled to this light): its file read, or its floats from the server."""
+            radiance = read_hdr(path) if radiance is None else radiance
+            radiance = radiance * (np.array(k_rgb) / np.array(server.k_rgb))
             return (*fit_lights(irradiance_target(radiance, np.eye(3))), radiance)
 
-        path, _ = earth_light.at(first)
-        earth_dirs, diffuse, ambient, rms, earth_peak, radiance = fit_map(path)
+        # the maps after the first fitted in a worker thread as soon as they arrive (while
+        # the server composes the step that asked for them), used from the next step
+        earth_light = EarthLightLoop(server.environment, a.output / "earthshine",
+                                     a.environment_every, a.environment_width,
+                                     start=server.environment_async, prepare=fit_map,
+                                     raw=a.environment_raw)  # fmt: skip
+        earth_light.at(first)
+        earth_dirs, diffuse, ambient, rms, earth_peak, radiance = earth_light.prepared
         print(f"earthshine: {len(diffuse)} lights and an ambient {ambient.round(6)}, fitted to "
               f"the map within {rms * 100:.1f} % rms; its brightest face {earth_peak:.3g}",
               file=sys.stderr, flush=True)  # fmt: skip
@@ -550,7 +594,7 @@ def main():
         if server:  # the Earth's light for this step's state
             map_path, new = earth_light.at(step)
             if new:
-                earth_dirs, diffuse, ambient, rms, earth_peak, _ = fit_map(map_path)
+                earth_dirs, diffuse, ambient, rms, earth_peak, _ = earth_light.prepared
         gain = exposure_gain(a.sun_diffuse * float(shine.max()), earth_peak)
         set_lights(shine, gain)
         place(target_mocap, step.target_pose)

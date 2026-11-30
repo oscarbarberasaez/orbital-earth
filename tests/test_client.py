@@ -133,3 +133,100 @@ def test_the_earth_light_is_made_in_parallel_and_used_from_the_next_step(tmp_pat
     assert made == [steps[0].utc] and started == [steps[4].utc]  # the first made, then ahead
     assert [o[1] for o in out] == [True, False, False, False, False, True]
     assert out[5][0].name == "env00001.hdr" and out[4][0].name == "env00000.hdr"
+
+
+def test_a_map_is_prepared_when_used_without_a_server_that_says_when_it_arrives(tmp_path):
+    class Pending:
+        def __init__(self, out):
+            self.out = out
+
+        def result(self):
+            return self.out
+
+    prepared = []
+
+    def prepare(path, radiance):
+        prepared.append(path.name)
+        return path.name.upper()
+
+    loop = EarthLightLoop(lambda *a: None, tmp_path, every=1.0,
+                          start=lambda frame, utc, width, out: Pending(out), prepare=prepare)
+    steps = [Step.from_dict(d, i) for i, d in enumerate(demo_steps(seconds=1.5, fps=4.0))]
+    seen = []
+    for s in steps:
+        path, new = loop.at(s)
+        if new:
+            seen.append((s.name, loop.prepared))
+    loop.close()
+    assert seen == [("frame0000", "ENV00000.HDR"), ("frame0005", "ENV00001.HDR")]
+    assert prepared == ["env00000.hdr", "env00001.hdr"]
+
+
+FAKE_MAP_SERVER = r'''
+import json, sys, time
+import numpy as np
+inp, out = sys.stdin.buffer, sys.stdout.buffer
+out.write(json.dumps({"ready": True, "k_rgb": [1, 1, 1], "protocol": 2}).encode() + b"\n")
+out.flush()
+while True:
+    line = inp.readline()
+    if not line:
+        break
+    req = json.loads(line)
+    payload = inp.read(req["payload"]) if req.get("payload") else None
+    if req["op"] == "quit":
+        out.write(b'{"ok": true}\n'); out.flush(); break
+    if req["op"] == "environment":
+        w = req["width"]
+        env = np.full((w // 2, w, 3), float(req["utc"][17:19]), np.float32)
+        if req.get("reply") == "raw":
+            out.write(json.dumps({"out": req["out"], "shape": list(env.shape),
+                                  "dtype": "float32", "payload": env.nbytes}).encode() + b"\n")
+            out.write(env.tobytes())
+        else:
+            out.write(json.dumps({"out": req["out"]}).encode() + b"\n")
+    else:  # compose: slow, so the map's answer is read while waiting for it
+        time.sleep(0.3)
+        out.write(json.dumps({"white": 1.0}).encode() + b"\n")
+    out.flush()
+'''
+
+
+def test_a_map_is_prepared_in_a_thread_as_soon_as_its_answer_arrives(tmp_path):
+    import threading
+    import time
+
+    import numpy as np
+
+    from orbital_earth.client import EarthServer
+
+    script = tmp_path / "fake_map_server.py"
+    script.write_text(FAKE_MAP_SERVER, encoding="utf-8")
+    for raw in (False, True):
+        server = EarthServer([sys.executable, str(script)])
+        log = []
+
+        def prepare(path, radiance, log=log):
+            log.append((path.name, None if radiance is None else float(radiance.mean()),
+                        threading.current_thread() is threading.main_thread(), time.time()))
+            return path.name
+
+        loop = EarthLightLoop(server.environment, tmp_path / f"maps{raw}", every=1.0, width=8,
+                              start=server.environment_async, prepare=prepare, raw=raw)
+        steps = [Step.from_dict(d, i) for i, d in enumerate(demo_steps(seconds=1.5, fps=4.0))]
+        for s in steps:
+            loop.at(s)  # (frame0004 asks for a map: its answer comes while composing)
+            if s.name == "frame0004":
+                t0 = time.time()
+                server.compose(np.eye(4), np.eye(3), 3, 4, s.stage, s.utc, None, [1, 1, 1],
+                               bbox=(0, 0, 0, 0), reply="none")  # fmt: skip
+                t1 = time.time()
+                assert len(log) == 2 and log[1][3] < t1  # prepared before compose returned
+            if s.name == "frame0005":
+                assert loop.prepared == "env00001.hdr"
+        loop.close()
+        server.close()
+        assert log[0][:3] == ("env00000.hdr", None, True)  # the first map: in the loop
+        # the second: in the worker, with the map's floats when asked for and sent
+        assert log[1][:3] == ("env00001.hdr", 1.0 if raw else None, False)
+        assert t0 <= log[1][3]

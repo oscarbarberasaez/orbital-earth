@@ -44,7 +44,7 @@ class EarthServer:
             command = command if os.name == "nt" else shlex.split(command)
         self.proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self._rx, self._tx, self._sock = self.proc.stdout, self.proc.stdin, None
-        self._next, self._pending, self._done = 0, [], {}
+        self._next, self._pending, self._done, self._arrived = 0, [], {}, {}
         self._earths, self._earth_count = {}, 0
         self.write_errors = []  # files the server could not write
         ready = self._read_one()
@@ -164,8 +164,21 @@ class EarthServer:
 
     def _collect(self, ticket):
         while ticket not in self._done:
-            self._done[self._pending.pop(0)] = self._read_one()
+            t = self._pending.pop(0)
+            self._done[t] = message = self._read_one()
+            arrived = self._arrived.pop(t, None)
+            if arrived is not None:
+                arrived(message)
         return self._done.pop(ticket)
+
+    def on_answer(self, ticket, fn):
+        """Call `fn(answer)` (in this thread) as soon as the answer to `ticket` is read, while
+        waiting for this or a later request: a map's answer arrives while the client waits
+        for its frame's composition, and can be put to use from there."""
+        if ticket in self._done:
+            fn(self._done[ticket])
+        else:
+            self._arrived[ticket] = fn
 
     def wait(self, ticket):
         """The answer to a request sent before (the earlier ones read and kept on the way)."""
@@ -177,24 +190,47 @@ class EarthServer:
     def request(self, payload=None, **req):
         return self.wait(self.send(payload, **req))
 
-    def _environment_request(self, frame, utc, width, out):
-        return {"op": "environment", "position_ecef": np.asarray(frame.origin).tolist(),
-                "axes": np.asarray(frame.axes).tolist(), "utc": str(utc), "width": int(width),
-                "out": str(out)}  # fmt: skip
+    def _environment_request(self, frame, utc, width, out, raw=False):
+        req = {"op": "environment", "position_ecef": np.asarray(frame.origin).tolist(),
+               "axes": np.asarray(frame.axes).tolist(), "utc": str(utc), "width": int(width),
+               "out": str(out)}  # fmt: skip
+        if raw:  # the map's floats in the answer too (a server that cannot ignores it)
+            req["reply"] = "raw"
+        return req
+
+    @staticmethod
+    def environment_map(answer):
+        """The map an "environment" answer carries ((H, W, 3) float32, its rows top first, in
+        the server's units), None if it carries none (read its file: stage.read_hdr)."""
+        data = answer.get("_payload")
+        if data is None:
+            return None
+        dtype = np.dtype(answer.get("dtype", "float32"))
+        return np.frombuffer(data, dtype).reshape(answer["shape"]).astype(np.float32, copy=False)
 
     def environment(self, frame, utc, width, out):
         """The Earth's light at the stage `frame`'s origin and in its axes at `utc`, written to
         `out` (.hdr, its .json beside it, in this server's units k_rgb)."""
         return self.request(**self._environment_request(frame, utc, width, out))["out"]
 
-    def environment_async(self, frame, utc, width, out):
+    def environment_async(self, frame, utc, width, out, raw=False):
         """`environment` sent ahead: its `.result()` waits for the map (the server makes it
-        while the engine renders)."""
-        server, ticket = self, self.send(**self._environment_request(frame, utc, width, out))
+        while the engine renders), its `.on_ready(fn)` calls `fn(path, map)` as soon as its
+        answer is read (`map`: with `raw`, the map's floats if the server sends them, else
+        None)."""
+        server = self
+        ticket = self.send(**self._environment_request(frame, utc, width, out, raw))
 
         class Pending:
             def result(self):
                 return server.wait(ticket)["out"]
+
+            def on_ready(self, fn):
+                def arrived(answer):
+                    if "error" not in answer:  # (result() raises it)
+                        fn(answer["out"], server.environment_map(answer))
+
+                server.on_answer(ticket, arrived)
 
         return Pending()
 
@@ -387,27 +423,68 @@ class EarthLightLoop:
     (an EarthServer's `environment_async`) the maps after the first are made in parallel with
     the engine: asked for at the step that is due, collected at the next one and used from
     there, one step late (at 10 steps a second, 0.1 s of the steps' time against the second a
-    map is kept)."""
+    map is kept).
 
-    def __init__(self, make, folder, every=1.0, width=512, start=None):
-        self.make, self.start = make, start
+    `prepare(path, map)`: what the engine makes of a map (its lights fitted to it, its dome
+    texture), kept in `prepared` from the step that uses the map. `map`: the map's floats when
+    the server sent them (`start` called with `raw=True`), else None (read the file). With a
+    `start` whose answer says when it arrives (an EarthServer's: `on_ready`), it runs in a
+    worker thread as soon as the map's answer is read (while the engine waits for its frame's
+    composition), else when the map is used."""
+
+    def __init__(self, make, folder, every=1.0, width=512, start=None, prepare=None, raw=False):
+        self.make, self.start, self.prepare, self.raw = make, start, prepare, raw
         self.folder, self.every, self.width = Path(folder), every, width
         self.folder.mkdir(parents=True, exist_ok=True)
         self.when, self.path, self.count, self.pending = None, None, 0, None
+        self.prepared, self._preparing, self._pool = None, None, None
+
+    def _start(self, step, out):
+        pending = (self.start(step.stage, step.utc, self.width, out, raw=True) if self.raw else
+                   self.start(step.stage, step.utc, self.width, out))  # fmt: skip
+        if self.prepare is not None and hasattr(pending, "on_ready"):
+            if self._pool is None:
+                from concurrent.futures import ThreadPoolExecutor
+
+                self._pool = ThreadPoolExecutor(1, thread_name_prefix="earth-light")
+
+            def ready(path, radiance):
+                self._preparing = self._pool.submit(self._prepare_aside, Path(path), radiance)
+
+            pending.on_ready(ready)
+        return pending
+
+    def _prepare_aside(self, path, radiance):
+        """`prepare` in the worker, handing the interpreter back to the engine's thread within
+        0.2 ms when it asks (a fit's many small NumPy calls keep it otherwise, 5 ms at a time:
+        measured +15-30 ms on the step it overlaps)."""
+        interval = sys.getswitchinterval()
+        sys.setswitchinterval(min(interval, 2e-4))
+        try:
+            return self.prepare(path, radiance)
+        finally:
+            sys.setswitchinterval(interval)
 
     def at(self, step):
-        """The map for this step (its path) and whether it is a new one."""
+        """The map for this step (its path) and whether it is a new one (then `prepared` is
+        what `prepare` made of it)."""
         new = False
         if self.pending is not None:  # the map asked for at the step before
             self.path, self.pending, new = Path(self.pending.result()), None, True
+            if self.prepare is not None:
+                preparing, self._preparing = self._preparing, None
+                self.prepared = (preparing.result() if preparing is not None else
+                                 self.prepare(self.path, None))  # fmt: skip
         when = step.when
         if self.when is None or abs((when - self.when).total_seconds()) >= self.every:
             out = self.folder / f"env{self.count:05d}.hdr"
             if self.start is None or self.path is None:
                 self.make(step.stage, step.utc, self.width, out)
                 self.path, new = out, True
+                if self.prepare is not None:
+                    self.prepared = self.prepare(out, None)
             else:
-                self.pending = self.start(step.stage, step.utc, self.width, out)
+                self.pending = self._start(step, out)
             self.when, self.count = when, self.count + 1
         return self.path, new
 
@@ -416,3 +493,9 @@ class EarthLightLoop:
         if self.pending is not None:
             self.pending.result()
             self.pending = None
+        if self._preparing is not None:
+            self._preparing.result()
+            self._preparing = None
+        if self._pool is not None:
+            self._pool.shutdown()
+            self._pool = None
