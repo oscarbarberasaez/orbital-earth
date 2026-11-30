@@ -17,7 +17,8 @@ surface): R = x / (2 + x), x = (1 - g) tau, so tau = 2 R / ((1 - g)(1 - R)), g =
 
 Light. Each ray crosses the shell between the sphere of the highest top (plus the noise's lift)
 and the ground (rays above the limb: the whole chord) in `volume_steps` samples, jittered per
-ray. Each sample stands for the stretch of length ds of the ray back to the previous sample;
+ray. Each sample stands for the stretch of length ds of the ray back to the previous sample
+(and a last, shorter one at the end of the span for the stretch the jitter leaves there);
 its optical depth is the column's between the heights of its two ends, tau s |P(h_end) -
 P(h_start)| / (P(1) |muv|) (exact for a horizontally uniform column), and
 
@@ -169,7 +170,7 @@ def _step(d, ray, origin, b, q, turn32, sun32, ds, light, trans, entered, covera
     radius = norm(point)
     z = (q + d * (2 * b + d)) / (radius + EARTH_RADIUS)
     normal = point / radius[:, None]
-    fixed = point @ turn32.T
+    fixed = times(point, turn32.T)  # (a matrix product here is an sgemm per step)
     footprint = d / k00 / samples
     sigma, _, tau, source, h, s_cov, thick = _medium(
         fixed, z, coverage, top_map, tau_map, height_scale, thickness, amplitude, edge, scales,
@@ -212,8 +213,10 @@ def _step(d, ray, origin, b, q, turn32, sun32, ds, light, trans, entered, covera
 
 def _cloud_march(ray, b, start, jit, ds, origin, q, turn32, sun32, steps, *rest):
     """The march of rays (N) through the cloud shell: `steps` of `_step` from distances `start`
-    (float32), `ds` apart, dithered by `jit`. Returns the light (N, 3), the transmittance and
-    the distance where each entered the cloud (NaN: never)."""
+    (float32), `ds` apart, dithered by `jit`, and a last one over the (1 - jit) ds the others
+    leave before the end of the span (each step covers the ds before its sample). Returns the
+    light (N, 3), the transmittance and the distance where each entered the cloud (NaN:
+    never)."""
     n = ray.shape[0]
     light = torch.zeros((3, n), dtype=torch.float32, device=ray.device)
     trans = torch.ones(n, dtype=torch.float32, device=ray.device)
@@ -222,6 +225,8 @@ def _cloud_march(ray, b, start, jit, ds, origin, q, turn32, sun32, steps, *rest)
         d = start + (i + jit) * ds
         light, trans, entered = _step(d, ray, origin, b, q, turn32, sun32, ds, light, trans,
                                       entered, *rest)  # fmt: skip
+    light, trans, entered = _step(start + steps * ds, ray, origin, b, q, turn32, sun32,
+                                  (1 - jit) * ds, light, trans, entered, *rest)  # fmt: skip
     return light.T, trans, entered
 
 
