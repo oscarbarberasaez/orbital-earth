@@ -10,6 +10,7 @@ from orbital_earth.frames import (
     Camera,
     ecef_to_spherical,
     eci_to_ecef,
+    enu_axes,
     gmst,
     look_at,
     precession,
@@ -171,3 +172,22 @@ def test_a_stage_camera_projects_its_target_to_the_image_centre(tmp_path):
     lvlh = StageFrame.lvlh(frame.origin, frame.axes @ [7600.0, 0.0, 0.0])
     assert np.allclose(lvlh.axes.T @ lvlh.axes, np.eye(3), atol=1e-12)
     assert np.allclose(lvlh.axes[:, 2], frame.origin / np.linalg.norm(frame.origin))
+
+
+@pytest.mark.parametrize("spherical", [False, True])
+@pytest.mark.parametrize("lat, lon", [(15.0, -150.0), (0.0, 0.0), (-60.0, 75.0), (90.0, 0.0)])
+def test_a_camera_looking_straight_down_has_the_north_up(lat, lon, spherical):
+    camera = Camera.over(lat, lon, 20000e3, lat, lon, 64, 64, 30.0, spherical=spherical)
+    r = camera.rotation
+    np.testing.assert_allclose(r.T @ r, np.eye(3), atol=1e-12)
+    assert np.linalg.det(r) > 0
+    down = -camera.position / np.linalg.norm(camera.position)
+    assert r[:, 2] @ down > 0.999
+    np.testing.assert_allclose(-r[:, 1], enu_axes(lat, lon)[:, 1], atol=1e-9)  # image up: north
+
+
+def test_look_at_along_the_vertical_takes_the_earths_axis_for_up():
+    r = look_at((7e6, 0, 0), (6e6, 0, 0))
+    np.testing.assert_allclose(-r[:, 1], [0, 0, 1], atol=1e-12)
+    r = look_at((0, 0, 7e6), (0, 0, 6e6))  # over the pole
+    np.testing.assert_allclose(r.T @ r, np.eye(3), atol=1e-12)

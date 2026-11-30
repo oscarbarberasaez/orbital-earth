@@ -202,11 +202,16 @@ def latlong_directions(width):
 
 def look_at(position, target, up=None):
     """Camera rotation (3 x 3, optical axes as columns) at `position` looking at `target`, with
-    the image's up towards `up` (default: away from the Earth's centre)."""
+    the image's up towards `up` (default: away from the Earth's centre; looking straight down
+    or up, towards the north, as a map)."""
     position = np.asarray(position, np.float64)
     z = np.asarray(target, np.float64) - position
     z /= np.linalg.norm(z)
-    up = position / np.linalg.norm(position) if up is None else np.asarray(up, np.float64)
+    if up is None:
+        up = position / np.linalg.norm(position)
+        if np.linalg.norm(np.cross(up, z)) < 1e-9:  # along the vertical: the Earth's axis
+            up = np.array([0.0, 0.0, 1.0]) if abs(z[2]) < 0.5 else np.array([-1.0, 0.0, 0.0])
+    up = np.asarray(up, np.float64)
     y = -up + (up @ z) * z  # image down: away from `up`, square to the view
     if np.linalg.norm(y) < 1e-9:
         raise ValueError("`up` is parallel to the view direction")
@@ -256,14 +261,18 @@ class Camera:
     def over(cls, lat_deg, lon_deg, altitude_m, look_lat_deg, look_lon_deg, width, height,
              horizontal_fov_deg, spherical=False):  # fmt: skip
         """A camera above (lat, lon) at an altitude, looking at the ground point (look_lat,
-        look_lon), the horizon level (ECEF). WGS84 geodetic coordinates (`spherical`: on the
-        sphere of the equatorial radius, for EarthRenderer(shape="sphere"))."""
+        look_lon), the horizon level (ECEF); looking straight down, the north up, as a map.
+        WGS84 geodetic coordinates (`spherical`: on the sphere of the equatorial radius, for
+        EarthRenderer(shape="sphere"))."""
         to_ecef = spherical_to_ecef if spherical else geodetic_to_ecef
         position = to_ecef(lat_deg, lon_deg, altitude_m)
         target = to_ecef(look_lat_deg, look_lon_deg)
         up = position / np.linalg.norm(position)
         if not spherical:  # the geodetic zenith
             up = enu_axes(lat_deg, lon_deg)[:, 2]
+        view = (target - position) / np.linalg.norm(target - position)
+        if np.linalg.norm(np.cross(up, view)) < 1e-9:  # the nadir: no horizon to level
+            up = enu_axes(lat_deg, lon_deg)[:, 1]
         return cls.looking_at(position, target, width, height, horizontal_fov_deg, up=up)
 
     @classmethod
