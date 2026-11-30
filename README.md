@@ -40,8 +40,9 @@ lit by the Moon with its cities, the sunrise. Rendered with `examples/render_orb
 | ![The disc from 20 000 km](docs/images/disc.jpg) | ![A model of the Jason-3 satellite rendered in Isaac Sim over Europe](docs/images/isaac.jpg) |
 | [![A satellite rendered in Blender over the Earth](docs/images/blender.jpg)](docs/media/blender_demo_720p.mp4) | [![A tumbling satellite simulated in MuJoCo, seen by a chaser](docs/images/mujoco.jpg)](docs/media/mujoco_demo_720p.mp4) |
 
-*Last three: a model of the Jason-3 satellite rendered in Isaac Sim (RTX) over Brittany and
-the English Channel, with the Earth composed in the loop by `examples/isaac_render_target.py`;
+*Last three: a model of the Jason-3 satellite (NASA/JPL-Caltech's 3D model of the Jason
+series) rendered in Isaac Sim (RTX) over Brittany and the English Channel, with the Earth
+composed in the loop by `examples/isaac_render_target.py`;
 a satellite rendered in Blender (Cycles, with the Earth's light) and a tumbling satellite
 simulated in MuJoCo seen from a chaser closing in along its orbit, both composed over the Earth
 by `examples/compose.py` (click for the videos; see [docs/assets.md](docs/assets.md)).*
