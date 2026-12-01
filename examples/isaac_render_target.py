@@ -111,6 +111,10 @@ parser.add_argument("--compose-png", action="store_true",
                     "~20 ms at 1080p, then on every step's time); by default the server writes "
                     "it behind the answer (complete when it appears; all of them before the "
                     "run ends)")
+parser.add_argument("--drop-raw", action="store_true",
+                    help="with --compose: no raw RGBA (.npy), run.json's entries alone and the "
+                    "composed images (a video's frames); each step is answered without waiting "
+                    "for its files (all written before the run ends)")
 parser.add_argument("--environment-raw", action="store_true",
                     help="ask the server for each map's floats in its answer (no .hdr read "
                     "back; a server that cannot sends none and the file is read)")
@@ -122,6 +126,8 @@ parser.add_argument("--max-gain", type=float, default=1e8,
 args = parser.parse_args()
 if args.compose and not args.globe:
     parser.error("--compose needs --globe")
+if args.drop_raw and not args.compose:
+    parser.error("--drop-raw keeps only the composed images: it needs --compose")
 # the steps' stream and the answers, on the process's own standard input and output (Kit takes
 # over Python's sys.stdin and sys.stdout once started)
 import io  # noqa: E402
@@ -618,8 +624,9 @@ writer = RunWriter(args.output, args.width, args.height, K, stage0, engine="isaa
                                       "settings": {k: settings.get(k)
                                                    for k in RENDER_SETTINGS},
                                       "stale_frame_test": {"current": stale,
-                                                           "trials": stale_trials}}},
-                   background=True)  # fmt: skip
+                                                           "trials": stale_trials}},
+                          "raw_dropped": args.drop_raw},
+                   background=True, arrays=not args.drop_raw)  # fmt: skip
 files = ThreadPoolExecutor(1)  # the frame's float32 copy and its writing, in order
 # the first step's map is the check's, already on the dome
 earth_peak, map_path, last = (peak0, first_map, None) if earth_light else (0.0, None, None)
@@ -661,7 +668,8 @@ for step in steps:
         target_quaternion_wxyz=step.raw["target"].get("quaternion_wxyz"),
         sunlight_rgb=shine.round(6).tolist(), gain=gain, earthshine_peak=earth_peak,
         earthshine=str(map_path) if map_path else None)  # fmt: skip
-    answer = {"name": step.name, "rgba": str(args.output / f"{step.name}.npy"),
+    answer = {"name": step.name,
+              "rgba": None if args.drop_raw else str(args.output / f"{step.name}.npy"),
               "k_rgb": k_rgb.tolist(), "gain": gain, "sunlight_rgb": shine.round(6).tolist()}
     t3 = time.perf_counter()
     if args.compose and server:
@@ -675,8 +683,9 @@ for step in steps:
         if args.timing:
             times["server"] = composed.get("profile")
     t4 = time.perf_counter()
-    written.result()
-    writer.wait(step.name)  # the frame's files on disk before it is answered
+    if not args.drop_raw:  # the frame's files on disk before it is answered (none to wait for
+        written.result()  # with --drop-raw: run.json's entry is written behind the answer)
+        writer.wait(step.name)
     last = when
     if args.timing:
         t5 = time.perf_counter()
@@ -688,8 +697,8 @@ for step in steps:
     reply(stream=_replies, **answer)
     print(f"{step.name} {step.utc} sunlight {shine.round(3)} earthshine {earth_peak:.3g} gain "
           f"{gain:.3g} box {box}", flush=True)  # fmt: skip
+files.shutdown()  # the frames' entries all handed to the writer, then written
 writer.close()
-files.shutdown()
 if server:
     earth_light.close()
     server.close()  # once the composed images are all written
