@@ -18,14 +18,13 @@ BLENDER = (os.environ.get("ORBITAL_EARTH_BLENDER") or shutil.which("blender")
            or (str(DEFAULT) if DEFAULT.exists() else None))  # fmt: skip
 pytestmark = pytest.mark.skipif(BLENDER is None, reason="needs Blender")
 
-# an asset with a direction: a small cube 2 m along its +Y, glowing green from a packed image
-# texture; and what must stay out: a camera, a light, a big cube hidden from renders
+# an asset with a direction: a small cube 2 m along its +Y (two halves, two objects, joined on
+# import), glowing green from a packed image texture; and what must stay out: a camera, a light,
+# a big cube hidden from renders
 MAKE_ASSET = """
 import sys
 import bpy
 bpy.ops.wm.read_factory_settings(use_empty=True)
-bpy.ops.mesh.primitive_cube_add(size=0.5, location=(0.0, 2.0, 0.0))
-cube = bpy.context.object
 image = bpy.data.images.new("green", 4, 4)
 image.pixels = [0.0, 1.0, 0.0, 1.0] * 16
 image.pack()
@@ -37,7 +36,9 @@ emission, texture = nodes.new("ShaderNodeEmission"), nodes.new("ShaderNodeTexIma
 texture.image = image
 links.new(texture.outputs["Color"], emission.inputs["Color"])
 links.new(emission.outputs["Emission"], nodes["Material Output"].inputs["Surface"])
-cube.data.materials.append(glow)
+for z in (-0.125, 0.125):
+    bpy.ops.mesh.primitive_cube_add(size=0.5, location=(0.0, 2.0, z), scale=(1.0, 1.0, 0.5))
+    bpy.context.object.data.materials.append(glow)
 bpy.ops.mesh.primitive_cube_add(size=3.0)
 bpy.context.object.hide_render = True
 for name, data in (("Cam", bpy.data.cameras.new("Cam")),
@@ -85,6 +86,7 @@ def run(tmp_path_factory):
 def test_a_blend_asset_comes_in_turned_under_the_body_with_its_material(run):
     output, _, log = run
     assert "asset asset.blend: 3 cameras, lights or unrendered objects left out" in log
+    assert "asset: 2 meshes joined into one" in log
     meta = json.loads((output / "run.json").read_text(encoding="utf-8"))
     assert [f["name"] for f in meta["frames"]] == ["frame00000", "frame00001"]
     assert meta["provenance"]["device"] == "CPU" and len(meta["provenance"]["asset_sha256"]) == 64
