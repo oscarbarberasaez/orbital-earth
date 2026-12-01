@@ -223,12 +223,9 @@ class TiledLayer:
         """The field's (source - here) in degrees at latitudes (H,) and longitudes (W,) of a
         grid: (H, W) each, bilinear in the field's grid (longitude periodic)."""
         f = self.field
-        dlat = (f["src_lat"] - f["lat"][:, None]).astype(np.float32)
-        dlon = (((f["src_lon"] - f["lon"][None, :]) + 180.0) % 360.0 - 180.0).astype(np.float32)
         grid_lat, grid_lon = f["lat"], f["lon"]
         n_lon = len(grid_lon)
-        field = torch.as_tensor(np.stack([dlat, dlon]), device=device)[None]
-        field = torch.cat([field, field[..., :1]], dim=-1)  # one column more: the wrap
+        field = self._field_on(str(device))
         step_lon = 360.0 / n_lon
         i = (float(grid_lat[0]) - np.asarray(lat)) / (float(grid_lat[0]) - float(grid_lat[-1]))
         j = ((np.asarray(lon) - float(grid_lon[0])) % 360.0) / step_lon  # in [0, n_lon)
@@ -238,6 +235,19 @@ class TiledLayer:
         out = F.grid_sample(field, grid, mode="bilinear", align_corners=True,
                             padding_mode="border")[0]  # fmt: skip
         return out[0], out[1]
+
+    @functools.lru_cache(maxsize=2)  # noqa: B019 (one layer per renderer, held as long)
+    def _field_on(self, device):
+        """The field's offsets (1, 2, H, W + 1) on `device`, its first column repeated (the
+        wrap): made once (~20 ms of NumPy and an upload a call, four calls a patch)."""
+        f = self.field
+        dlat = (f["src_lat"] - f["lat"][:, None]).astype(np.float32)
+        dlon = (((f["src_lon"] - f["lon"][None, :]) + 180.0) % 360.0 - 180.0).astype(np.float32)
+        field = torch.as_tensor(np.stack([dlat, dlon]), device=device)[None]
+        field = torch.cat([field, field[..., :1]], dim=-1)
+        if field.is_cuda:  # made on one thread's stream, read on others': done before
+            torch.cuda.current_stream(field.device).synchronize()
+        return field
 
     def _moved(self, arrays, box, target, device):
         """The cloud maps of `arrays` (on the block box `box`) on the `target` box (rows, cols
