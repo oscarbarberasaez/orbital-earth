@@ -195,6 +195,39 @@ def test_upscale_puts_every_pixel_centre_in_place(backend, tmp_path):
     assert out.returncode == 0 and "ramp ok" in out.stdout, out.stdout + out.stderr
 
 
+def test_eevee_drawn_off_screen_is_its_render(tmp_path):
+    """EEVEE drawn as the viewport draws it (gpu.offscreen, the default) against its render
+    (--eevee-render), the whole frame and --render-box (at 640 x 360 the box is drawn through a
+    projection narrowed to a part of the frame, 256 pixels a side or 512 wide): the same
+    coverage (to the alpha's half-float step, 5e-4, but for a few edge pixels: up to 0.18
+    measured) and light (measured within 0.2 %)."""
+    steps, w, h = write_steps(tmp_path, 3), 640, 360
+    out = {}
+    for label, extra in (("drawn", []), ("rendered", ["--eevee-render"]),
+                         ("drawn-box", ["--render-box"]),
+                         ("rendered-box", ["--render-box", "--eevee-render"])):  # fmt: skip
+        log = blender("--engine", "eevee", "--samples", 4, "--output", tmp_path / label,
+                      "--steps", steps, "--width", w, "--height", h, "--hfov-deg", HFOV,
+                      "--timing", *extra)  # fmt: skip
+        assert "not drawn off screen" not in log
+        out[label] = tmp_path / label, answers(log)
+    for drawn, rendered in (("drawn", "rendered"), ("drawn-box", "rendered-box"),
+                            ("drawn-box", "rendered")):  # fmt: skip
+        (da, ra), (db, rb) = out[drawn], out[rendered]
+        for a, b in zip(ra, rb, strict=True):
+            x = np.load(da / f"{a['name']}.npy")
+            y = np.load(db / f"{b['name']}.npy")
+            if drawn == "drawn-box":  # the part drawn smaller than the frame
+                x0, y0, x1, y1 = a["timing"]["render_box"]
+                assert -(-(x1 - x0) // 256) * 256 < w and -(-(y1 - y0) // 256) * 256 < h
+            alpha = np.abs(x[..., 3] - y[..., 3])
+            light = (x[..., :3] * x[..., 3:]).sum((0, 1)) / (y[..., :3] * y[..., 3:]).sum((0, 1))
+            print(drawn, rendered, a["name"], float(alpha.max()), float(alpha.mean()),
+                  light.round(5))
+            assert alpha.mean() < 2e-5 and (alpha > 2e-3).sum() <= 10
+            assert (np.abs(light - 1) < 0.01).all()
+
+
 def test_optix_denoiser_on_the_cpu_falls_back(tmp_path):
     log = blender("--cpu", "--output", tmp_path / "run", "--steps", write_steps(tmp_path, 1),
                   "--width", W, "--height", H, "--samples", 4, "--denoiser", "optix")

@@ -59,7 +59,9 @@ Cycles' time, the denoiser's and the read-back's scale with it; the denoiser the
 alone), --render-scale 0.5 (the frame rendered at half the resolution, a quarter of the pixels,
 and the part the target covers upscaled to it: Catmull-Rom, premultiplied, the alpha with it;
 softer edges and texture) and --engine eevee (Blender's rasteriser: shadow maps instead of
-traced shadows, the Earth's light unshadowed and its reflections from a probe).
+traced shadows, the Earth's light unshadowed and its reflections from a probe; drawn as the
+viewport draws it, off screen: the same image as its render, ~3 x faster at 1080p; its render,
+through an EXR, with --eevee-render).
 
     blender -b --python examples/blender_render_target.py -- --output runs/blender-demo \
         --globe ~/earth/globe-2026-09-22 --server-python ~/venv/bin/python --compose
@@ -172,6 +174,10 @@ parser.add_argument("--resume", action="store_true",
 parser.add_argument("--drop-raw", action="store_true",
                     help="with --compose: no raw RGBA (.npy) (EEVEE: each step's EXR deleted once "
                     "composed, keeping the composed image (a video's frames)")
+parser.add_argument("--eevee-render", action="store_true",
+                    help="with --engine eevee: Blender's render (bpy.ops.render.render, an EXR "
+                    "read back) instead of the viewport's drawing off screen (the same image, "
+                    "slower: see above)")
 parser.add_argument("--cpu", action="store_true",
                     help="render and denoise on the CPU (the GPU left alone)")
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
@@ -229,6 +235,7 @@ if args.engine == "eevee":
         "BLENDER_EEVEE_NEXT")
     eevee = scene.eevee
     eevee.taa_render_samples = args.samples
+    eevee.taa_samples = args.samples  # (the viewport's, drawn off screen)
     eevee.use_shadows = True
     eevee.use_raytracing = True  # the metal reflects the target's own parts (screen space)
     eevee.ray_tracing_method = "SCREEN"  # and the Earth (the world's probe) beyond them
@@ -464,10 +471,78 @@ if args.engine == "cycles":
         print("Cycles' result not readable in memory (the EXR instead):", error, flush=True)
 
 
+# EEVEE drawn as the viewport draws it, off screen (gpu.offscreen's draw_view3d; the GPU module
+# initialised in background mode): all the viewport's samples in one call, no file. The same
+# image as EEVEE's render (measured at 1080p, 16 samples: PSNR 68 dB against it, the alpha's sum
+# to 1e-4) in ~40 ms instead of ~110 (+ ~20 writing and reading the EXR). Its border (the box) is
+# drawn through a projection narrowed to a part around it the size of the one offscreen kept,
+# which only grows, by 256 pixels (each size is a new EEVEE viewport, its buffers and shadow
+# pool allocated: 0.1-1 s; one per size kept filled the GPU's memory).
+VIEW = {"on": False}
+if args.engine == "eevee" and not args.eevee_render:
+    try:
+        import gpu
+
+        gpu.init()
+        area = next(a for screen in bpy.data.screens for a in screen.areas
+                    if a.type == "VIEW_3D")  # fmt: skip
+        VIEW.update(gpu=gpu, space=area.spaces.active, offscreen=None,
+                    region=next(r for r in area.regions if r.type == "WINDOW"))  # fmt: skip
+        shading = VIEW["space"].shading
+        shading.type = "RENDERED"
+        shading.use_scene_world_render = shading.use_scene_lights_render = True
+        VIEW["space"].overlay.show_overlays = False
+        VIEW["space"].show_gizmo = False
+        VIEW["on"] = True
+    except Exception as error:  # (no GPU module, no 3D view in the startup file)
+        print("EEVEE not drawn off screen here (its render instead):", repr(error), flush=True)
+
+
+def draw_pixels():
+    """The frame (its border, with use_border) as EEVEE draws it off screen: RGBA (float32,
+    H x W x 4, rows bottom first, the colour premultiplied, linear)."""
+    gpu, r = VIEW["gpu"], scene.render
+    lw = r.resolution_x * r.resolution_percentage // 100
+    lh = r.resolution_y * r.resolution_percentage // 100
+    if r.use_border:  # (Blender's border: the fractions times the size, truncated)
+        x0, x1 = int(r.border_min_x * lw), int(r.border_max_x * lw)
+        y0, y1 = int(r.border_min_y * lh), int(r.border_max_y * lh)
+    else:
+        x0, y0, x1, y1 = 0, 0, lw, lh
+    off = VIEW["offscreen"]
+    dw, dh = (off.width, off.height) if off is not None else (0, 0)
+    if dw < min(lw, x1 - x0) or dh < min(lh, y1 - y0) or dw > lw or dh > lh:
+        if off is not None:
+            off.free()
+        dw = min(lw, max(dw if dw <= lw else 0, -(-(x1 - x0) // 256) * 256))
+        dh = min(lh, max(dh if dh <= lh else 0, -(-(y1 - y0) // 256) * 256))
+        off = VIEW["offscreen"] = gpu.types.GPUOffScreen(dw, dh, format="RGBA32F")
+    dx = min(max(0, x0 - (dw - x1 + x0) // 2), lw - dw)
+    dy = min(max(0, y0 - (dh - y1 + y0) // 2), lh - dh)
+    for obj in scene.objects:  # the viewport shows what is not hidden in it
+        if obj.hide_viewport != obj.hide_render:
+            obj.hide_viewport = obj.hide_render
+    projection = camera.calc_matrix_camera(bpy.context.evaluated_depsgraph_get(), x=lw, y=lh)
+    sx, sy = lw / dw, lh / dh  # the drawn part's NDC to [-1, 1]
+    cx, cy = (2 * dx + dw) / lw - 1, (2 * dy + dh) / lh - 1
+    narrowed = Matrix(((sx, 0, 0, -cx * sx), (0, sy, 0, -cy * sy), (0, 0, 1, 0),
+                       (0, 0, 0, 1))) @ projection  # fmt: skip
+    off.draw_view3d(scene, bpy.context.view_layer, VIEW["space"], VIEW["region"],
+                    camera.matrix_world.inverted(), narrowed, do_color_management=False,
+                    draw_background=False)  # fmt: skip
+    with off.bind():
+        drawn = gpu.state.active_framebuffer_get().read_color(0, 0, dw, dh, 4, 0, "FLOAT")
+    drawn.dimensions = dw * dh * 4
+    pixels = np.asarray(drawn, np.float32).reshape(dh, dw, 4)
+    return pixels[y0 - dy:y1 - dy, x0 - dx:x1 - dx].copy()
+
+
 def render_pixels(path):
-    """Render the scene: its RGBA (float32, H x W x 4, rows bottom first; Cycles' colour
-    premultiplied, linear), Cycles' kept in memory, else (EEVEE; a Cycles that keeps none)
-    written to `path` (a 32-bit EXR) and read back."""
+    """Render the scene: its RGBA (float32, H x W x 4, rows bottom first; the colour
+    premultiplied, linear), Cycles' kept in memory, EEVEE's drawn off screen, else (a Cycles
+    that keeps none, --eevee-render) written to `path` (a 32-bit EXR) and read back."""
+    if VIEW["on"]:
+        return draw_pixels()
     if KEPT["on"]:
         KEPT.pop("rgba", None)
         bpy.ops.render.render(write_still=False)
@@ -746,6 +821,14 @@ def set_map(path):
     image.pixels.foreach_set(pixels)
     image.update()
     image.update_tag()
+    if VIEW["on"]:  # EEVEE's viewport: its world probe redone in a draw of 16 samples or more
+        # (the first draw after a new world is wrong, measured: bright specks over the box; the
+        # second too after a draw of 4 samples)
+        world.update_tag()
+        samples = scene.eevee.taa_samples
+        scene.eevee.taa_samples = max(16, samples)
+        draw_pixels()
+        scene.eevee.taa_samples = samples
     shown_map = str(path)
 
 
@@ -950,4 +1033,6 @@ if server:
 writer.frames.sort(key=lambda f: as_utc(f["utc"]))  # (resumed: in the steps' order)
 writer.save()
 writer.close()
+if VIEW.get("offscreen") is not None:
+    VIEW["offscreen"].free()
 print("run written to", args.output)
