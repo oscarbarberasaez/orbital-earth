@@ -897,6 +897,9 @@ def surface_radiance(geo: Geo, lt: Light, air: Air, surf: Surface, pt: Patch, ra
     point = geo.origin + d * ray
     r = wp.length(point)
     normal = point / r
+    sunlit = light_transmittance(air, point, lt.sun)
+    if sunlit[0] == 0.0 and sunlit[1] == 0.0 and sunlit[2] == 0.0:
+        return wp.vec3(0.0)  # (the light below the table's lowest angle: no reads)
     lat_a, lon_a, footprint = ground_read(geo, surf.ground, ray, d)
     albedo = prefiltered(surf.ground, lat_a, lon_a, footprint) * surf.ground.scale
     cosine = wp.float32(wp.max(wp.dot(normal, lt.sun), wp.float64(0.0)))
@@ -930,7 +933,7 @@ def surface_radiance(geo: Geo, lt: Light, air: Air, surf: Surface, pt: Patch, ra
     if albedo[0] < air.water_red and albedo[2] > air.water_ratio * albedo[0]:
         gl = glint(wp.vec3(ray), wp.vec3(normal), wp.vec3(lt.sun), speed)
         lit = lit + (gl * PI) * lt.k_rgb
-    return wp.cw_mul(lit, light_transmittance(air, point, lt.sun))
+    return wp.cw_mul(lit, sunlit)
 
 
 @wp.func
@@ -1550,7 +1553,8 @@ def shade(geo: Geo, lt: Light, air: Air, surf: Surface, cl: Clouds, pt: Patch, r
     else:
         e_sun = PI * k_rgb
         cloud_light = march
-        if pt.on != 0 and has_entered:  # the relief of the patch's clouds
+        unlit = march[0] == 0.0 and march[1] == 0.0 and march[2] == 0.0
+        if pt.on != 0 and has_entered and not unlit:  # the relief of the patch's clouds
             pts = origin + wp.float64(entered) * ray
             mu0 = wp.float32(wp.max(wp.dot(pts / wp.length(pts), lt.sun), wp.float64(0.0)))
             factor = relief_factor(geo, lt, air, pt, pts, mu0,
@@ -1569,10 +1573,6 @@ def shade(geo: Geo, lt: Light, air: Air, surf: Surface, cl: Clouds, pt: Patch, r
             cloud_light = cloud_light + CLOUD_SKY_ALBEDO * opacity * wp.cw_mul(cl.sky, k_rgb)
         # what is below is seen with the cloud's two-stream transmission
         seen = 2.0 / (2.0 - cl.g1 * wp.log(wp.max(trans, 1.0e-30)))
-        cloud_shade = float(1.0)
-        air_shade = float(1.0)
-        if cl.shadows != 0 and ground:
-            cloud_shade, air_shade = ground_shadow(geo, lt, cl, pt, air, ray, d_ground)
         # done(d0): the air to the end, the air to the shell, the cloud between
         in_full = wp.vec3(0.0)
         t_full = wp.vec3(1.0)
@@ -1586,6 +1586,12 @@ def shade(geo: Geo, lt: Light, air: Air, surf: Surface, cl: Clouds, pt: Patch, r
         else:
             in_full, t_full, straight = air_march(air, ray, origin, lt.sun, end, albedo)
             in_top, t_top, s_top = air_march(air, ray, origin, lt.sun, wp.min(d0, end), albedo)
+        cloud_shade = float(1.0)
+        air_shade = float(1.0)
+        dark = (lit[0] == 0.0 and lit[1] == 0.0 and lit[2] == 0.0 and in_full[0] == in_top[0]
+                and in_full[1] == in_top[1] and in_full[2] == in_top[2])  # fmt: skip
+        if cl.shadows != 0 and ground and not dark:  # (what they shade is 0 if dark)
+            cloud_shade, air_shade = ground_shadow(geo, lt, cl, pt, air, ray, d_ground)
         below = (wp.cw_mul((in_full - in_top), e_sun) * air_shade
                  + wp.cw_mul(t_full, lit) * cloud_shade)  # fmt: skip
         final = wp.cw_mul(in_top, e_sun) + wp.cw_mul(t_top, cloud_light) + seen * below
