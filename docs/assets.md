@@ -394,7 +394,11 @@ passes) a 1080p step with the Earth composed at `--compose-scale 1` takes 0.17 s
 subframes, 0.12 s at 8, 0.09 s at 4 and 0.08 s at 2 (the steps with a new map as the others);
 with `--drop-raw`, 0.14, 0.10, 0.07, 0.05 and 0.045 s at 1 subframe (22 steps a second). At 1
 subframe the stale-frame test saw a lagging frame in 2 runs of 4, which then took two updates
-a capture (0.10 s with the raw frames).
+a capture (0.10 s with the raw frames). These are with the global product alone behind. With
+the tiled one (`--tiles`, the clouds' detail) the server's Earth, rendered on the same GPU
+while RTX renders, is what the step waits for from 4 subframes down: with `--drop-raw` 0.15 s
+at 16 subframes and 0.08–0.09 s at 4, 2 and 1 (the Earth waited for 15–35 ms after the frame,
+in the median); `--earth-quality realtime` saves ~5 ms, within the runs' noise.
 
 **Afterwards**, in an environment with orbital-earth and PyTorch:
 
