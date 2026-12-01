@@ -373,7 +373,8 @@ def main():
     p.add_argument("--preset", default="medium", help="x264 preset (slow: smaller, better)")
     p.add_argument("--qp", type=int, default=18, help="NVENC's quantiser (lower: better)")
     p.add_argument("--prefetch", type=int, default=8,
-                   help="frames ahead whose tiled patch is assembled meanwhile (with --tiles)")
+                   help="frames ahead whose tiled patch is assembled meanwhile (with --tiles and "
+                   "--renderer exact; the fast one foresees its patches by itself)")
     p.add_argument("--only", help="frames to render now (a smoke test): 'a:b' or 'i,j,k'")
     a = p.parse_args()
     if a.images == "none" and a.video != "stream":
@@ -407,12 +408,11 @@ def main():
         print(f"ffmpeg cannot encode with {a.encoder} here: libx264 instead", flush=True)
         a.encoder = "libx264"
     t0 = time.time()
-    r = EarthRenderer(a.globe, a.patch, vram_gb=a.vram, tiles=a.tiles)
+    # fast: the warp backend, which prefetches its tiled patches by itself (auto_prefetch)
+    fast = a.renderer == "fast"
+    r = EarthRenderer(a.globe, a.patch, vram_gb=a.vram, tiles=a.tiles,
+                      backend="warp" if fast else "torch", quality=a.quality if fast else "exact")
     render = r.render
-    if a.renderer == "fast":
-        from orbital_earth.fast import FastRenderer
-
-        render = FastRenderer(r, quality=a.quality).render
     print(f"loaded in {time.time() - t0:.1f} s; plan {r.memory_plan}; period {period / 60:.1f} "
           f"min, a frame every {step:.2f} s", flush=True)  # fmt: skip
     wanted = list(range(a.frames))
@@ -534,8 +534,8 @@ def main():
 
     def prefetch_for(i):
         ahead = min(i + a.prefetch, a.frames - 1)
-        if r.tiled is None or a.prefetch <= 0 or ahead <= i:
-            return
+        if r.tiled is None or r.auto_prefetch or a.prefetch <= 0 or ahead <= i:
+            return  # (two prefetches would take turns: one patch is assembled at a time)
         when_ahead, _, cam_ahead = view(ahead)
         if side is None:
             r.prefetch(cam_ahead, when_ahead)
