@@ -27,7 +27,9 @@ it).
 
 For each step the run folder gets the linear colour and alpha (<name>.npy, 2x2 supersampled by
 default, the alpha from the segmentation), the depth (<name>-depth.npy, metres along the view,
-inf where nothing is), and in run.json the camera, the stage's place and the light.
+inf where nothing is), and in run.json the camera, the stage's place and the light. With
+--drop-raw (and --compose) the composed images are the frames: no .npy is written, the answer's
+`rgba` and `depth` are null, and only the box the target covers is reduced and sent.
 
 Your satellite: --asset model.xml (an MJCF: its bodies are attached to the target, with their
 meshes and materials) or --asset mesh.obj|stl (one mesh, --asset-scale to metres).
@@ -109,6 +111,10 @@ parser.add_argument("--compose-png", action="store_true",
                     "~35 ms at 1080p, then on every step's time); by default the server writes "
                     "it behind the answer (complete when it appears; all of them before the "
                     "run ends)")
+parser.add_argument("--drop-raw", action="store_true",
+                    help="with --compose: no frame nor depth (.npy) written, the composed "
+                    "images kept (a video's frames); only the box the target covers is "
+                    "reduced, and the step is answered without waiting for files")
 parser.add_argument("--render-check", action="store_true",
                     help="also render every frame the first way (three renders) and stop if "
                     "it is not the same to the bit")
@@ -461,16 +467,11 @@ class FastRender:
         t1 = time.perf_counter()
         rx0, ry0, rx1, ry1 = read
         rh, rw = ry1 - ry0, rx1 - rx0
-        if frame:
-            rgba_f, depth_f, half_f, _ = slot = self._frames(h, w)
-            slot[3] = read
-            rgba = rgba_f[ry0:ry1, rx0:rx1]
-            depth = depth_f[ry0:ry1, rx0:rx1]
-            half = half_f[ry0:ry1, rx0:rx1]
-        else:
-            rgba = np.empty((rh, rw, 4), np.float32)
-            depth = np.empty((rh, rw), np.float32)
-            half = np.empty((rh, rw, 4), np.float16)
+        rgba_f, depth_f, half_f, _ = slot = self._frames(h, w)
+        slot[3] = read
+        rgba = rgba_f[ry0:ry1, rx0:rx1]
+        depth = depth_f[ry0:ry1, rx0:rx1]
+        half = half_f[ry0:ry1, rx0:rx1]
         covers = np.zeros((rh, rw), bool)
         c_coef, d_coef = self.depth_coefficients()
         bands = min(self.bands, rh // 16) or min(rh, 1)  # bands of 16 rows at least
@@ -508,7 +509,7 @@ class FastRender:
             rgba, depth, half = rgba_f, depth_f, half_f
         else:
             rgba = depth = None
-            half = half[box[1] - ry0:box[3] - ry0, box[0] - rx0:box[2] - rx0]
+            half = half_f[box[1]:box[3], box[0]:box[2]]
         if times is not None:
             times.update(render=1e3 * (t1 - t0), post=1e3 * (time.perf_counter() - t1),
                          read=[int(v) for v in read])  # fmt: skip
@@ -517,6 +518,8 @@ class FastRender:
 
 def main():
     a = parser.parse_args()
+    if a.drop_raw and not a.compose:
+        parser.error("--drop-raw keeps only the composed images: it needs --compose")
     steps = (read_steps(a.steps) if a.steps else
              (Step.from_dict(d, i) for i, d in enumerate(demo_steps(
                  a.utc, a.lat, a.lon, seconds=a.seconds, fps=a.fps))))  # fmt: skip
@@ -582,16 +585,21 @@ def main():
 
     fast = FastRender(model, renderer)
 
-    def render(option, times=None):
+    def render(option, times=None, frame=True):
         """Linear colour and alpha (H x W x 4, the colour not premultiplied), the depth, the
-        colour and alpha as half floats and the box the target covers (FastRender)."""
+        colour and alpha as half floats and the box the target covers (FastRender; without
+        `frame`, the half floats of the box alone)."""
         mujoco.mj_forward(model, data)
-        out = fast(data, cam_id, option, s, times)
+        out = fast(data, cam_id, option, s, times, frame=frame)
         if a.render_check:  # the first way, three renders: the same to the bit
             rgba, depth = render_reference(renderer, data, cam_id, option, s)
-            if not (np.array_equal(rgba, out[0]) and np.array_equal(depth, out[1])):
-                raise RuntimeError("the fast render differs from the reference one: max "
-                                   f"{np.abs(rgba - out[0]).max()} (RGBA)")  # fmt: skip
+            if frame:
+                same = np.array_equal(rgba, out[0]) and np.array_equal(depth, out[1])
+            else:
+                x0, y0, x1, y1 = out[3]
+                same = np.array_equal(rgba[y0:y1, x0:x1].astype(np.float16), out[2])
+            if not same:
+                raise RuntimeError("the fast render differs from the reference one")
         return out
 
     def point(normal, centre):
@@ -690,10 +698,12 @@ def main():
     # the steps: render each as it comes. The Earth is asked for as soon as a step's state is
     # known (the server renders it while MuJoCo renders the target); the frame's files are
     # written in threads while the server composes, and are on disk when the step is answered
+    # (--drop-raw: run.json's entries alone, the composed images are the frames: no .npy)
     writer = RunWriter(a.output, a.width, a.height, K, first.stage, engine="mujoco",
                        k_rgb=k_rgb, extra={"mujoco": mujoco.__version__,
-                                           "asset": str(a.asset) if a.asset else "built-in"},
-                       background=True)  # fmt: skip
+                                           "asset": str(a.asset) if a.asset else "built-in",
+                                           "raw_dropped": a.drop_raw},
+                       background=True, arrays=not a.drop_raw)  # fmt: skip
     files = ThreadPoolExecutor(1)
     last = None
     for step in steps:
@@ -717,7 +727,7 @@ def main():
         place(target_mocap, step.target_pose)
         place(chaser_mocap, step.world_from_camera)
         t1 = time.perf_counter()
-        rgba, depth, half, box = render(show_target, times)
+        rgba, depth, half, box = render(show_target, times, frame=not a.drop_raw)
         t2 = time.perf_counter()
         depth_path = a.output / f"{step.name}-depth.npy"
         writer.add(step.name, step.utc, step.world_from_camera, rgba, frame=stage,
@@ -726,9 +736,10 @@ def main():
                    earthshine=str(map_path) if map_path else None,
                    earthshine_peak=float(earth_peak),
                    earthshine_fit_rms=float(rms) if rms is not None else None)
-        depth_written = files.submit(np.save, depth_path, depth)
-        answer = {"name": step.name, "rgba": str(a.output / f"{step.name}.npy"),
-                  "depth": str(depth_path), "gain": gain, "k_rgb": k_rgb,
+        depth_written = None if a.drop_raw else files.submit(np.save, depth_path, depth)
+        answer = {"name": step.name, "gain": gain, "k_rgb": k_rgb,
+                  "rgba": None if a.drop_raw else str(a.output / f"{step.name}.npy"),
+                  "depth": None if a.drop_raw else str(depth_path),
                   "sunlight_rgb": shine.round(6).tolist()}  # fmt: skip
         t3 = time.perf_counter()
         if a.compose and server:
@@ -743,7 +754,8 @@ def main():
                 times["server"] = composed.get("profile")
         t4 = time.perf_counter()
         writer.wait(step.name)  # the frame's files on disk before it is answered
-        depth_written.result()
+        if depth_written is not None:
+            depth_written.result()
         last = when
         if a.timing:
             t5 = time.perf_counter()
