@@ -30,6 +30,63 @@ from .constants import EARTH_RADIUS
 from .patch import patch_from_arrays
 
 VEIL_RING_BLOCKS = 2  # blocks around a patch whose cirrus orients its veil (_veil_wide)
+# the threads reading blocks for a patch assembled in the background (`patch_for(background=
+# True)`, a prefetch): fewer than for a patch a frame waits for (8): each takes the
+# interpreter's lock back after each member it inflates, and the frames' thread waits as often
+BACKGROUND_READERS = 4
+
+
+def load_npz(path, names=None):
+    """The arrays of an .npz file as np.load gives them, in its order (or those of `names` it
+    holds, in that order), each member read and inflated in one call: the file read, zlib and
+    the copy release the interpreter's lock for the whole member, where np.load takes it back
+    every 256 kB (8 block readers then held the frames' thread ~45 ms a frame while a patch was
+    assembled). Members it does not read (another compression, encrypted, an object or empty
+    array, a format above 2.0, a file not .npy) come from np.load."""
+    import io
+    import struct
+    import zipfile
+    import zlib
+
+    out, rest = {}, []
+    with zipfile.ZipFile(path) as z, open(path, "rb") as f:
+        for info in z.infolist():
+            name = info.filename[:-4] if info.filename.endswith(".npy") else info.filename
+            if names is not None and name not in names:
+                continue
+            if (not info.filename.endswith(".npy") or info.flag_bits & 1
+                    or info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)):
+                out[name] = None
+                rest.append(name)
+                continue
+            f.seek(info.header_offset)
+            local = f.read(30)
+            if local[:4] != b"PK\x03\x04":
+                raise zipfile.BadZipFile(f"{path}: no local header for {info.filename}")
+            n_name, n_extra = struct.unpack("<HH", local[26:30])
+            f.seek(info.header_offset + 30 + n_name + n_extra)
+            data = f.read(info.compress_size)
+            if info.compress_type == zipfile.ZIP_DEFLATED:
+                data = zlib.decompress(data, -15, max(info.file_size, 1))
+            if len(data) != info.file_size or zlib.crc32(data) != info.CRC:
+                raise zipfile.BadZipFile(f"{path}: bad size or CRC-32 of {info.filename}")
+            head = io.BytesIO(data[:65536])
+            version = np.lib.format.read_magic(head)
+            read_header = {(1, 0): np.lib.format.read_array_header_1_0,
+                           (2, 0): np.lib.format.read_array_header_2_0}.get(version)  # fmt: skip
+            shape, fortran, dtype = read_header(head) if read_header else (None, None, None)
+            if read_header is None or dtype.hasobject or math.prod(shape) == 0:
+                out[name] = None
+                rest.append(name)
+                continue
+            flat = np.frombuffer(data, dtype=dtype, count=math.prod(shape), offset=head.tell())
+            array = np.empty(shape[::-1] if fortran else shape, dtype=dtype)
+            np.copyto(array.reshape(-1), flat)  # (a view: the new array is C-contiguous)
+            out[name] = array.transpose() if fortran else array
+    if rest:
+        with np.load(path) as z:
+            out.update({name: z[name] for name in rest})
+    return out if names is None else {k: out[k] for k in names if k in out}
 
 
 class TiledLayer:
@@ -54,6 +111,7 @@ class TiledLayer:
         self.lock = threading.Lock()
         self.globe_lock = threading.Lock()
         self.pool = ThreadPoolExecutor(8)  # zlib and NumPy release the interpreter's lock
+        self.background_pool = None  # BACKGROUND_READERS threads, made when first used
         # the patches' fading into the global layer (_core.patch_weight), set by the renderer:
         # the global layer's texel (m) and the width of the fade around the focus (deg)
         self.fade_m = None
@@ -69,8 +127,7 @@ class TiledLayer:
         row, col = key
         path = self.folder / f"b{row:03d}_{col:03d}.npz"
         if path.exists():
-            with np.load(path) as z:
-                arrays = {k: z[k] for k in z.files}
+            arrays = load_npz(path)
         else:  # not built (a partial product): the global layer's, resampled
             arrays = self._from_globe(row, col)
         with self.lock:
@@ -116,11 +173,12 @@ class TiledLayer:
         out["cirrus"] = np.zeros((px, px), bool)
         return out
 
-    def assemble(self, r0, r1, c0, c1):
+    def assemble(self, r0, r1, c0, c1, background=False):
         """The maps of block rows r0..r1 and columns c0..c1 (inclusive, columns wrapping)
         joined into one image each."""
         keys = [(r, c % self.cols) for r in range(r0, r1 + 1) for c in range(c0, c1 + 1)]
-        blocks = dict(zip(keys, self.pool.map(self._read, keys), strict=True))
+        pool = self._readers(background)
+        blocks = dict(zip(keys, pool.map(self._read, keys), strict=True))
         names = set.intersection(*(set(b) for b in blocks.values()))
         out = {}
         for name in names:
@@ -130,11 +188,20 @@ class TiledLayer:
             out[name] = np.concatenate(rows, axis=0)
         return out
 
-    def blocks_on(self, r0, r1, c0, c1, device):
+    def _readers(self, background):
+        """The pool of threads that read blocks (see BACKGROUND_READERS)."""
+        if not background:
+            return self.pool
+        if self.background_pool is None:
+            self.background_pool = ThreadPoolExecutor(BACKGROUND_READERS)
+        return self.background_pool
+
+    def blocks_on(self, r0, r1, c0, c1, device, background=False):
         """The blocks of rows r0..r1 and columns c0..c1 (as `assemble`), read now, as a map
         whose maps are joined on `device` when asked for, one at a time (`_Joined`)."""
         keys = [(r, c % self.cols) for r in range(r0, r1 + 1) for c in range(c0, c1 + 1)]
-        blocks = dict(zip(keys, self.pool.map(self._read, keys), strict=True))
+        pool = self._readers(background)
+        blocks = dict(zip(keys, pool.map(self._read, keys), strict=True))
         names = set.intersection(*(set(b) for b in blocks.values()))
         grid = [[blocks[(r, c % self.cols)] for c in range(c0, c1 + 1)] for r in range(r0, r1 + 1)]
         return _Joined(grid, names, self.block_px, device)
@@ -150,20 +217,19 @@ class TiledLayer:
         if arrays is None:  # only the maps it needs (not the block cache's whole block)
             path = self.folder / f"b{key[0]:03d}_{key[1]:03d}.npz"
             if path.exists():
-                with np.load(path) as z:
-                    arrays = {k: z[k] for k in ("own", "cirrus", "veil_tau", "veil_halo_tau")
-                              if k in z.files}  # fmt: skip
+                arrays = load_npz(path, ("own", "cirrus", "veil_tau", "veil_halo_tau"))
             else:
                 arrays = self._from_globe(*key)
         return "arrays", arrays
 
-    def _veil_coarse(self, keys):
+    def _veil_coarse(self, keys, background=False):
         """The blocks' cirrus sheets at 1/VEIL_Q resolution (patch.veil_block_coarse), cached;
         None for a block without cirrus maps."""
         from .patch import veil_block_coarse
 
         out = {}
-        for key, (kind, value) in zip(keys, self.pool.map(self._veil_read, keys), strict=True):
+        read = self._readers(background).map(self._veil_read, keys)
+        for key, (kind, value) in zip(keys, read, strict=True):
             if kind == "arrays":
                 value = veil_block_coarse(self.atm, value, self.g, self.atm.device)
                 with self.lock:
@@ -173,7 +239,7 @@ class TiledLayer:
             out[key] = value
         return out
 
-    def _veil_wide(self, r0, r1, c0, c1, device):
+    def _veil_wide(self, r0, r1, c0, c1, device, background=False):
         """The cirrus sheet at 1/VEIL_Q resolution over the blocks r0..r1, c0..c1 grown by
         VEIL_RING_BLOCKS (its streaks' orientation reaches ~1800 texels, beyond the patch's
         margin), moved by the wind like the patch's maps: (map, (row, col) of the patch's first
@@ -197,7 +263,7 @@ class TiledLayer:
             gc = math.ceil((float(dlon.abs().max()) + step) / self.block_deg)
             sr0, sr1, sc0, sc1 = max(0, wr0 - gr), min(self.rows - 1, wr1 + gr), wc0 - gc, wc1 + gc
         keys = [(r, c % self.cols) for r in range(sr0, sr1 + 1) for c in range(sc0, sc1 + 1)]
-        coarse = self._veil_coarse(keys)
+        coarse = self._veil_coarse(keys, background)
         if any(v is None for v in coarse.values()):
             return None
         source = np.concatenate([np.concatenate([coarse[(r, c % self.cols)]
@@ -306,8 +372,10 @@ class TiledLayer:
         c1 = int(math.ceil((lon_max + 180.0) / self.block_deg)) - 1
         return r0, max(r0, r1), c0, max(c0, c1)
 
-    def patch_for(self, lat_min, lat_max, lon_min, lon_max):
-        """The patch of the blocks covering the box (deg), its clouds moved by the wind."""
+    def patch_for(self, lat_min, lat_max, lon_min, lon_max, background=False):
+        """The patch of the blocks covering the box (deg), its clouds moved by the wind.
+        `background`: made while frames are rendered (a prefetch): its blocks read by fewer
+        threads (BACKGROUND_READERS)."""
         device = self.atm.device
         r0, r1, c0, c1 = self.block_range(lat_min, lat_max, lon_min, lon_max)
         meta = {"deg_per_px": self.deg,
@@ -316,7 +384,7 @@ class TiledLayer:
                             "lon_min": -180.0 + c0 * self.block_deg,
                             "lon_max": -180.0 + (c1 + 1) * self.block_deg}}  # fmt: skip
         if self.field is None:
-            arrays = self.assemble(r0, r1, c0, c1)
+            arrays = self.assemble(r0, r1, c0, c1, background)
         else:
             # the sources: the box grown by the largest move inside it (in whole blocks)
             lat = np.linspace(meta["box_deg"]["lat_max"], meta["box_deg"]["lat_min"], 64)
@@ -328,7 +396,7 @@ class TiledLayer:
             gc = math.ceil(m_lon / self.block_deg)
             sr0, sr1 = max(0, r0 - gr), min(self.rows - 1, r1 + gr)
             sc0, sc1 = c0 - gc, c1 + gc
-            source = self.blocks_on(sr0, sr1, sc0, sc1, device)
+            source = self.blocks_on(sr0, sr1, sc0, sc1, device, background)
             box = (90.0 - (sr1 + 1) * self.block_deg, 90.0 - sr0 * self.block_deg,
                    -180.0 + sc0 * self.block_deg)  # fmt: skip
             b = self.block_px
@@ -337,7 +405,7 @@ class TiledLayer:
             del source
         wide = None
         if self.atm.cirrus and "cirrus" in arrays:
-            wide = self._veil_wide(r0, r1, c0, c1, device)
+            wide = self._veil_wide(r0, r1, c0, c1, device, background)
         patch = patch_from_arrays(arrays, meta, self.atm, self.g, self.texture_dtype, wide)
         if self.fade_m:
             def scalar(x):

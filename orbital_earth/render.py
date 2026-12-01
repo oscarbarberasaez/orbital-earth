@@ -315,12 +315,13 @@ class EarthRenderer:
         c0 = round((clon + 180.0) / d - n / 2)
         return 90.0 - (r0 + n) * d, 90.0 - r0 * d, -180.0 + c0 * d, -180.0 + (c0 + n) * d
 
-    def _assemble(self, box):
+    def _assemble(self, box, background=False):
         """The patch of `box` with its margin of blocks (smoothings such as the cirrus veil's
-        reach ~3 deg: they see real ground beyond what is drawn)."""
+        reach ~3 deg: they see real ground beyond what is drawn); `background`: a prefetch
+        (tiled.patch_for)."""
         m = TILED_MARGIN_BLOCKS * self.tiled.block_deg
         patch = self.tiled.patch_for(max(-90.0, box[0] - m), min(90.0, box[1] + m),
-                                     box[2] - m, box[3] + m)  # fmt: skip
+                                     box[2] - m, box[3] + m, background)  # fmt: skip
         for hook in self.patch_hooks:  # what a backend derives from it, made with it
             hook(patch)
         return patch
@@ -441,7 +442,7 @@ class EarthRenderer:
             with GPU_THREADS_LOCK, contextlib.ExitStack() as stack:  # (not during a capture)
                 if stream is not None:
                     stack.enter_context(torch.cuda.stream(stream))
-                patch = self._assemble(box)
+                patch = self._assemble(box, background=True)
                 done = None
                 if stream is not None:
                     done = torch.cuda.Event()

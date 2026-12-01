@@ -566,6 +566,34 @@ def test_a_tiled_product_assembles_and_moves_its_blocks(tmp_path):
     lut = torch.tensor(look_decode_table())
     expect = lut[torch.as_tensor(still.assemble(0, 0, 0, 1)["own"][:, 15:31].astype(np.int64))]
     assert torch.allclose(m["own"], expect, atol=1e-4)
+    # a prefetch's patch (its blocks read by fewer threads) is the same patch
+    again = still.patch_for(-80.0, 80.0, 100.0, 200.0, background=True)
+    assert all(torch.equal(x, y) for x, y in zip(again, patch, strict=True)
+               if isinstance(x, torch.Tensor))  # fmt: skip
+
+
+def test_npz_files_read_as_numpy_reads_them(tmp_path):
+    from orbital_earth.tiled import load_npz
+
+    rng = np.random.default_rng(0)
+    arrays = {"own": rng.integers(0, 255, (5, 7, 3), np.uint8),
+              "tops": rng.random((6, 4)).astype(np.float16), "mask": rng.random(9) > 0.5,
+              "big": rng.random((3, 4)).astype(">f8"), "scalar": np.array(2.5),
+              "empty": np.zeros((0, 3), np.float32),
+              "fortran": np.asfortranarray(rng.random((4, 5)).astype(np.float32))}  # fmt: skip
+    for save in (np.savez, np.savez_compressed):
+        path = tmp_path / f"{save.__name__}.npz"
+        save(path, **arrays)
+        with np.load(path) as z:
+            want = {k: z[k] for k in z.files}
+        for names in (None, ("tops", "absent", "own")):
+            got = load_npz(path, names)
+            ref = want if names is None else {k: want[k] for k in names if k in want}
+            assert list(got) == list(ref)
+            for k, v in ref.items():
+                g = got[k]
+                assert g.dtype == v.dtype and g.shape == v.shape and g.strides == v.strides
+                assert g.flags.writeable and np.array_equal(g, v) and g.tobytes() == v.tobytes()
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA GPU")
