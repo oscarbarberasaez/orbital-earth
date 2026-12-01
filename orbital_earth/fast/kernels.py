@@ -1719,6 +1719,15 @@ def ray_of(geo: Geo, tid: int, s: int):
             sub_row, sub_col)  # fmt: skip
 
 
+@wp.func
+def call_of(geo: Geo, tid: int, s: int):
+    """ray_of's call index alone."""
+    if geo.mode == 1:
+        return tid / geo.chunk
+    row = tid / geo.width
+    return (row * geo.ss + s / geo.ss) / geo.step
+
+
 @wp.kernel
 def dark_flags(geo: Geo, sun: wp.vec3d, flags: wp.array(dtype=int)):
     """Per call of the reference: whether some ray of it sees the ground at night (`dark` of
@@ -1728,6 +1737,8 @@ def dark_flags(geo: Geo, sun: wp.vec3d, flags: wp.array(dtype=int)):
     if geo.mode == 0:
         ss2 = geo.ss * geo.ss
     pixel = tid / ss2
+    if flags[call_of(geo, pixel, tid - pixel * ss2)] != 0:
+        return  # (its call already set: no ray needed)
     ray, flat, call, sub_row, sub_col = ray_of(geo, pixel, tid - pixel * ss2)
     b = wp.dot(ray, geo.origin)
     disc = b * b - (wp.dot(geo.origin, geo.origin) - R64 * R64)

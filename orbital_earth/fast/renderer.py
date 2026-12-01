@@ -64,6 +64,21 @@ def _axis(ax, lo, hi, n, cap):
     return ax
 
 
+def _all_day(origin, sun):
+    """Whether no ground point seen from `origin` (rendering space, above the ground) has the
+    Sun (unit) within kernels.dark_flags' night (its cosine to the vertical below 0.05): all
+    are within the horizon's angle of the point below, so the Sun's angle to that point plus
+    the horizon's (and a margin) bounds theirs."""
+    o = np.array([origin[0], origin[1], origin[2]], np.float64)
+    s = np.array([sun[0], sun[1], sun[2]], np.float64)
+    rho = float(np.linalg.norm(o))
+    if rho <= EARTH_RADIUS:
+        return False
+    horizon = math.acos(EARTH_RADIUS / rho)
+    to_sun = math.acos(float(np.clip(o @ s / (rho * np.linalg.norm(s)), -1.0, 1.0)))
+    return horizon + to_sun + 1e-3 < math.pi and math.cos(horizon + to_sun + 1e-3) > 0.05 + 1e-6
+
+
 def _cover_max(patch, globe):
     """The patch's coverage for kernels.occupied: the maximum of each f x f block (f the
     largest of 16, 8, 4, 2 dividing its shape), dilated by enough blocks that the block of a
@@ -644,8 +659,9 @@ class FastRenderer:
                 self._flags = torch.zeros(calls, dtype=torch.int32, device=self.renderer.device)
             self._flags.zero_()
             flags = wp.from_torch(self._flags)
-            wp.launch(k.dark_flags, dim=flag_rays, inputs=[flag_geo, sun_light.sun, flags],
-                      device=self.device, stream=stream)  # fmt: skip
+            if not _all_day(geo.origin, sun_light.sun):
+                wp.launch(k.dark_flags, dim=flag_rays, inputs=[flag_geo, sun_light.sun, flags],
+                          device=self.device, stream=stream)  # fmt: skip
         else:
             flags = wp.from_torch(self._flags)
         if self.jitter_mode == "exact" and self.clouds.on:
@@ -707,6 +723,8 @@ class FastRenderer:
             width, step
         sizes = [min(step, n_sub - r0) * width for r0 in range(0, n_sub, step)]
         sun_light, moon_light = self._lights_of(when, sun_vec, night, moon, True)
+        if moon and _all_day(position, sun_light.sun):
+            moon = False  # (no ground at night in view: needs_moon's answer, on the host)
         out = torch.empty((last - first, camera.width, 3), dtype=torch.float32, device=r.device)
         whole = None
         if self.jitter_mode == "hash":  # the lights' gate of the whole frame (see the class)

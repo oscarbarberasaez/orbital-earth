@@ -233,3 +233,26 @@ def test_the_veil_kernels_match_their_torch_code():
     assert bool((fib1[weights <= 0] == 0).all())
     assert float((fib1 - fib0).abs().mean()) < 2e-3 * float(fib0.mean())  # (measured 5e-4)
     assert float((fib1 - fib0).abs().max()) < 0.02  # (measured 3e-3)
+
+
+def test_the_host_day_test_never_misses_ground_at_night():
+    # FastRenderer._all_day may skip the night gate and the Moon's pass only where no ground
+    # point in view has the Sun's cosine to its vertical below 0.05 (kernels.dark_flags)
+    from orbital_earth.fast.renderer import _all_day
+
+    rng = np.random.default_rng(3)
+    said_day = 0
+    for _ in range(400):
+        o = rng.normal(size=3)
+        o *= EARTH_RADIUS * rng.uniform(1.01, 2.0) / np.linalg.norm(o)
+        s = rng.normal(size=3)
+        s /= np.linalg.norm(s)
+        if not _all_day(o, s):
+            continue
+        said_day += 1
+        # the visible cap: ground points p with p . o >= R^2 (the horizon's circle)
+        p = rng.normal(size=(20000, 3))
+        p /= np.linalg.norm(p, axis=1, keepdims=True)
+        up = p[p @ o >= EARTH_RADIUS]
+        assert (up @ s >= 0.05).all()
+    assert said_day > 20
