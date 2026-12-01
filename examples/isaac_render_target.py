@@ -122,6 +122,11 @@ parser.add_argument("--environment-raw", action=argparse.BooleanOptionalAction, 
 parser.add_argument("--earth-quality", choices=("exact", "realtime"), default="exact",
                     help="the server's estimator for the Earth and its light: exact (default) "
                     "or realtime (its faster tier)")
+parser.add_argument("--read", choices=("auto", "gpu", "cpu"), default="auto",
+                    help="where the frame is read: gpu (HdrColor on the GPU, through PyTorch: "
+                    "the alpha's box found there, ~1 ms against ~3.5 at 1080p, and only the "
+                    "box copied to the CPU), cpu (the whole frame copied); auto (default): gpu "
+                    "with --drop-raw (no whole frame to copy), else cpu")
 parser.add_argument("--timing", action="store_true",
                     help="each step's answer carries the time of its stages (ms), the server's "
                     "too")
@@ -198,11 +203,33 @@ def facing(z):
     return m
 
 
+torch, wp = None, None
+if args.read == "auto":
+    args.read = "gpu" if args.drop_raw else "cpu"
+if args.read == "gpu":
+    try:
+        import torch
+        import warp as wp
+    except ImportError:
+        print("WARNING: reading on the GPU needs PyTorch and Warp in Isaac's Python: read on "
+              "the CPU", flush=True)  # fmt: skip
+        args.read = "cpu"
+
+
 def read(annotator):
     """The annotator's current HdrColor (H, W, 4), half floats as RTX gives them (None before
-    a new render product has data)."""
+    a new render product has data): a NumPy array, or with an annotator on the GPU a PyTorch
+    tensor there (the annotator's own buffer: copied before the next update if kept)."""
     data = annotator.get_data()
-    data = np.asarray(data["data"] if isinstance(data, dict) else data)
+    data = data["data"] if isinstance(data, dict) else data
+    if wp is not None and isinstance(data, wp.array):
+        if not data.size:
+            return None
+        data = wp.to_torch(data)
+        if data.dtype == torch.uint8:  # a raw buffer of half floats
+            data = data.view(torch.float16)
+        return data.reshape(args.height, args.width, -1)
+    data = np.asarray(data)
     if not data.size:
         return None
     if data.ndim == 1 and data.dtype == np.uint8:  # a raw buffer of half floats
@@ -228,6 +255,25 @@ def capture(annotator, steps=None):
     raise RuntimeError("the HdrColor annotator returned no data")
 
 
+def frame_box(rgba):
+    """covered_box of a frame as `read` gives it (on the GPU: found there, ~1 ms at 1080p
+    against ~3.5 on the CPU)."""
+    if isinstance(rgba, np.ndarray):
+        return covered_box(rgba)
+    covered = rgba[..., 3] > 0
+    rows = torch.nonzero(covered.any(dim=1)).flatten()
+    cols = torch.nonzero(covered.any(dim=0)).flatten()
+    if not rows.numel():
+        return (0, 0, 0, 0)
+    return tuple(int(v) for v in torch.stack([cols[0], rows[0], cols[-1] + 1,
+                                              rows[-1] + 1]).tolist())  # fmt: skip
+
+
+def on_cpu(rgba):
+    """A frame or part of one as a NumPy array."""
+    return rgba if isinstance(rgba, np.ndarray) else rgba.cpu().numpy()
+
+
 def stale_frame_test(first, trials=3):
     """Whether one update gives the frame of the scene as it was just set: the target moved
     sideways by a tenth of its distance and back, `trials` times each way; each time the box
@@ -242,12 +288,12 @@ def stale_frame_test(first, trials=3):
     pose_b[:3, 3] += cam[:3, 0] * 0.1 * np.linalg.norm(pose_a[:3, 3] - cam[:3, 3])
     set_transform(main_cam.GetPrim(), cam)
     set_transform(target.GetPrim(), pose_a)
-    before = covered_box(capture(hdr, 2))
+    before = frame_box(capture(hdr, 2))
     trials_out, current = [], True
     for i in range(2 * trials):
         set_transform(target.GetPrim(), pose_b if i % 2 == 0 else pose_a)
-        once = covered_box(capture(hdr, 1))
-        settled = covered_box(capture(hdr, 2))
+        once = frame_box(capture(hdr, 1))
+        settled = frame_box(capture(hdr, 2))
         moved = int(np.abs(np.subtract(settled, before)).max())
         error = int(np.abs(np.subtract(once, settled)).max())  # from the settled frame
         stale = int(np.abs(np.subtract(once, before)).max())  # from the frame before
@@ -599,7 +645,9 @@ rp_cal.destroy()
 
 rp = rep.create.render_product("/World/Camera", (args.width, args.height))
 transparent(rp)
-hdr = rep.AnnotatorRegistry.get_annotator("HdrColor")
+# on the GPU (--read gpu), its data is not copied to the CPU at every update (~1 ms each)
+hdr = (rep.AnnotatorRegistry.get_annotator("HdrColor", device="cuda") if args.read == "gpu"
+       else rep.AnnotatorRegistry.get_annotator("HdrColor"))  # fmt: skip
 hdr.attach([rp])
 capture(hdr, 2)  # the render product's first data
 unset = render_settings()
@@ -631,7 +679,7 @@ writer = RunWriter(args.output, args.width, args.height, K, stage0, engine="isaa
                           "hdr": "HdrColor: linear RGB and alpha (zero-alpha background)",
                           "capture": {"subframes": args.subframes, "updates": capture_steps,
                                       "renderer": args.renderer, "aa": args.aa,
-                                      "dlss_mode": args.dlss_mode,
+                                      "dlss_mode": args.dlss_mode, "read": args.read,
                                       "settings": {k: settings.get(k)
                                                    for k in RENDER_SETTINGS},
                                       "stale_frame_test": {"current": stale,
@@ -675,10 +723,17 @@ for step in steps:
     t1 = time.perf_counter()
     rgba = capture(hdr)
     t2 = time.perf_counter()
-    box = covered_box(rgba)
+    box = frame_box(rgba)
+    x0, y0, x1, y1 = box
+    part = on_cpu(rgba[y0:y1, x0:x1])  # what the server composes
+    # the whole frame for the .npy: on the GPU a copy there (the annotator's buffer is the next
+    # update's), brought to the CPU in the files' thread
+    whole = None if args.drop_raw else rgba if isinstance(rgba, np.ndarray) else rgba.clone()
     written = files.submit(
-        writer.add, step.name, step.utc, step.world_from_camera, rgba, frame=stage,
-        target_quaternion_wxyz=step.raw["target"].get("quaternion_wxyz"),
+        lambda frame_rgba, **entry: writer.add(rgba=on_cpu(frame_rgba) if frame_rgba is not None
+                                               else None, **entry),
+        whole, name=step.name, utc=step.utc, world_from_camera=step.world_from_camera,
+        frame=stage, target_quaternion_wxyz=step.raw["target"].get("quaternion_wxyz"),
         sunlight_rgb=shine.round(6).tolist(), gain=gain, earthshine_peak=earth_peak,
         earthshine=str(map_path) if map_path else None)  # fmt: skip
     answer = {"name": step.name,
@@ -688,7 +743,7 @@ for step in steps:
     if args.compose and server:
         dt = (when - last).total_seconds() if last else 0.0
         composed = server.compose(
-            step.world_from_camera, K, args.width, args.height, stage, step.utc, rgba,
+            step.world_from_camera, K, args.width, args.height, stage, step.utc, part,
             k_rgb, args.output / "composed" / f"{step.name}.png", gain=gain, dt=dt,
             scale=args.compose_scale, earth=earth, bbox=box,
             reply="png" if args.compose_png else "none", profile=args.timing)  # fmt: skip
