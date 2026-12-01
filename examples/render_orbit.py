@@ -23,7 +23,8 @@ into orbit.mp4 at the end without encoding again. `--encoder`: libx264 (default,
 `--video end`: as before, the video encoded from the saved images once they are all there.
 `--images none` (with `--video stream`): only the video (a run then works in whole segments).
 `--renderer fast`: the monolithic GPU kernel (orbital_earth.fast) for the frames and the
-metering, instead of the PyTorch renderer.
+metering, instead of the PyTorch renderer; `--quality realtime` with it: its real-time tier
+(`orbital_earth.fast.RealtimeOptions`).
 """
 
 import argparse
@@ -355,6 +356,8 @@ def main():
     p.add_argument("--renderer", choices=("exact", "fast"), default="exact",
                    help="exact: the PyTorch renderer; fast: its monolithic GPU kernel "
                    "(orbital_earth.fast, needs NVIDIA Warp)")
+    p.add_argument("--quality", choices=("exact", "realtime"), default="exact",
+                   help="with --renderer fast: its estimator, exact or realtime")
     p.add_argument("--images", choices=("jpg", "png", "none"), default="jpg",
                    help="the frames saved one by one (none: only the video)")
     p.add_argument("--video", choices=("stream", "end", "none"), default="stream",
@@ -409,7 +412,7 @@ def main():
     if a.renderer == "fast":
         from orbital_earth.fast import FastRenderer
 
-        render = FastRenderer(r).render
+        render = FastRenderer(r, quality=a.quality).render
     print(f"loaded in {time.time() - t0:.1f} s; plan {r.memory_plan}; period {period / 60:.1f} "
           f"min, a frame every {step:.2f} s", flush=True)  # fmt: skip
     wanted = list(range(a.frames))

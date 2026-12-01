@@ -2,13 +2,15 @@
 of each view (kernel compilation included) and the steady one, and the peak of the memory the
 renders take on top of the loaded products.
 
-    python examples/benchmark.py --globe <globe> [--patch <patch>] [--output bench.json]
+    python examples/benchmark.py --globe <globe> [--patch <patch> | --tiles <tiles>]
+        [--backend torch|warp] [--quality exact|realtime] [--output bench.json]
 
 Views from 420 km around Hawaii (the patch of the README covers them): "nadir" (a 50 mm lens
 straight down), "oblique" (50 mm towards the islands and the horizon), "limb" (24 mm along
 the horizon), "night" (the oblique view at local midnight: lights, airglow, the Moon) and
 "environment" (the equirectangular map of the earthshine, 2048 x 1024). The images are
-1920 x 1080 unless --width/--height say otherwise.
+1920 x 1080 unless --width/--height say otherwise. With --tiles the first render of a view
+also assembles its full-resolution patch; the steady ones reuse it.
 """
 
 import argparse
@@ -51,10 +53,14 @@ def main():
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--globe", required=True)
     p.add_argument("--patch")
+    p.add_argument("--tiles", help="a tiled product instead of a patch")
+    p.add_argument("--backend", choices=("auto", "torch", "warp"), default="torch")
+    p.add_argument("--quality", choices=("exact", "realtime"), default="exact",
+                   help="the warp backend's tier")
     p.add_argument("--width", type=int, default=1920)
     p.add_argument("--height", type=int, default=1080)
     p.add_argument("--views", default="nadir,oblique,limb,night,environment")
-    p.add_argument("--repeat", type=int, default=2, help="steady renders after the first")
+    p.add_argument("--repeat", type=int, default=3, help="steady renders after the first")
     p.add_argument("--memory-fraction", type=float)
     p.add_argument("--chunk", type=int, help="rays per call of the marcher (render's chunk)")
     p.add_argument("--texture-bits", type=int, help="16 or 8 (default: the memory plan's)")
@@ -68,8 +74,10 @@ def main():
     sync()
     t0 = time.perf_counter()
     r = EarthRenderer(a.globe, a.patch, memory_fraction=a.memory_fraction, vram_gb=a.vram,
-                      texture_bits=a.texture_bits, globe_reduce=a.globe_reduce)
+                      texture_bits=a.texture_bits, globe_reduce=a.globe_reduce, tiles=a.tiles,
+                      backend=a.backend, quality=a.quality)  # fmt: skip
     out["plan"] = r.memory_plan
+    out["backend"], out["quality"] = r.backend, a.quality
     sync()
     out["load_s"] = round(time.perf_counter() - t0, 2)
     if cuda:
