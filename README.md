@@ -324,10 +324,10 @@ instant by `orbital-earth serve`, a server the engine starts (through WSL on Win
 which works while the engine renders; with `--compose` it also renders the Earth behind every
 frame, sent to it through the pipe, its rays at half the resolution by default (the
 recommended `--compose-scale 0.5`). On an RTX 5080, with the server on the warp backend, a
-MuJoCo step with the Earth composed takes 0.034 s at 720p and 0.065 s at 1080p; with the
-PyTorch server the three engines took 0.3–0.5 s at 720p and 0.4–0.8 s at 1080p
-(docs/assets.md, §5). Without `--steps`, a scripted orbit with a tumbling target and an
-approaching camera stands in for a simulation:
+MuJoCo step with the Earth composed (all its rays) takes 0.013 s at 720p and 0.023 s at 1080p
+(0.028 s with the tiled product behind); with the PyTorch server the three engines took
+0.3–0.5 s at 720p and 0.4–0.8 s at 1080p (docs/assets.md, §5). Without `--steps`, a scripted
+orbit with a tumbling target and an approaching camera stands in for a simulation:
 
 ```
 python examples/mujoco_render_target.py --output runs/mujoco --globe ~/earth/globe-2026-09-22 \

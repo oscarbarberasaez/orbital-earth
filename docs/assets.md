@@ -33,7 +33,7 @@ composed in the loop instead.
 | assets | glTF/GLB, OBJ, FBX, STL, USD, Alembic, .blend | MJCF (with its meshes), OBJ, STL | USD |
 | earthshine | world shader, exact (±0.4 %) | 7 lights + ambient fitted to each map (worst panel 8 %) | dome light (±2.5 %, RTX's diffuse; 8–14 % at sunset) |
 | output | linear float, EXR | 8 bits, linear (a gain per frame in the shadow) + depth | half float, `HdrColor` (a gain per frame in the shadow) |
-| time per step, 720p / 1080p, the Earth composed in the loop (RTX 5080, see §5) | 0.30 / 0.42 s (32 samples, denoised on the GPU) | 0.40 / 0.83 s (2 × 2 supersampled; colour, depth, segmentation) | 0.35 / 0.54 s (16 RTX subframes) |
+| time per step, 720p / 1080p, the Earth composed in the loop (RTX 5080, see §5) | 0.30 / 0.42 s (32 samples, denoised on the GPU) | 0.013 / 0.023 s (2 × 2 supersampled; colour, depth, segmentation) | 0.35 / 0.54 s (16 RTX subframes) |
 
 ## 1. Steps: the simulation sends, the engine renders
 
@@ -291,6 +291,11 @@ Earth on some of the first steps, none in the median).
 - **Alpha** comes from the segmentation, rendered at s × s pixels a pixel (`--supersample`,
   default 2); colour is averaged over the covered sub-pixels only. Keep the Sun's `diffuse`
   below 1 (default 0.8) so that bright faces do not clip in 8 bits.
+- **Speed.** Only the box the target's geoms can cover is read back from OpenGL and reduced
+  (the same frame to the bit). `--drop-raw` (with `--compose`) keeps only the composed images
+  and `run.json`: no frame nor depth `.npy`, only the target's box sent to the server, and each
+  step answered without waiting for files. `--earth-quality realtime` asks the server for its
+  approximate, faster Earth (`exact` by default). See §5 for the times.
 
 ### Isaac Sim
 
@@ -369,25 +374,46 @@ a second, RTX 5080 (median; the steps where a new map arrives take 0.1–0.4 s m
 | | 720p | 720p, Earth composed | 1080p | 1080p, Earth composed |
 |---|---|---|---|---|
 | Blender (Cycles, 32 samples) | 0.17 s | 0.30 s | 0.37 s | 0.42 s |
-| MuJoCo (warp server) | 0.028 s | 0.034 s | 0.058 s | 0.065 s |
+| MuJoCo (warp server) | 0.010 s | 0.013 s | 0.020 s | 0.023 s |
 | Isaac Sim (16 subframes) | 0.24 s | 0.35 s | 0.29 s | 0.54 s |
 
 Blender denoises with OpenImageDenoise on the GPU and keeps its scene between frames
 (persistent data): on the CPU the denoiser alone took ~3 s a frame.
 
 MuJoCo's row is with `orbital-earth serve` on the warp backend (exact; what it takes by
-default where Warp and a CUDA GPU are there) and MuJoCo 4.0.1 rendering 2 x 2 pixels a pixel
-(`--supersample 2`), over 63 steps of the closed loop (`examples/closed_loop.py`, steps that
-receive a new map included). Its lights are refitted to each new map in a worker thread while
-the step's Earth is composed: those steps take ~0.04 s more without the Earth composed and
-none measurable with it. The 90th percentiles at 1080p: 0.063 s alone, 0.073 s with the Earth
-composed. At 1080p with the Earth composed:
+default where Warp and a CUDA GPU are there), the global product alone behind, the Earth's rays
+all traced (`--compose-scale 1`) and MuJoCo 4.0.1 rendering 2 x 2 pixels a pixel
+(`--supersample 2`), over 63 steps of the closed loop (`examples/closed_loop.py` replaying the
+same 66 steps each run, steps that receive a new map included), the frame's `.npy` written. Its
+lights are refitted to each new map in a worker thread: the step after a map waits for the fit
+(~0.035 s with the Earth composed; 0.07–0.19 s at 1080p without it, the map's own rendering
+included), and the step that sends a map's request waits for the map before its Earth
+(0.03–0.14 s at 1080p). The 90th percentiles at 1080p: 0.027 s alone, 0.036 s with the Earth
+composed.
+
+The example reads back and reduces only the box the target's geoms can cover (their bounding
+boxes projected through the camera, 2 pixels around; the whole frame when a geom is behind the
+camera or the box's edge is reached), and with `--drop-raw` answers each step without waiting
+for its files. Both give the same images: the frame and depth equal to the bit to the whole
+frame's (tests/test_mujoco_render.py, 320 x 180 and 1920 x 1080, 1 to 3 x 3 sub-pixels), and the
+composed PNGs equal pixel for pixel to the earlier version's over the 66 steps. At 1080p with the
+Earth composed, the tiled product behind (`--tiles`, the clouds' detail; medians of two runs
+each, the 90th percentile's range in brackets):
 
 | | `--supersample 2` | `--supersample 1` |
 |---|---|---|
-| before the warp backend (PyTorch server, the example's earlier version) | 0.85 s (p90 0.88 s) | 0.34 s (p90 0.35 s) |
-| now (warp server) | 0.065 s (p90 0.073 s) | 0.040 s (p90 0.046 s) |
-| now, `--environment-raw` (the maps' floats in the server's answer) | 0.068 s (p90 0.073 s) | |
+| before the warp backend (PyTorch server, the global product, the example's earlier version) | 0.85 s (p90 0.88 s) | 0.34 s (p90 0.35 s) |
+| warp server, the whole frame read back | 0.057 s (0.070–0.076 s) | 0.037 s (0.054–0.058 s) |
+| the box alone read back (now) | 0.029 s (0.075–0.10 s) | 0.029 s (0.058–0.062 s) |
+| now, `--drop-raw` | 0.028 s (0.048–0.081 s) | 0.028 s (0.048 s) |
+| now, `--drop-raw --earth-quality realtime` | 0.024 s (0.063–0.11 s) | 0.022 s (0.045–0.074 s) |
+
+With the box alone MuJoCo's part of the step is ~6 ms at `--supersample 2` (the render 1.2 ms,
+its reduction 4.2 ms) and ~4 ms at 1; the rest is the Earth: the server's 14–17 ms (8–10 ms
+realtime) and its composition, look and PNG, waited for 20–23 ms after the frame is sent (15–17
+ms realtime). With the global product alone the same steps take 0.021 s (0.017 s realtime).
+`--earth-quality realtime` changes the Earth (and the earthshine lights fitted to its maps:
+the frame by up to 1/255).
 
 Isaac's row is with two updates a capture. With one (the default when the stale-frame test
 passes) a 1080p step with the Earth composed at `--compose-scale 1` takes 0.17 s at 16
