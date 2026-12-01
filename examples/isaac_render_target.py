@@ -48,9 +48,20 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+# --preset: measured at 1080p on an RTX 5080 against 64 subframes with DLAA (docs/assets.md)
+PRESETS = {"iterate": {"subframes": 4, "spp": 4, "earth_quality": "realtime"},
+           "production": {"subframes": 16, "spp": 1, "earth_quality": "exact"}}
+
 parser = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--output", type=Path, required=True)
+parser.add_argument("--preset", choices=tuple(PRESETS),
+                    help="defaults for a use (any option given wins): iterate (to iterate on a "
+                    "loop: " + ", ".join(f"--{k.replace('_', '-')} {v}"
+                                          for k, v in PRESETS["iterate"].items())
+                    + ", and --drop-raw with --compose) or production (the frames to keep: "
+                    + ", ".join(f"--{k.replace('_', '-')} {v}"
+                                for k, v in PRESETS["production"].items()) + ")")
 parser.add_argument("--steps", help="the steps (JSON lines) to render: a file, or - (the "
                     "standard input); default: the examples' trajectory")
 parser.add_argument("--utc", default="2026-09-22T22:20:00Z", help="(examples' trajectory)")
@@ -122,10 +133,11 @@ parser.add_argument("--compose-png", action="store_true",
                     "~20 ms at 1080p, then on every step's time); by default the server writes "
                     "it behind the answer (complete when it appears; all of them before the "
                     "run ends)")
-parser.add_argument("--drop-raw", action="store_true",
+parser.add_argument("--drop-raw", action=argparse.BooleanOptionalAction, default=None,
                     help="with --compose: no raw RGBA (.npy), run.json's entries alone and the "
                     "composed images (a video's frames); each step is answered without waiting "
-                    "for its files (all written before the run ends)")
+                    "for its files (all written before the run ends). Default: on with --preset "
+                    "iterate and --compose, else off")
 parser.add_argument("--environment-raw", action=argparse.BooleanOptionalAction, default=True,
                     help="ask the server for each map's floats in its answer (default; the "
                     "texture is its file, used once written; a server that cannot sends none "
@@ -143,7 +155,12 @@ parser.add_argument("--timing", action="store_true",
                     "too")
 parser.add_argument("--max-gain", type=float, default=1e8,
                     help="the largest gain on a step's lights in the Earth's shadow (1: none)")
+preset = parser.parse_known_args()[0].preset
+if preset:
+    parser.set_defaults(**PRESETS[preset])
 args = parser.parse_args()
+if args.drop_raw is None:  # iterate: the composed images alone, when there are some
+    args.drop_raw = preset == "iterate" and args.compose
 if args.compose and not args.globe:
     parser.error("--compose needs --globe")
 if args.renderer == "pathtracing":  # its accumulation is Replicator's (only that one measured)
@@ -808,7 +825,8 @@ writer = RunWriter(args.output, args.width, args.height, K, stage0, engine="isaa
                                          "load_updates": load_updates,
                                          "switches": dome_switches},
                           "hdr": "HdrColor: linear RGB and alpha (zero-alpha background)",
-                          "capture": {"subframes": args.subframes, "updates": capture_steps,
+                          "capture": {"preset": preset, "subframes": args.subframes,
+                                      "updates": capture_steps,
                                       "spp": args.spp, "path": args.capture,
                                       "latency": latency,
                                       "latency_trials": latency_needed,

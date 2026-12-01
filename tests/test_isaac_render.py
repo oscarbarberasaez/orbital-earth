@@ -1,8 +1,10 @@
-"""examples/isaac_render_target.py's capture: one Replicator update a capture gives the step's
-own frame (no stale frame). The built-in target jumps sideways and turns every step; each
-frame's alpha must cover the box of the target's corners projected for its own step's pose,
-not the step before's. Needs Isaac Sim (C:\\isaacsim\\python.bat, or ORBITAL_EARTH_ISAAC: its
-python.bat or python.sh); its first start takes a few minutes. Run it on a free GPU:
+"""examples/isaac_render_target.py's capture gives the step's own frame (no stale frame):
+direct (app updates, the latency measured at the start; --preset iterate and 1 subframe) and
+Replicator's (one orchestrator step a capture). The built-in target jumps sideways and turns
+every step; each frame's alpha must cover the box of the target's corners projected for its own
+step's pose, not the step before's. Needs Isaac Sim (C:\\isaacsim\\python.bat, or
+ORBITAL_EARTH_ISAAC: its python.bat or python.sh); its first start takes a few minutes. Run it
+on a free GPU:
 
     python -m pytest tests/test_isaac_render.py
 """
@@ -83,26 +85,36 @@ def alpha_box(rgba):
     return np.array([cols[0], rows[0], cols[-1] + 1, rows[-1] + 1], float)
 
 
-@pytest.mark.parametrize(("subframes", "capture_steps"), [("4", "1"), ("1", "auto")])
-def test_one_update_gives_the_steps_own_frame(tmp_path, subframes, capture_steps):
-    """At 4 subframes one update a capture, forced; at 1 (where DLSS's frame lagged on some
-    steps) the default, with each frame checked against the projected bounds and taken again
-    when it lags."""
+@pytest.mark.parametrize("options", [
+    ["--capture", "replicator", "--subframes", "4", "--capture-steps", "1"],
+    ["--capture", "replicator", "--subframes", "1", "--capture-steps", "auto"],
+    ["--preset", "iterate"],
+    ["--subframes", "1"]], ids=["replicator-4", "replicator-1", "iterate", "direct-1"])
+def test_each_capture_gives_the_steps_own_frame(tmp_path, options):
+    """Replicator at 4 subframes, one update a capture, forced; at 1 (where DLSS's frame lagged
+    on some steps) its default, with each frame checked against the projected bounds and taken
+    again when it lags. Direct (the default) with --preset iterate and at 1 subframe: the
+    subframes and the measured latency, each frame checked the same way."""
     raw = moving_steps()
     steps_file = tmp_path / "steps.jsonl"
     steps_file.write_text("".join(json.dumps(s) + "\n" for s in raw), encoding="utf-8")
     out = tmp_path / "run"
     command = [ISAAC, str(ROOT / "examples" / "isaac_render_target.py"), "--output", str(out),
                "--steps", str(steps_file), "--width", str(W), "--height", str(H),
-               "--hfov-deg", str(HFOV), "--subframes", subframes,
-               "--capture-steps", capture_steps]  # fmt: skip
+               "--hfov-deg", str(HFOV), *options]  # fmt: skip
     log = subprocess.run(command, capture_output=True, text=True, encoding="utf-8",
                          errors="replace", timeout=900, shell=os.name == "nt")  # fmt: skip
     assert log.returncode == 0, log.stdout[-3000:] + log.stderr[-3000:]
     run = json.loads((out / "run.json").read_text(encoding="utf-8"))
-    if capture_steps == "1":
-        assert run["capture"]["updates"] == 1
-        assert run["capture"]["stale_frame_test"]["current"] is True, run["capture"]
+    capture = run["capture"]
+    if "--capture-steps" in options and options[options.index("--capture-steps") + 1] == "1":
+        assert capture["updates"] == 1
+        assert capture["stale_frame_test"]["current"] is True, capture
+    if "replicator" not in options:
+        assert capture["path"] == "direct"
+        assert capture["latency"] == 2, capture  # Isaac's zero-delay settings
+    if "--preset" in options:
+        assert capture["preset"] == "iterate" and capture["subframes"] == 4
     steps = [Step.from_dict(d, i) for i, d in enumerate(raw)]
     own, previous = [], []
     for before, step in zip([None, *steps[:-1]], steps, strict=True):
