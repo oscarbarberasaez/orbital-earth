@@ -467,10 +467,11 @@ product behind (`--tiles`; medians, the RTX capture in brackets):
 At 4 subframes the step waits for the server as long as for RTX: after the frame, 21–33 ms
 for what is left of the Earth on the shared GPU and the composition, the exposure's metering
 (7–11 ms), the look and the PNG. The Earth at half its rays (`--compose-scale 0.5`) gave
-0.087 s. Asking for the Earth before the capture, so the two do not share the GPU, shortened
-the 4-subframe step by 5–9 ms (within the runs' ±10 ms) and lengthened the 16-subframe one by
-~30 ms; asking for it after the frame lengthened both by 15–35 ms. The example asks for it as
-the step arrives.
+0.087 s. The example asks for the Earth as the step arrives, so it renders during the
+capture. Asking for it before the capture instead, so that the two do not share the GPU, or
+after the frame, left the 4-subframe step within the runs' noise (0.087–0.106 s against
+0.091–0.101 s; ±10 ms between equal runs). It lengthened the 16-subframe step by ~30 ms, where
+the Earth no longer hides behind the long capture.
 
 **Afterwards**, in an environment with orbital-earth and PyTorch:
 
