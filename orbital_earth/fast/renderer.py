@@ -686,6 +686,8 @@ class FastRenderer:
         pick, mode = self._pick_stub, 0
         if hidden is not None:
             pick, mode = wp.from_torch(hidden.reshape(-1), dtype=wp.uint8), 1
+        if geo.tiled:  # whole blocks of 32 x 8 pixels (kernels.tile_pixel)
+            n_out = -(-geo.width // 32) * -(-geo.rows // 8) * 256
         wp.launch(k.radiance, dim=n_out, inputs=[*inputs, pick, mode, flat], device=self.device,
                   stream=stream)  # fmt: skip
 
@@ -747,6 +749,7 @@ class FastRenderer:
         step = max(1, (chunk or r.chunk) // width)
         geo.width, geo.ss, geo.first, geo.sub_width, geo.step = camera.width, ss, first * ss, \
             width, step
+        geo.tiled, geo.rows = 1, last - first
         sizes = [min(step, n_sub - r0) * width for r0 in range(0, n_sub, step)]
         sun_light, moon_light = self._lights_of(when, sun_vec, night, moon, True)
         if moon and _all_day(position, sun_light.sun):
