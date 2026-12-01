@@ -35,22 +35,22 @@ written), keeping their entries in run.json, so an interrupted run goes on where
 (the in-loop exposure starts again from the first new frame's metering). --cpu renders and
 denoises on the CPU, leaving the GPU alone (a test while it is busy). --drop-raw (with
 --compose) keeps only the composed image of each step: its raw RGBA (.npy, 14.7 MB a frame at
-1280 x 720) is not written (nor, with EEVEE, its EXR kept), for a video whose frames are the
-composed images (~1 MB each instead of ~16 MB).
+1280 x 720) is not written (nor, with --eevee-render, its EXR kept), for a video whose frames are
+the composed images (~1 MB each instead of ~16 MB).
 
 Each step's time: with --compose the Earth is asked for as soon as the step's state is known
-(the server renders it while Blender renders the target); the frame is read back once, Cycles'
-from its render result in memory (no file; EEVEE's through a 32-bit EXR, RLE: lossless and the
-fastest Blender writes), only the box its alpha covers is sent, the colour premultiplied as
-Cycles renders it, and the frame's .npy (the colour straight: divided by the alpha) is made and
-written in a thread while the server composes (on disk when the step is answered; with
---drop-raw it is not written). The server writes the composed PNG behind its answer (complete
-when it appears, all of them before the run ends; --compose-png: before the step is answered). A
-new map of the Earth's light is copied into the world's image in place as soon as the server has
-made it, after the step's answer (before the next step arrives); Cycles' next render rebuilds
-the world's importance map, kept at 256 x 128 (~5 ms; AUTOMATIC's 4096 x 2048 took ~0.13-0.2 s).
---earth-quality realtime asks the server for its approximate Earth. --timing adds each stage's
-time to the answers.
+(the server renders it while Blender renders the target); the frame is read back once, in
+memory: Cycles' from its render result, EEVEE's drawn off screen (no file; with --eevee-render
+through a 32-bit EXR, RLE: lossless and the fastest Blender writes), only the box its alpha
+covers is sent, the colour premultiplied as Cycles renders it, and the frame's .npy (the colour
+straight: divided by the alpha) is made and written in a thread while the server composes (on
+disk when the step is answered; with --drop-raw it is not written). The server writes the
+composed PNG behind its answer (complete when it appears, all of them before the run ends;
+--compose-png: before the step is answered). A new map of the Earth's light is copied into the
+world's image in place as soon as the server has made it, after the step's answer (before the
+next step arrives); Cycles' next render rebuilds the world's importance map, kept at 256 x 128
+(~5 ms; AUTOMATIC's 4096 x 2048 took ~0.13-0.2 s). --earth-quality realtime asks the server for
+its approximate Earth. --timing adds each stage's time to the answers.
 
 Faster, and approximate (measured against the default in the comparison the docs point to):
 --samples (the Cycles samples, denoised), --denoiser optix (NVIDIA's denoiser instead of

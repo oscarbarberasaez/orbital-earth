@@ -216,68 +216,85 @@ lights are left out; textures it does not pack must sit where it says). `--resum
 steps already done in `--output` (an interrupted run goes on; the in-loop exposure starts again
 from the first new frame), `--cpu` renders and denoises on the CPU, leaving the GPU alone, and
 `--drop-raw` (with `--compose`) keeps only the composed images: no raw RGBA (`.npy`, 14.7 MB
-at 1280 x 720) is written and each step's EXR is deleted once composed (`run.json` still lists
-the frames). Keep the Principled BSDF: metallic foil (MLI) reflects the Earth through the world
-shader. The example writes 32-bit scene-linear EXR (RLE, lossless; view transform Standard); do
-not bake AgX or Filmic into the frames.
+at 1280 x 720) is written (nor, with `--eevee-render`, each step's EXR kept; `run.json` still
+lists the frames). Keep the Principled BSDF: metallic foil (MLI) reflects the Earth through the
+world shader. The frames are scene-linear floats (view transform Standard; where a render is read
+through a file, a 32-bit EXR, RLE, lossless); do not bake AgX or Filmic into the frames.
 
 In the loop (`--compose`) the Earth is asked for when the step arrives, so the server renders it
-while Cycles renders the target; only the box the target's alpha covers is sent, premultiplied as
-Cycles renders it (the `.npy`, straight, is made and written in a thread), and the server writes
-the composed PNG behind its answer (`--compose-png`: before it). `--earth-quality realtime` asks
-the server for its approximate Earth (hidden behind Blender's render: the step does not change).
-A new map of the Earth's light is copied into the world's image after the step's answer;
-Cycles' next render takes ~0.13 s more at 1080p, as after any change of the world (measured with
-the pixels changed in place, a new file, the strength alone, the world's sampling map at 128 or
-none and without the light tree: it is inside Cycles). `--timing` adds each stage's time (ms) to
-the answers.
+while Blender renders the target. The frame is read back once, in memory: Cycles' render result
+as Cycles hands it to Blender (no EXR written and read back: the same floats, 17–40 ms less a
+step), EEVEE's drawn as the viewport draws it (below). Only the box the target's alpha covers is
+sent, premultiplied as Cycles renders it (the `.npy`, straight, is made and written in a
+thread), and the server writes the composed PNG behind its answer (`--compose-png`: before it).
+`--earth-quality realtime` asks the server for its approximate Earth (no shorter step measured:
+the Earth is rendered while Blender renders). A new map of the Earth's light is copied into the
+world's image after the step's answer; Cycles' next render rebuilds the world's importance map
+(how it samples the world's light), kept at 256 x 128: ~5 ms, where Cycles' automatic size
+(4096 x 2048 for this map) took 0.13–0.2 s, the step with a new map every step 0.28 → 0.07 s; the
+earthshine on a panel the same (`--check-earthshine`: 0.3 %, 0.4 % at the automatic size).
+Cycles is asked for no copy of the frame before denoising (Blender's "Noisy Image" pass, unused:
+35 ms less at 1080p with OptiX, 23 with 128 samples; the image the same). `--timing` adds each
+stage's time (ms) to the answers.
 
-Faster settings, each approximate (compared by eye with Cycles at 32 samples over a sunlit, a
-low-Sun and an eclipse frame; 1080p, the step's median over 22 steps with the Earth composed,
-all measured in one session on an RTX 5080; the PSNR in the target's box of the composed 8-bit
-images; two runs of the same setting differ by 69–78 dB):
+`--preset` sets the render as a whole (each setting still overridden by its own option):
+`production` is the defaults, `iterate` EEVEE drawn off screen, 8 samples, the target's box
+alone. Measured at 1920 x 1080 over the tiled Earth (`--tiles`), `--drop-raw`, on an RTX 5080:
+the step from the Earth's request to the composed answer, median and 90th percentile over 22
+steps of one sequence; the satellite's PSNR in its box of the composed 8-bit images, in sunlight
+(69° above the horizon), low Sun (14°) and eclipse (600 s into the umbra); all in one session
+(two runs of Cycles at 32 samples differ by 63–78 dB).
 
-| | step | step, `--drop-raw` | render | satellite's PSNR against 32 samples |
+| | step (median · p90) | fps | render | PSNR against Cycles 32 (sun · low Sun · eclipse) |
 |---|---|---|---|---|
-| Cycles, 128 samples (default) | 0.29 s | | 0.26 s | 40–51 dB |
-| Cycles, 32 samples | 0.20 s | 0.18 s | 0.16 s | |
-| Cycles, 32, `--denoiser optix` | 0.16 s | 0.14 s | 0.12 s | 50–51 dB |
-| Cycles, 16 / 8 / 4 samples | 0.17 / 0.17 / 0.17 s | | 0.14 / 0.13 / 0.13 s | 36–51 / 33–49 / 30–46 dB |
-| Cycles, 16 / 8, `--denoiser optix` | 0.14 / 0.12 s | | 0.10 / 0.08 s | 36–49 / 32–48 dB |
-| `--render-box`, 32 samples | 0.09 s | 0.07 s | 0.05 s | 50–53 dB |
-| `--render-box`, 32, `--denoiser optix` | 0.08 s | 0.06 s | 0.05 s | 49–51 dB |
-| `--engine eevee`, 16 (default) / 8 samples | 0.10 / 0.09 s | 0.09 s | 0.06 / 0.05 s | 31–49 / 29–48 dB |
+| `--preset production` (the defaults: Cycles, 128 samples) | 342 · 435 ms | 2.9 | 310 ms | 43 · 39 · 56 dB |
+| Cycles, 32 samples | 231 · 287 ms | 4.3 | 210 ms | |
+| Cycles, 32, `--denoiser optix` | 180 · 205 ms | 5.6 | 153 ms | 53 · 48 · 55 dB |
+| `--render-box`, 32, `--denoiser optix` | 87 · 137 ms | 11.5 | 64 ms | 52 · 48 · 55 dB |
+| `--render-box --render-scale 0.5`, 16, `--denoiser optix` | 77 · 101 ms | 12.9 | 38 ms | 30 · 28 · 52 dB |
+| `--preset iterate` (`--engine eevee --samples 8 --render-box`) | 69 · 145 ms | 14.4 | 34 ms | 34 · 26 · 43 dB |
+| `--engine eevee --samples 4 --render-box` | 80 · 116 ms | 12.5 | 16 ms | 31 · 25 · 43 dB |
+| `--engine eevee` (16 samples, the whole frame) | 78 · 131 ms | 12.8 | 45 ms | 34 · 26 · 43 dB |
 
-The step with the `.npy` waits for its writing (33 MB at 1080p, ~12 ms; 80–120 ms measured when
-other processes wrote to the same disk): `--drop-raw` for speed.
-
-The table is with the global product alone behind the target. With the tiled product (`--tiles`,
-the Earth at full resolution) the server's Earth is heavier: it shares the GPU with Cycles and
-loads the blocks that come into view over a sequence's first ~10 steps, so the step is longer
-(measured back to back: Cycles 32 with OptiX 0.15 → 0.18 s, its render 0.12 → 0.13 s;
-`--render-box` with OptiX 0.08 → 0.12 s, its render 0.05 → 0.06 s; waits of 40–100 ms for the
-Earth on some of the first steps, none in the median).
+Before the read-back in memory, the importance map at 256 x 128, the "Noisy Image" pass left out
+and EEVEE drawn off screen (the same session, interleaved): Cycles 32 289 · 328 ms, with OptiX
+255 · 296, its box 112 · 179, EEVEE 197 · 273, production 424 · 511. With `iterate`, and with
+any setting under ~80 ms, the step is the Earth's server's, not Blender's: Blender renders in
+16–40 ms; the rest is the answer (the server's stages ~17 ms, the tiled Earth's host work
+15–25 ms, and ~20 ms between those and the client's wait not yet explained). The step with the
+`.npy` waits for its writing (33 MB at 1080p, ~12 ms; 80–120 ms measured when other processes
+wrote to the same disk): `--drop-raw` for speed. The tiled Earth loads the blocks that come
+into view over a sequence's first ~10 steps: waits of 40–100 ms for it on some of them (the p90).
 
 - **Samples.** The denoiser cleans what the samples leave: fewer samples, smoother thin edges
-  and textures (solar cells' grids). Below 32 the render shortens little (the scene's sync, the
-  denoiser, the EXR stay: ~0.08 s with OptiX's).
-- **`--denoiser optix`** (NVIDIA's, on an OptiX GPU; OpenImageDenoise on the CPU): ~45 ms less
-  than OpenImageDenoise at 1080p; against 128 samples as close as OpenImageDenoise at 32
-  (40–52 dB), slightly different in the details.
+  and textures (solar cells' grids). Below 32 the render shortens little: Cycles' fixed cost
+  is ~8 ms a call, the rest is per pixel (1 sample at 1080p, not denoised, 57 ms; OptiX's
+  denoiser ~55 ms at 1080p); in a box at half resolution 16 samples take 24 ms, 1 sample not
+  denoised 11.5.
+- **`--denoiser optix`** (NVIDIA's, on an OptiX GPU; OpenImageDenoise on the CPU): ~50 ms less
+  a step than OpenImageDenoise at 1080p; against 128 samples as close as OpenImageDenoise at 32
+  (39–55 dB), slightly different in the details.
 - **`--render-box`** renders only the box the target's bounds project to (a margin of 8 pixels):
   the same samples, the alpha identical, but the denoiser sees the box alone, ~4 % mean colour
   difference on the target at 8 samples. The time follows the target's size in the frame.
+- **`--render-scale 0.5`** (or 0.25) renders the frame at that fraction of the resolution and
+  upscales the part the target covers (Catmull-Rom, premultiplied, the alpha with it): softer
+  edges and textures (with the box, 16 samples and OptiX: 30 dB in sunlight).
 - **`--engine eevee`** (Blender's rasteriser): shadows from shadow maps, not traced rays; the
   Earth's light (the world) casts no shadows and the metal reflects it from a probe of the world
   (and the target's own parts in screen space); no multiple bounces. Largest differences when the
-  Earth's light dominates (eclipse, low Sun). 16 samples by default: 64 look the same; most of its
-  render does not depend on them (8: 8 ms less).
+  Earth's light dominates (eclipse, low Sun). It is drawn as Blender's viewport draws it
+  (`gpu.offscreen`, the viewport's rendered shading, all its samples in one draw) into an off
+  screen buffer that only grows: the same image as its render (63–113 dB on the composed frames
+  of a 30-step sequence), the render at 1080p 134 → 45 ms, its box 82 → 35 ms. A new map of the
+  Earth's light is drawn once ahead (EEVEE's first image after a change of the world is wrong).
+  `--eevee-render` uses Blender's render instead (through an EXR). 16 samples by default: 64
+  look the same; 8 (iterate) and 4 change little.
 - Measured and left as they are: Cycles' persistent data (on: ~0.9 s a step without it), bounce
-  limits and an adaptive threshold of 0.02 (the same images and time), the albedo and normal
-  passes for the denoiser (~0.05 s less without them, the details softer: 46–51 dB), OpenImageIO's
-  read-back of the EXR (slower than Blender's), EEVEE's probe at 256, its shadows and its tracing
-  at half resolution (no faster) and EEVEE without ray tracing (~0.03 s less, the Earth's
-  reflections lost in eclipse).
+  limits and an adaptive threshold of 0.02 (the same images and time; adaptive sampling off:
+  1 ms), the albedo and normal passes for the denoiser (~0.05 s less without them, the details
+  softer: 46–51 dB), EEVEE's probe at 256, its shadows and its tracing at half resolution (no
+  faster) and EEVEE without ray tracing (~0.03 s less, the Earth's reflections lost in eclipse).
 
 ### MuJoCo
 
@@ -400,7 +417,11 @@ at 10 steps a second the white differs by at most 0.03 EV), and sends back the P
 `<output>/composed/<name>.png` and named in the answer. **The Earth's rays at half the
 resolution are the recommended default** (`--compose-scale 0.5`: 4 × fewer rays, resampled to
 the camera's size; against all of them, 2.2 levels of 255 on average at 1080p, in the finest
-cloud detail); `--compose-scale 1` renders them all. A 1080p composition takes ~0.21 s at 0.5
+cloud detail); `--compose-scale 1` renders them all. At scale 1 the Earth asked for ahead
+leaves out the rays behind the opaque part of the target's frame before (eroded by 2 pixels)
+and the composition traces those the new frame shows: the same frame to the bit, and with a
+target covering a quarter of a 1080p view, 44 → 30 ms median a step under a synthetic full
+load on the GPU (19.5 → 15–17 ms alone). A 1080p composition takes ~0.21 s at 0.5
 and ~0.44 s at 1. In a Python with PyTorch the same is `EarthRenderer.render(camera, utc,
 scale=0.5)` and `composite_hdr`, with `Camera.from_usd(world_from_camera, K, width, height,
 world_to_ecef)`.
