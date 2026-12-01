@@ -173,6 +173,28 @@ def test_the_realtime_air_tables_converge_to_the_march():
 
 
 @needs_warp
+def test_the_realtime_environment_reads_the_air_tables_near_the_march():
+    # quality "realtime": an environment map above the air reads the air and the airglow
+    # from tables over every direction (nadir to space, every azimuth), near the exact map
+    from orbital_earth.fast import RealtimeOptions
+
+    r = _renderer("cuda", backend="warp")
+    fast = r._fast
+    position = 6.8e6 * np.array([0.6, 0.8, 0.0])
+    for sun in (SUN, (-0.8, -0.6, 0.0)):  # day, and night (the airglow)
+        fast.quality = "exact"
+        exact = fast.environment(position, WHEN, width=64, sun=sun, as_tensor=True).double()
+        fast.quality = "realtime"
+        fast.options = RealtimeOptions(early_exit=0)
+        table = fast.environment(position, WHEN, width=64, sun=sun, as_tensor=True).double()
+        fast.options = RealtimeOptions(air_table=False, glow_table=False, early_exit=0)
+        assert torch.equal(exact, fast.environment(position, WHEN, width=64, sun=sun,
+                                                   as_tensor=True).double())  # fmt: skip
+        assert float((table - exact).abs().mean()) < 2e-3 * float(exact.mean()), sun
+    fast.options = RealtimeOptions()
+
+
+@needs_warp
 def test_the_realtime_early_exit_stays_near_the_whole_march():
     # quality "realtime" stops a ray's cloud march once its transmittance is below
     # early_exit and estimates the rest of its optical depth: near the whole march

@@ -30,7 +30,7 @@ class RealtimeOptions:
     read bilinearly from a table of the exact march at `air_u` impact parameters by `air_phi`
     azimuths over the range the frame sees, per end (the phase functions and the albedo applied
     per ray). `glow_table`: the night airglow read from a table of `glow_u` impact parameters
-    (it depends on nothing else). Both apply to `render` with the camera above the air.
+    (it depends on nothing else). Both apply to `render` and `environment` above the air.
     `early_exit`: the cloud march stops once a ray's transmittance is below it (kernels.
     march_tail: the rest of its light dropped, the rest of its optical depth estimated from
     the column it is in; 0: the whole march). Its default changes a frame by about 5e-4 of
@@ -785,5 +785,24 @@ class FastRenderer:
         moon = night and sun is None
         sun_light, moon_light = self._lights_of(when, sun_vec, night, moon, False)
         out = torch.empty((height, width, 3), dtype=torch.float32, device=r.device)
+        if self._quality == "realtime":  # the tables of a view that holds every direction
+            ranges = self._sphere_ranges(position)
+            if ranges is not None:
+                self._air_tables(0, sun_light, position, ranges)
+                if moon:
+                    self._air_tables(1, moon_light, position, ranges)
         self._launch(geo, sun_light, moon_light, moon, out, n, n, len(sizes), sizes)
         return out if as_tensor else out.cpu().numpy()
+
+    def _sphere_ranges(self, position):
+        """_ray_ranges of all the directions from `position` (an environment map): from the
+        nadir to the rays that leave the air, every azimuth; None if not above the air."""
+        rho = float(np.linalg.norm(position))
+        top = EARTH_RADIUS + self.renderer.atmosphere.top
+        if rho <= top + 1.0:
+            return None
+        cap_air = math.sqrt(top**2 - EARTH_RADIUS**2)
+        cap_glow = math.sqrt(rho**2 - EARTH_RADIUS**2)
+        return {"rays": None, "n": -position / rho, "nadir": True, "lo": -EARTH_RADIUS,
+                "rho": rho, "air_hi": cap_air, "glow_hi": cap_glow, "cap_air": cap_air,
+                "cap_glow": cap_glow}  # fmt: skip
