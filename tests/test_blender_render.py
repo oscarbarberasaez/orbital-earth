@@ -11,6 +11,7 @@ import math
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -67,7 +68,8 @@ def runs(tmp_path_factory):
     folder = tmp_path_factory.mktemp("blender-render")
     steps = write_steps(folder, 3)
     out = {}
-    for label, extra in (("whole", []), ("box", ["--render-box"])):
+    for label, extra in (("whole", []), ("box", ["--render-box"]),
+                         ("half", ["--render-box", "--render-scale", 0.5])):  # fmt: skip
         output = folder / label
         log = blender("--cpu", "--output", output, "--steps", steps, "--width", W, "--height",
                       H, "--hfov-deg", HFOV, "--samples", 4, "--timing", *extra)  # fmt: skip
@@ -110,6 +112,87 @@ def test_render_box_covers_the_target_and_keeps_its_alpha(runs):
         covered = ra[..., 3] > 0.5
         rel = np.abs(ra[..., :3] - rb[..., :3])[covered].mean() / ra[..., :3][covered].mean()
         assert rel < 0.3
+
+
+def test_render_scale_half_upscales_the_target_into_place(runs):
+    (whole, replies_whole), (half, replies_half) = runs["whole"], runs["half"]
+    for a, b in zip(replies_whole, replies_half, strict=True):
+        x0, y0, x1, y1 = b["timing"]["render_box"]
+        assert x0 % 2 == y0 % 2 == x1 % 2 == y1 % 2 == 0  # the box on the small frame's pixels
+        ra, rb = np.load(whole / f"{a['name']}.npy"), np.load(half / f"{b['name']}.npy")
+        assert rb.shape == (H, W, 4) and np.isfinite(rb).all()
+        # the frame empty outside the box it reports, its alpha within [0, 1]
+        bx0, by0, bx1, by1 = b["timing"]["bbox"]
+        outside = np.ones((H, W), bool)
+        outside[by0:by1, bx0:bx1] = False
+        assert not rb[outside].any() and 0 <= rb[..., 3].min() and rb[..., 3].max() <= 1
+        # in place: the box within 3 small-frame pixels of the whole frame's (the pixel filter
+        # twice as wide, the cubic's reach: faint alpha further out), the alpha's mass the same
+        # and its centroid within a pixel (the target, ~350 pixels with thin parts, sampled
+        # differently: -0.5 to +0.8 here, of either sign; the exact placement: test_upscale_*),
+        # and the light it sends (the premultiplied colour summed) of the same order: at this
+        # size (the target ~50 pixels across rendered) and 4 samples on the CPU its glints come
+        # and go (0.83-1.47 of the whole frame's here, --render-box alone 1.00-1.13); a
+        # premultiplied colour multiplied again, or upscaled 4 x too bright, fails. Its fidelity
+        # at 1080p: the comparison page's PSNR against Cycles 32
+        assert np.abs(np.subtract(b["timing"]["bbox"], a["timing"]["bbox"])).max() <= 6
+        aa, ab = ra[..., 3].astype(np.float64), rb[..., 3].astype(np.float64)
+        assert abs(ab.sum() / aa.sum() - 1) < 0.08
+        yy, xx = np.mgrid[:H, :W]
+        for grid in (yy, xx):
+            assert abs((grid * aa).sum() / aa.sum() - (grid * ab).sum() / ab.sum()) < 1.0
+        light_a = (ra[..., :3] * ra[..., 3:]).sum((0, 1))
+        light_b = (rb[..., :3] * rb[..., 3:]).sum((0, 1))
+        assert (0.6 < light_b / light_a).all() and (light_b / light_a < 1.7).all()
+
+
+RAMP_CHECK = '''
+import ast, math, sys
+import numpy as np
+source = open(sys.argv[1], encoding="utf-8").read()
+defs = [n for n in ast.parse(source).body
+        if isinstance(n, ast.FunctionDef) and n.name in ("catmull_rom", "upscale")]
+space = {"np": np, "math": math, "oiio": None}
+if sys.argv[2] == "oiio":
+    import OpenImageIO
+    space["oiio"] = OpenImageIO
+exec(compile(ast.Module(defs, type_ignores=[]), "example", "exec"), space)
+for k in (2, 4):
+    h, w = 9, 13
+    y, x = (np.arange(h) + 0.5) * k, (np.arange(w) + 0.5) * k  # small centres, large pixels
+    ramp = np.zeros((h, w, 4), np.float32)
+    ramp[..., 0] = 0.3 * y[:, None] + 0.1 * x[None, :]  # (positive: nothing clipped)
+    ramp[..., 1] = 0.2 * x[None, :]
+    ramp[..., 3] = 0.5
+    big = space["upscale"](ramp.copy(), k)
+    assert big.shape == (h * k, w * k, 4), big.shape
+    yy, xx = np.mgrid[: h * k, : w * k] + 0.5
+    inner = (slice(2 * k, (h - 2) * k), slice(2 * k, (w - 2) * k))
+    assert np.allclose(big[..., 0][inner], (0.3 * yy + 0.1 * xx)[inner], atol=1e-4)
+    assert np.allclose(big[..., 1][inner], (0.2 * xx)[inner], atol=1e-4)
+    assert np.allclose(big[..., 3], 0.5, atol=1e-6)
+print("ramp ok")
+'''
+
+
+@pytest.mark.parametrize("backend", ["numpy", "oiio"])
+def test_upscale_puts_every_pixel_centre_in_place(backend, tmp_path):
+    """Catmull-Rom reproduces a linear function exactly: a ramp sampled at the small pixels'
+    centres comes back as the ramp at the large pixels' centres (away from the edges), so a
+    grid misplaced by any fraction of a pixel fails; a constant stays constant everywhere.
+    Both of the example's ways (NumPy; OpenImageIO, in Blender's own Python), k = 2 and 4."""
+    python = sys.executable
+    if backend == "oiio":
+        found = sorted(Path(BLENDER).parent.glob("*/python/bin/python*.exe")) + sorted(
+            Path(BLENDER).parent.glob("*/python/bin/python3*"))
+        if not found:
+            pytest.skip("Blender's own Python not found")
+        python = str(found[0])
+    script = tmp_path / "ramp.py"
+    script.write_text(RAMP_CHECK, encoding="utf-8")
+    out = subprocess.run([python, str(script), str(ROOT / "examples" / "blender_render_target.py"),
+                          backend], capture_output=True, text=True, timeout=120)  # fmt: skip
+    assert out.returncode == 0 and "ramp ok" in out.stdout, out.stdout + out.stderr
 
 
 def test_optix_denoiser_on_the_cpu_falls_back(tmp_path):

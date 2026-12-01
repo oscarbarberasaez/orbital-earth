@@ -56,8 +56,10 @@ Faster, and approximate (measured against the default in the comparison the docs
 --samples (the Cycles samples, denoised), --denoiser optix (NVIDIA's denoiser instead of
 OpenImageDenoise), --render-box (only the box the target's bounds project to is rendered:
 Cycles' time, the denoiser's and the read-back's scale with it; the denoiser then sees the box
-alone) and --engine eevee (Blender's rasteriser: shadow maps instead of traced shadows, the
-Earth's light unshadowed and its reflections from a probe).
+alone), --render-scale 0.5 (the frame rendered at half the resolution, a quarter of the pixels,
+and the part the target covers upscaled to it: Catmull-Rom, premultiplied, the alpha with it;
+softer edges and texture) and --engine eevee (Blender's rasteriser: shadow maps instead of
+traced shadows, the Earth's light unshadowed and its reflections from a probe).
 
     blender -b --python examples/blender_render_target.py -- --output runs/blender-demo \
         --globe ~/earth/globe-2026-09-22 --server-python ~/venv/bin/python --compose
@@ -80,6 +82,11 @@ from pathlib import Path
 import bpy
 import numpy as np
 from mathutils import Matrix, Vector
+
+try:
+    import OpenImageIO as oiio  # Blender's own (5.x ships it): --render-scale's upscaling
+except ImportError:
+    oiio = None
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -119,6 +126,9 @@ parser.add_argument("--denoiser", choices=("oidn", "optix"), default="oidn",
 parser.add_argument("--render-box", action="store_true",
                     help="render only the box the target's bounds cover in the frame (a margin "
                     "around): faster, the denoiser seeing the box alone (see above)")
+parser.add_argument("--render-scale", type=float, choices=(1.0, 0.5, 0.25), default=1.0,
+                    help="render at this fraction of the resolution and upscale the target to it "
+                    "(bicubic, the alpha with it): faster, softer (see above)")
 parser.add_argument("--sun-strength", type=float, default=math.pi,
                     help="the sun lamp's irradiance in Blender's units (pi: a white panel ~1)")
 parser.add_argument("--globe", help="orbital-earth's global product, as the server sees it: "
@@ -168,6 +178,9 @@ argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 args = parser.parse_args(argv)
 if args.drop_raw and not args.compose:
     parser.error("--drop-raw keeps only the composed images: it needs --compose")
+SCALE = round(1 / args.render_scale)  # the frame rendered SCALE x smaller along each side
+if args.width % SCALE or args.height % SCALE:
+    parser.error(f"--render-scale {args.render_scale} needs a size divisible by {SCALE}")
 
 
 # --- the scene -----------------------------------------------------------------------------
@@ -404,18 +417,25 @@ if args.engine == "eevee" and hasattr(world, "probe_resolution"):
     world.probe_resolution = "1024"  # the Earth in the metal's reflections
 
 
+def read_exr(path):
+    """The RGBA of the EXR at `path` (float32, H x W x 4, rows bottom first)."""
+    image = bpy.data.images.load(str(path))
+    w, h = image.size
+    pixels = np.empty(w * h * 4, np.float32)
+    image.pixels.foreach_get(pixels)
+    bpy.data.images.remove(image)
+    return pixels.reshape(h, w, 4)
+
+
 def render_rgba(path, width, height):
     """Render to a 32-bit EXR and read it back: linear RGBA (H x W x 4, top row first), the
     colour unpremultiplied (Cycles stores it multiplied by the alpha)."""
     scene.render.filepath = str(path)
     scene.render.resolution_x, scene.render.resolution_y = width, height
+    scene.render.resolution_percentage = 100
     scene.render.use_border = scene.render.use_crop_to_border = False
     bpy.ops.render.render(write_still=True)
-    image = bpy.data.images.load(str(path))
-    pixels = np.empty(width * height * 4, np.float32)
-    image.pixels.foreach_get(pixels)
-    bpy.data.images.remove(image)
-    rgba = pixels.reshape(height, width, 4)[::-1].copy()
+    rgba = read_exr(path)[::-1].copy()
     alpha = rgba[..., 3:4]
     rgba[..., :3] = np.where(alpha > 1e-6, rgba[..., :3] / np.maximum(alpha, 1e-6), 0.0)
     return rgba
@@ -457,7 +477,8 @@ def target_box(width, height):
     y1 = min(height, math.floor(max(vs)) + 1 + BOX_MARGIN)
     if x1 - x0 < 16 or y1 - y0 < 16:  # off the frame, or nearly: the whole frame
         return None
-    return x0, y0, x1, y1
+    k = SCALE  # (--render-scale: the ends out to the small frame's pixels)
+    return x0 // k * k, y0 // k * k, min(width, -(-x1 // k) * k), min(height, -(-y1 // k) * k)
 
 
 def straight(crop):
@@ -468,34 +489,76 @@ def straight(crop):
     return crop
 
 
+def catmull_rom(x):
+    """The Catmull-Rom cubic's weight at a distance x (taps at -1, 0, 1, 2 around a sample)."""
+    x = np.abs(x)
+    return np.where(x < 1, (1.5 * x - 2.5) * x * x + 1,
+                    np.where(x < 2, ((-0.5 * x + 2.5) * x - 4) * x + 2, 0.0))  # fmt: skip
+
+
+def upscale(rgba, k):
+    """`rgba` (H x W x 4, premultiplied) k x larger along both axes: Catmull-Rom, separable, a
+    pixel's centre sampled where it falls on the small image (its edges held); negative values
+    of the cubic's overshoot clipped, the alpha to 1. Through OpenImageIO (Blender ships it:
+    its resize, C++ threads, ~2 ms for a 1080p box against ~8 here) when it is there."""
+    if oiio is not None:
+        h, w = rgba.shape[:2]
+        resized = oiio.ImageBufAlgo.resize(oiio.ImageBuf(np.ascontiguousarray(rgba)),
+                                           filtername="catmull-rom",
+                                           roi=oiio.ROI(0, w * k, 0, h * k, 0, 1, 0, 4))
+        rgba = resized.get_pixels(oiio.FLOAT).reshape(h * k, w * k, 4)
+        np.clip(rgba, 0.0, None, out=rgba)
+        np.minimum(rgba[..., 3], 1.0, out=rgba[..., 3])
+        return rgba
+    for axis in (0, 1):
+        rgba = np.ascontiguousarray(np.moveaxis(rgba, axis, 0))  # (the rows' axis first)
+        n = rgba.shape[0]
+        padded = np.concatenate([rgba[:1], rgba[:1], rgba, rgba[-1:], rgba[-1:]])
+        out = np.empty((n * k, *rgba.shape[1:]), np.float32)
+        for j in range(k):  # the large pixels j, j + k, ...: their centres the same fraction t
+            u = (j + 0.5) / k - 0.5  # past the small pixel `o` (o: -1 or 0) of each
+            o = math.floor(u)
+            t = u - o
+            phase = out[j::k]
+            phase[:] = 0.0
+            for tap in (-1, 0, 1, 2):
+                start = 2 + o + tap
+                phase += np.float32(catmull_rom(t - tap)) * padded[start:start + n]
+        rgba = np.moveaxis(out, 0, axis)
+    rgba = np.ascontiguousarray(rgba)
+    np.clip(rgba, 0.0, None, out=rgba)
+    np.minimum(rgba[..., 3], 1.0, out=rgba[..., 3])
+    return rgba
+
+
 def render_frame(path, box=None, times=None):
     """A step's frame rendered to `path` (32-bit EXR; `box`: that part of the frame alone, the
     EXR cropped to it) and read back: the premultiplied colour (Cycles') and alpha of the box its
     alpha covers, rows top first, and that box in the frame (x0, y0, x1, y1); (None, (0, 0, 0,
-    0)) if nothing covers the frame. `times` (a dict) gets the render's (with the EXR's
-    writing), the read-back's and the crop's ms."""
+    0)) if nothing covers the frame. With --render-scale 1/k, rendered k x smaller (the box's
+    ends on multiples of k: target_box's) and the part its alpha covers upscaled. `times`
+    (a dict) gets the render's (with the EXR's writing), the read-back's and the crop's ms (with
+    the upscaling)."""
     t0 = time.perf_counter()
-    width, height = args.width, args.height
+    width, height, k = args.width, args.height, SCALE
     r = scene.render
     r.resolution_x, r.resolution_y = width, height
+    r.resolution_percentage = 100 // k
     r.use_border = r.use_crop_to_border = box is not None
     x0, y0, x1, y1 = box or (0, 0, width, height)
     if box is not None:  # Blender's border: fractions of the frame from its bottom left,
         # truncated to pixels (half a pixel in: the intended ones)
-        r.border_min_x, r.border_max_x = (x0 + 0.5) / width, (x1 + 0.5) / width
-        r.border_min_y, r.border_max_y = (height - y1 + 0.5) / height, (height - y0 + 0.5) / height
+        lw, lh = width // k, height // k
+        r.border_min_x, r.border_max_x = (x0 // k + 0.5) / lw, (x1 // k + 0.5) / lw
+        r.border_min_y, r.border_max_y = (lh - y1 // k + 0.5) / lh, (lh - y0 // k + 0.5) / lh
     r.filepath = str(path)
     bpy.ops.render.render(write_still=True)
     t1 = time.perf_counter()
-    image = bpy.data.images.load(str(path))
-    w, h = image.size
-    if (w, h) != (x1 - x0, y1 - y0):
-        raise RuntimeError(f"Blender rendered {w} x {h} for the box {box}")
-    pixels = np.empty(w * h * 4, np.float32)
-    image.pixels.foreach_get(pixels)
-    bpy.data.images.remove(image)
+    rgba = read_exr(path)  # rows bottom first
+    h, w = rgba.shape[:2]
+    if (w * k, h * k) != (x1 - x0, y1 - y0):
+        raise RuntimeError(f"Blender rendered {w} x {h} for the box {box} at 1/{k}")
     t2 = time.perf_counter()
-    rgba = pixels.reshape(h, w, 4)  # rows bottom first
     covered = rgba[..., 3] > 0
     rows, cols = np.flatnonzero(covered.any(axis=1)), np.flatnonzero(covered.any(axis=0))
     if not len(rows):
@@ -503,7 +566,17 @@ def render_frame(path, box=None, times=None):
             times.update(render=1e3 * (t1 - t0), read=1e3 * (t2 - t1), crop=0.0)
         return None, (0, 0, 0, 0)
     r0, r1, c0, c1 = int(rows[0]), int(rows[-1]) + 1, int(cols[0]), int(cols[-1]) + 1
-    crop = rgba[r0:r1, c0:c1][::-1].copy()
+    if k > 1:  # the covered part and two pixels around it (the cubic's reach), upscaled
+        r0, r1, c0, c1 = max(0, r0 - 2), min(h, r1 + 2), max(0, c0 - 2), min(w, c1 + 2)
+        rgba = upscale(rgba[r0:r1, c0:c1], k)
+        h, oy, ox = h * k, r0 * k, c0 * k  # the upscaled part's place in the box (bottom first)
+        covered = rgba[..., 3] > 0
+        rows, cols = np.flatnonzero(covered.any(axis=1)), np.flatnonzero(covered.any(axis=0))
+        r0, r1, c0, c1 = int(rows[0]), int(rows[-1]) + 1, int(cols[0]), int(cols[-1]) + 1
+        crop = rgba[r0:r1, c0:c1][::-1].copy()
+        r0, r1, c0, c1 = r0 + oy, r1 + oy, c0 + ox, c1 + ox
+    else:
+        crop = rgba[r0:r1, c0:c1][::-1].copy()
     if times is not None:
         times.update(render=1e3 * (t1 - t0), read=1e3 * (t2 - t1),
                      crop=1e3 * (time.perf_counter() - t2))  # fmt: skip
