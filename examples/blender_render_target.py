@@ -35,8 +35,8 @@ written), keeping their entries in run.json, so an interrupted run goes on where
 (the in-loop exposure starts again from the first new frame's metering). --cpu renders and
 denoises on the CPU, leaving the GPU alone (a test while it is busy). --drop-raw (with
 --compose) keeps only the composed image of each step: its raw RGBA (.npy, 14.7 MB a frame at
-1280 x 720) and its EXR are deleted once it is composed, for a video whose frames are the
-composed images (~1 MB each instead of ~16 MB).
+1280 x 720) is not written and its EXR is deleted once it is composed, for a video whose frames
+are the composed images (~1 MB each instead of ~16 MB).
 
 Each step's time: with --compose the Earth is asked for as soon as the step's state is known (the
 server renders it while Blender renders the target); the frame is read back once (a 32-bit EXR,
@@ -148,7 +148,7 @@ parser.add_argument("--check-earthshine", action="store_true",
 parser.add_argument("--resume", action="store_true",
                     help="skip the steps already done in --output (kept in its run.json)")
 parser.add_argument("--drop-raw", action="store_true",
-                    help="with --compose: delete each step's raw RGBA (.npy) and EXR once "
+                    help="with --compose: no raw RGBA (.npy) and each step's EXR deleted once "
                     "composed, keeping the composed image (a video's frames)")
 parser.add_argument("--cpu", action="store_true",
                     help="render and denoise on the CPU (the GPU left alone)")

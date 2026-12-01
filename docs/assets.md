@@ -207,10 +207,44 @@ that render, with their materials and packed textures as they are in the file (i
 lights are left out; textures it does not pack must sit where it says). `--resume` skips the
 steps already done in `--output` (an interrupted run goes on; the in-loop exposure starts again
 from the first new frame), `--cpu` renders and denoises on the CPU, leaving the GPU alone, and
-`--drop-raw` (with `--compose`) keeps only the composed images, deleting each step's raw RGBA
-(`.npy`, 14.7 MB at 1280 x 720) and EXR once composed. Keep the Principled BSDF: metallic foil (MLI) reflects the Earth through the world
-shader. The example writes 32-bit scene-linear EXR (view transform Standard); do not bake AgX
-or Filmic into the frames.
+`--drop-raw` (with `--compose`) keeps only the composed images: no raw RGBA (`.npy`, 14.7 MB
+at 1280 x 720) is written and each step's EXR is deleted once composed (`run.json` still lists
+the frames). Keep the Principled BSDF: metallic foil (MLI) reflects the Earth through the world
+shader. The example writes 32-bit scene-linear EXR (RLE, lossless; view transform Standard); do
+not bake AgX or Filmic into the frames.
+
+In the loop (`--compose`) the Earth is asked for when the step arrives, so the server renders it
+while Cycles renders the target; only the box the target's alpha covers is made straight and
+sent, the `.npy` is written in a thread, and the server writes the composed PNG behind its
+answer (`--compose-png`: before it). A new map of the Earth's light is copied into the world's
+image after the step's answer; Cycles' next render takes ~0.13 s more at 1080p, as after any
+change of the world (measured with the pixels changed in place, a new file and the strength
+alone: it is inside Cycles). `--timing` adds each stage's time (ms) to the answers.
+
+Faster settings, each approximate (compared by eye with Cycles at 32 samples over a sunlit, a
+low-Sun and an eclipse frame; 1080p, the step's median over 22 steps with the Earth composed,
+RTX 5080; the PSNR in the target's box of the composed 8-bit images):
+
+| | step | render | satellite's PSNR against 32 samples |
+|---|---|---|---|
+| Cycles, 128 samples (default) | 0.49 s | 0.40 s | 40–51 dB |
+| Cycles, 32 samples | 0.34–0.36 s | 0.24 s | (69–78 dB between two runs) |
+| Cycles, 16 / 8 / 4 samples | 0.31 / 0.31 / 0.28 s | 0.22 / 0.20 / 0.20 s | 36–51 / 33–49 / 30–46 dB |
+| `--render-box`, 32 / 8 samples | 0.14 / 0.11 s | 0.07 / 0.06 s | 50–53 / 33–47 dB |
+| `--engine eevee`, 16 / 64 samples | 0.23 / 0.32 s | 0.13 / 0.23 s | 31–49 / 29–50 dB |
+
+- **Samples.** OpenImageDenoise cleans what the samples leave: fewer samples, smoother thin
+  edges and textures (solar cells' grids). Below 32 the render barely shortens (the scene's
+  build, the denoiser and the read-back stay).
+- **`--render-box`** renders only the box the target's bounds project to (a margin of 8 pixels):
+  the same samples, the alpha identical, but the denoiser sees the box alone, ~4 % mean colour
+  difference on the target at 8 samples. The time follows the target's size in the frame.
+- **`--engine eevee`** (Blender's rasteriser): shadows from shadow maps, not traced rays; the
+  Earth's light (the world) casts no shadows and the metal reflects it from a probe of the world
+  (and the target's own parts in screen space); no multiple bounces. Largest differences when the
+  Earth's light dominates (eclipse, low Sun).
+- Cycles' persistent data (kept on: the scene is not rebuilt every frame) is worth ~0.9 s a step
+  at 1080p; adaptive sampling changes nothing measurable at 32 samples.
 
 ### MuJoCo
 
