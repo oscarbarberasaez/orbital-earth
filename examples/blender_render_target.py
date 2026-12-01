@@ -47,10 +47,10 @@ written in a thread while the server composes (on disk when the step is answered
 --drop-raw it is not written). The server writes the composed PNG behind its answer (complete
 when it appears, all of them before the run ends; --compose-png: before the step is answered). A
 new map of the Earth's light is copied into the world's image in place as soon as the server has
-made it, after the step's answer (before the next step arrives); Cycles' next render then takes
-~0.13 s more at 1080p, as after any change of the world (the world's sampling map, its light
-tree: measured, not the cause). --earth-quality realtime asks the server for its approximate
-Earth. --timing adds each stage's time to the answers.
+made it, after the step's answer (before the next step arrives); Cycles' next render rebuilds
+the world's importance map, kept at 256 x 128 (~5 ms; AUTOMATIC's 4096 x 2048 took ~0.13-0.2 s).
+--earth-quality realtime asks the server for its approximate Earth. --timing adds each stage's
+time to the answers.
 
 Faster, and approximate (measured against the default in the comparison the docs point to):
 --samples (the Cycles samples, denoised), --denoiser optix (NVIDIA's denoiser instead of
@@ -415,6 +415,14 @@ background = world.node_tree.nodes["Background"]
 background.inputs["Color"].default_value = (0.0, 0.0, 0.0, 1.0)
 if args.engine == "eevee" and hasattr(world, "probe_resolution"):
     world.probe_resolution = "1024"  # the Earth in the metal's reflections
+if args.engine == "cycles":
+    # the map Cycles samples the world's light by (its importance, rebuilt after each new map of
+    # the Earth's light): 256 x 128 instead of AUTOMATIC's, which for an image made in Blender
+    # (not loaded from a file) is 4096 x 2048: ~0.13-0.2 s on the render after each new map,
+    # against ~5 ms (measured). Where the light comes from is still sampled in proportion to it,
+    # on a coarser grid: the same light on average, the noise within it (the comparison's PSNR)
+    world.cycles.sampling_method = "MANUAL"
+    world.cycles.sample_map_resolution = 256
 
 
 # Cycles' result read in memory: its RenderEngine (the add-on's CyclesRender) wrapped so that,
