@@ -9,7 +9,7 @@ control.
             --globe ~/earth/globe --server-python ~/venv/bin/python --compose
 
 Everything after `--` is the engine's command line (any of the three examples, with
-`--steps -`); the engine is run as a subprocess (orbital_earth.client.EngineSession) and fed
+`--steps -`; with `--drop-raw` also `--timing`, whose target box stands in for the frame); the engine is run as a subprocess (orbital_earth.client.EngineSession) and fed
 one step at a time, each built from the answer to the previous one.
 """
 
@@ -39,6 +39,23 @@ def turn(axis, angle):
     k = np.asarray(axis, float) / np.linalg.norm(axis)
     kx = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
     return np.eye(3) + math.sin(angle) * kx + (1 - math.cos(angle)) * kx @ kx
+
+
+def target_centre(answer):
+    """The target's centre in the frame, (u, v) in pixels, or None when it is not in view: the
+    centroid of the frame's alpha, or, with no frame file (the engine run with --drop-raw), the
+    centre of the box it covers, which the engine sends in its timing (run it with --timing)."""
+    if answer.get("rgba"):
+        ys, xs = np.nonzero(np.load(answer["rgba"])[..., 3] > 0.5)
+        return (float(xs.mean()), float(ys.mean())) if len(xs) else None
+    box = (answer.get("timing") or {}).get("bbox")
+    if box is None:
+        raise SystemExit("the engine's answer has no frame file (--drop-raw) and no target box: "
+                         "run the engine with --timing too")
+    x0, y0, x1, y1 = box
+    if x1 <= x0 or y1 <= y0:
+        return None
+    return (x0 + x1 - 1) / 2, (y0 + y1 - 1) / 2
 
 
 def main():
@@ -74,11 +91,10 @@ def main():
         answer = session.render(d)
         t1 = time.perf_counter()
         # perception: the target's centroid in the frame; control: turn the camera towards it
-        alpha = np.load(answer["rgba"])[..., 3]
+        centre = target_centre(answer)
         t2 = time.perf_counter()
-        ys, xs = np.nonzero(alpha > 0.5)
-        if len(xs):
-            u, v = xs.mean(), ys.mean()
+        if centre is not None:
+            u, v = centre
             right = math.atan((u - K[0, 2]) / K[0, 0])  # the target's direction off the axis
             up = -math.atan((v - K[1, 2]) / K[1, 1])
             correction = correction @ turn([0, 1, 0], -a.gain * right) @ turn([1, 0, 0],
