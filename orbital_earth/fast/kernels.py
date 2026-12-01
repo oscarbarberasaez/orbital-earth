@@ -1387,20 +1387,16 @@ def march_step(geo: Geo, l1: Light, l2: Light, two: int, cl: Clouds, pt: Patch, 
     out1 = light1
     out2 = light2
     if w1 != 0.0 or w2 != 0.0:  # (the colour read only where it counts)
-        lat_s = wp.asin(wp.clamp(source[2] / R, -1.0, 1.0))
-        lon_s = wp.atan2(source[1], source[0])
-        w = float(0.0)
+        # the point's own coordinates and the patch's share there (the reference reads them
+        # back from the source point: the same up to rounding)
         fine = wp.vec3(0.0)
-        if pt.on != 0:
-            inside, lat_p, lon_p = patch_coords(pt, lat_s, lon_s)
-            w = patch_weight(pt, inside, lat_s, lon_s, footprint)
-            if w != 0.0:
-                fine = prefiltered(pt.colour, lat_p, lon_p, footprint * pt.scale)
+        if w_p != 0.0:
+            fine = prefiltered(pt.colour, lat_p, lon_p, footprint * pt.scale)
         colour = fine
-        if w != 1.0:  # (blended away where the patch's weight is 1)
-            colour = prefiltered(cl.colour, lat_s, lon_s, footprint) * cl.colour.scale
-            if w != 0.0:
-                colour = colour + w * (fine - colour)
+        if w_p != 1.0:  # (blended away where the patch's weight is 1)
+            colour = prefiltered(cl.colour, lat, lon, footprint) * cl.colour.scale
+            if w_p != 0.0:
+                colour = colour + w_p * (fine - colour)
         out1 = light1 + wp.cw_mul(w1 * colour, l1.k_rgb)
         if two != 0:
             out2 = light2 + wp.cw_mul(w2 * colour, l2.k_rgb)
