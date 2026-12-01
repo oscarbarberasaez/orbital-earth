@@ -218,37 +218,55 @@ shader. The example writes 32-bit scene-linear EXR (RLE, lossless; view transfor
 not bake AgX or Filmic into the frames.
 
 In the loop (`--compose`) the Earth is asked for when the step arrives, so the server renders it
-while Cycles renders the target; only the box the target's alpha covers is made straight and
-sent, the `.npy` is written in a thread, and the server writes the composed PNG behind its
-answer (`--compose-png`: before it). A new map of the Earth's light is copied into the world's
-image after the step's answer; Cycles' next render takes ~0.13 s more at 1080p, as after any
-change of the world (measured with the pixels changed in place, a new file and the strength
-alone: it is inside Cycles). `--timing` adds each stage's time (ms) to the answers.
+while Cycles renders the target; only the box the target's alpha covers is sent, premultiplied as
+Cycles renders it (the `.npy`, straight, is made and written in a thread), and the server writes
+the composed PNG behind its answer (`--compose-png`: before it). `--earth-quality realtime` asks
+the server for its approximate Earth (hidden behind Blender's render: the step does not change).
+A new map of the Earth's light is copied into the world's image after the step's answer;
+Cycles' next render takes ~0.13 s more at 1080p, as after any change of the world (measured with
+the pixels changed in place, a new file, the strength alone, the world's sampling map at 128 or
+none and without the light tree: it is inside Cycles). `--timing` adds each stage's time (ms) to
+the answers.
 
 Faster settings, each approximate (compared by eye with Cycles at 32 samples over a sunlit, a
 low-Sun and an eclipse frame; 1080p, the step's median over 22 steps with the Earth composed,
-RTX 5080; the PSNR in the target's box of the composed 8-bit images):
+all measured in one session on an RTX 5080; the PSNR in the target's box of the composed 8-bit
+images; two runs of the same setting differ by 69–78 dB):
 
-| | step | render | satellite's PSNR against 32 samples |
-|---|---|---|---|
-| Cycles, 128 samples (default) | 0.49 s | 0.40 s | 40–51 dB |
-| Cycles, 32 samples | 0.34–0.36 s | 0.24 s | (69–78 dB between two runs) |
-| Cycles, 16 / 8 / 4 samples | 0.31 / 0.31 / 0.28 s | 0.22 / 0.20 / 0.20 s | 36–51 / 33–49 / 30–46 dB |
-| `--render-box`, 32 / 8 samples | 0.14 / 0.11 s | 0.07 / 0.06 s | 50–53 / 33–47 dB |
-| `--engine eevee`, 16 / 64 samples | 0.23 / 0.32 s | 0.13 / 0.23 s | 31–49 / 29–50 dB |
+| | step | step, `--drop-raw` | render | satellite's PSNR against 32 samples |
+|---|---|---|---|---|
+| Cycles, 128 samples (default) | 0.29 s | | 0.26 s | 40–51 dB |
+| Cycles, 32 samples | 0.20 s | 0.18 s | 0.16 s | |
+| Cycles, 32, `--denoiser optix` | 0.16 s | 0.14 s | 0.12 s | 50–51 dB |
+| Cycles, 16 / 8 / 4 samples | 0.17 / 0.17 / 0.17 s | | 0.14 / 0.13 / 0.13 s | 36–51 / 33–49 / 30–46 dB |
+| Cycles, 16 / 8, `--denoiser optix` | 0.14 / 0.12 s | | 0.10 / 0.08 s | 36–49 / 32–48 dB |
+| `--render-box`, 32 samples | 0.09 s | 0.07 s | 0.05 s | 50–53 dB |
+| `--render-box`, 32, `--denoiser optix` | 0.08 s | 0.06 s | 0.05 s | 49–51 dB |
+| `--engine eevee`, 16 (default) / 8 samples | 0.10 / 0.09 s | 0.09 s | 0.06 / 0.05 s | 31–49 / 29–48 dB |
 
-- **Samples.** OpenImageDenoise cleans what the samples leave: fewer samples, smoother thin
-  edges and textures (solar cells' grids). Below 32 the render barely shortens (the scene's
-  build, the denoiser and the read-back stay).
+The step with the `.npy` waits for its writing (33 MB at 1080p, ~12 ms; 80–120 ms measured when
+other processes wrote to the same disk): `--drop-raw` for speed.
+
+- **Samples.** The denoiser cleans what the samples leave: fewer samples, smoother thin edges
+  and textures (solar cells' grids). Below 32 the render shortens little (the scene's sync, the
+  denoiser, the EXR stay: ~0.08 s with OptiX's).
+- **`--denoiser optix`** (NVIDIA's, on an OptiX GPU; OpenImageDenoise on the CPU): ~45 ms less
+  than OpenImageDenoise at 1080p; against 128 samples as close as OpenImageDenoise at 32
+  (40–52 dB), slightly different in the details.
 - **`--render-box`** renders only the box the target's bounds project to (a margin of 8 pixels):
   the same samples, the alpha identical, but the denoiser sees the box alone, ~4 % mean colour
   difference on the target at 8 samples. The time follows the target's size in the frame.
 - **`--engine eevee`** (Blender's rasteriser): shadows from shadow maps, not traced rays; the
   Earth's light (the world) casts no shadows and the metal reflects it from a probe of the world
   (and the target's own parts in screen space); no multiple bounces. Largest differences when the
-  Earth's light dominates (eclipse, low Sun).
-- Cycles' persistent data (kept on: the scene is not rebuilt every frame) is worth ~0.9 s a step
-  at 1080p; adaptive sampling changes nothing measurable at 32 samples.
+  Earth's light dominates (eclipse, low Sun). 16 samples by default: 64 look the same; most of its
+  render does not depend on them (8: 8 ms less).
+- Measured and left as they are: Cycles' persistent data (on: ~0.9 s a step without it), bounce
+  limits and an adaptive threshold of 0.02 (the same images and time), the albedo and normal
+  passes for the denoiser (~0.05 s less without them, the details softer: 46–51 dB), OpenImageIO's
+  read-back of the EXR (slower than Blender's), EEVEE's probe at 256, its shadows and its tracing
+  at half resolution (no faster) and EEVEE without ray tracing (~0.03 s less, the Earth's
+  reflections lost in eclipse).
 
 ### MuJoCo
 
