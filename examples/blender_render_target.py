@@ -672,26 +672,16 @@ def provenance():
             "raw_dropped": args.drop_raw}
 
 
-class EntriesWriter(RunWriter):
-    """--drop-raw: run.json's entries alone (the composed images are the frames: no .npy)."""
-
-    def add(self, name, utc, world_from_camera, rgba=None, frame=None, **extra):
-        entry = {"name": name, "utc": str(utc),
-                 "world_from_camera": np.asarray(world_from_camera).tolist(), **extra}
-        if frame is not None:
-            entry["world_to_ecef"] = frame.world_to_ecef.tolist()
-        self.frames.append(entry)
-        self._append(entry)
-
-
 # the steps: render each as it comes. The Earth is asked for as soon as a step's state is known
 # (the server renders it while Blender renders the target); the frame's .npy is written in a
 # thread while the server composes, and is on disk when the step is answered
-writer = (EntriesWriter if args.drop_raw else RunWriter)(
+# (--drop-raw: run.json's entries alone, the composed images are the frames: no .npy)
+writer = RunWriter(
     args.output, args.width, args.height, K, first.stage, engine=f"blender-{args.engine}",
     k_rgb=k_rgb, extra={"blender": bpy.app.version_string,
                         "asset": str(args.asset) if args.asset else "built-in",
-                        "provenance": provenance()}, background=True)  # fmt: skip
+                        "provenance": provenance()}, background=True,
+    arrays=not args.drop_raw)  # fmt: skip
 writer.frames = list(done)
 last, after = None, {}
 for step in steps:

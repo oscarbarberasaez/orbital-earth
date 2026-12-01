@@ -266,7 +266,8 @@ class RunWriter:
     again only when something before the entries changed (`extra`, `frames` replaced, the file
     changed by someone else). `background`: each frame's .npy written in a worker thread
     (the same file; `wait` for it before reading it, `close` at the end); the array given to
-    `add` is then kept until written: do not write into it."""
+    `add` is then kept until written: do not write into it. `arrays` False: run.json's entries
+    alone, no .npy (a run whose composed images are kept instead; `add`'s rgba unused)."""
 
     folder: Path
     width: int
@@ -278,6 +279,7 @@ class RunWriter:
     extra: dict = field(default_factory=dict)
     frames: list = field(default_factory=list)
     background: bool = False
+    arrays: bool = True
 
     def __post_init__(self):
         self.folder = Path(self.folder)
@@ -286,23 +288,26 @@ class RunWriter:
         self._disk = None  # what run.json holds: (frames list, count, head, tail, bytes)
         self._file = None  # run.json, kept open between frames
 
-    def add(self, name, utc, world_from_camera, rgba, frame=None, **extra):
-        """A frame: its linear radiance and alpha (H x W x 4; not premultiplied); `frame`: the
-        stage's StageFrame at this frame when it moves (else the run's); `extra`: more of the
-        frame's entry (JSON values)."""
-        rgba = np.asarray(rgba, np.float32)
-        if rgba.shape != (self.height, self.width, 4):
-            raise ValueError(f"frame {name}: {rgba.shape}, not ({self.height}, {self.width}, 4)")
-        path = self.folder / f"{name}.npy"
-        if not self.background:
-            np.save(path, rgba)
+    def add(self, name, utc, world_from_camera, rgba=None, frame=None, **extra):
+        """A frame: its linear radiance and alpha (H x W x 4; not premultiplied; unused without
+        `arrays`); `frame`: the stage's StageFrame at this frame when it moves (else the run's);
+        `extra`: more of the frame's entry (JSON values)."""
+        if self.arrays:
+            rgba = np.asarray(rgba, np.float32)
+            if rgba.shape != (self.height, self.width, 4):
+                raise ValueError(
+                    f"frame {name}: {rgba.shape}, not ({self.height}, {self.width}, 4)")
+            path = self.folder / f"{name}.npy"
+            if not self.background:
+                np.save(path, rgba)
         entry = {"name": name, "utc": str(utc),
                  "world_from_camera": np.asarray(world_from_camera).tolist(), **extra}
         if frame is not None:
             entry["world_to_ecef"] = frame.world_to_ecef.tolist()
         self.frames.append(entry)
         self._append(entry)
-        if self.background:  # after run.json: its few bytes not queued behind the frame's
+        # after run.json: its few bytes not queued behind the frame's
+        if self.arrays and self.background:
             self._check_writes()
             if self._pool is None:
                 from concurrent.futures import ThreadPoolExecutor

@@ -159,6 +159,23 @@ def test_frames_written_in_the_background_are_the_same_files(tmp_path):
         background.close()
 
 
+def test_a_run_of_entries_alone_has_the_same_run_json_and_no_arrays(tmp_path):
+    from orbital_earth.stage import RunWriter
+
+    K = np.eye(3)
+    frame0 = StageFrame.enu(0.0, 0.0, 400e3)
+    full = RunWriter(tmp_path / "full", 8, 6, K, frame0, engine="test")
+    alone = RunWriter(tmp_path / "alone", 8, 6, K, frame0, engine="test", background=True,
+                      arrays=False)  # fmt: skip
+    for i, (name, utc, pose, rgba, frame) in enumerate(_frames(8)):
+        full.add(name, utc, pose, rgba, frame=frame, gain=float(i))
+        alone.add(name, utc, pose, None if i % 2 else rgba, frame=frame, gain=float(i))
+        assert (tmp_path / "alone" / "run.json").read_bytes() == (
+            tmp_path / "full" / "run.json").read_bytes()
+    alone.close()
+    assert [f.name for f in (tmp_path / "alone").iterdir()] == ["run.json"]
+
+
 def test_the_circular_orbit_keeps_its_radius_and_closes_after_a_period():
     from orbital_earth.constants import GM
     from orbital_earth.frames import eci_to_ecef, geodetic_to_ecef
