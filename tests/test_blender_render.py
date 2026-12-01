@@ -245,8 +245,9 @@ def test_presets_set_the_render_and_options_still_override(tmp_path):
 
 
 def test_optix_denoiser_on_the_cpu_falls_back(tmp_path):
+    # OptiX's denoiser is the default: on the CPU (no OptiX device) OpenImageDenoise instead
     log = blender("--cpu", "--output", tmp_path / "run", "--steps", write_steps(tmp_path, 1),
-                  "--width", W, "--height", H, "--samples", 4, "--denoiser", "optix")
+                  "--width", W, "--height", H, "--samples", 4)
     assert "OpenImageDenoise instead" in log
     assert [r["name"] for r in answers(log)] == ["frame00000"]
     assert np.isfinite(np.load(tmp_path / "run" / "frame00000.npy")).all()

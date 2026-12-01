@@ -52,16 +52,17 @@ next step arrives); Cycles' next render rebuilds the world's importance map, kep
 (~5 ms; AUTOMATIC's 4096 x 2048 took ~0.13-0.2 s). --earth-quality realtime asks the server for
 its approximate Earth. --timing adds each stage's time to the answers.
 
-Faster, and approximate (measured against the default in the comparison the docs point to):
---samples (the Cycles samples, denoised), --denoiser optix (NVIDIA's denoiser instead of
-OpenImageDenoise), --render-box (only the box the target's bounds project to is rendered:
-Cycles' time, the denoiser's and the read-back's scale with it; the denoiser then sees the box
-alone), --render-scale 0.5 (the frame rendered at half the resolution, a quarter of the pixels,
-and the part the target covers upscaled to it: Catmull-Rom, premultiplied, the alpha with it;
-softer edges and texture) and --engine eevee (Blender's rasteriser: shadow maps instead of
-traced shadows, the Earth's light unshadowed and its reflections from a probe; drawn as the
-viewport draws it, off screen: the same image as its render, ~3 x faster at 1080p; its render,
-through an EXR, with --eevee-render).
+Cycles denoises with OptiX's denoiser where there is an OptiX GPU (NVIDIA's; --denoiser oidn:
+OpenImageDenoise, ~50 ms slower at 1080p, nearly the same image: 48-55 dB apart at 32 samples),
+else with OpenImageDenoise. Faster, and approximate (measured against the default in the
+comparison the docs point to): --samples (the Cycles samples, denoised), --render-box (only the
+box the target's bounds project to is rendered: Cycles' time, the denoiser's and the read-back's
+scale with it; the denoiser then sees the box alone), --render-scale 0.5 (the frame rendered at
+half the resolution, a quarter of the pixels, and the part the target covers upscaled to it:
+Catmull-Rom, premultiplied, the alpha with it; softer edges and texture) and --engine eevee
+(Blender's rasteriser: shadow maps instead of traced shadows, the Earth's light unshadowed and
+its reflections from a probe; drawn as the viewport draws it, off screen: the same image as its
+render, ~3 x faster at 1080p; its render, through an EXR, with --eevee-render).
 
 --preset sets these as a whole (each still overridden by its own option). Measured at 1920 x
 1080 over the tiled Earth, the median step (the satellite's PSNR against Cycles at 32 samples,
@@ -128,9 +129,10 @@ parser.add_argument("--samples", type=int,
                     "eevee (default 16: more change nothing visible, measured up to 64)")
 parser.add_argument("--engine", choices=("cycles", "eevee"), default="cycles",
                     help="eevee: Blender's rasteriser, faster and approximate (see above)")
-parser.add_argument("--denoiser", choices=("oidn", "optix"), default="oidn",
-                    help="Cycles' denoiser: OpenImageDenoise, or OptiX (an NVIDIA GPU's; faster, "
-                    "slightly different, see above; OpenImageDenoise on the CPU)")
+parser.add_argument("--denoiser", choices=("optix", "oidn"), default="optix",
+                    help="Cycles' denoiser: OptiX (an NVIDIA GPU's; OpenImageDenoise where there "
+                    "is none: the CPU, other GPUs) or OpenImageDenoise (slower, slightly "
+                    "different: see above)")
 parser.add_argument("--render-box", action="store_true",
                     help="render only the box the target's bounds cover in the frame (a margin "
                     "around): faster, the denoiser seeing the box alone (see above)")
@@ -188,12 +190,12 @@ parser.add_argument("--cpu", action="store_true",
                     help="render and denoise on the CPU (the GPU left alone)")
 # the render's settings as a whole (each still overridden by its own option)
 PRESETS = {"iterate": {"engine": "eevee", "samples": 8, "render_box": True},
-           "production": {"engine": "cycles", "samples": 128, "denoiser": "oidn",
+           "production": {"engine": "cycles", "samples": 128, "denoiser": "optix",
                           "render_box": False, "render_scale": 1.0}}  # fmt: skip
 parser.add_argument("--preset", choices=PRESETS,
                     help="iterate: fast, approximate (EEVEE drawn off screen, 8 samples, the "
-                    "target's box alone); production: the defaults (Cycles, 128 samples, "
-                    "OpenImageDenoise, the whole frame). See above")
+                    "target's box alone); production: the defaults (Cycles, 128 samples, OptiX's "
+                    "denoiser, the whole frame). See above")
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 preset = parser.parse_known_args(argv)[0].preset
 if preset:
@@ -228,14 +230,13 @@ if args.samples is None:
     args.samples = 16 if args.engine == "eevee" else 128
 scene.cycles.samples = args.samples
 scene.cycles.use_denoising = True
-scene.cycles.denoiser = "OPENIMAGEDENOISE"
-scene.cycles.denoising_use_gpu = not args.cpu  # OpenImageDenoise on the GPU: ~80 ms a frame at
-# 1080p (on the CPU: ~3 s); OptiX's: ~40 ms less (measured)
-if args.denoiser == "optix":
-    if scene.cycles.device == "GPU" and prefs.compute_device_type == "OPTIX":
-        scene.cycles.denoiser = "OPTIX"
-    else:
-        print("--denoiser optix needs an OptiX GPU: OpenImageDenoise instead", flush=True)
+# OptiX's denoiser (an NVIDIA GPU's): ~50 ms a 1080p frame less than OpenImageDenoise on the GPU
+# (~3 s on the CPU), the same look (measured); OpenImageDenoise where there is no OptiX device
+optix = scene.cycles.device == "GPU" and prefs.compute_device_type == "OPTIX"
+scene.cycles.denoiser = "OPTIX" if args.denoiser == "optix" and optix else "OPENIMAGEDENOISE"
+scene.cycles.denoising_use_gpu = not args.cpu
+if args.denoiser == "optix" and not optix and args.engine == "cycles":
+    print("OptiX's denoiser needs an OptiX GPU: OpenImageDenoise instead", flush=True)
 scene.render.use_persistent_data = True  # BVH, kernels and the world kept between frames
 scene.render.film_transparent = True  # the Earth is orbital-earth's: alpha 0 behind the target
 scene.render.resolution_x, scene.render.resolution_y = args.width, args.height
