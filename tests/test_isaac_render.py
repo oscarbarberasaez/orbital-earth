@@ -114,7 +114,7 @@ def test_each_capture_gives_the_steps_own_frame(tmp_path, options):
         assert capture["path"] == "direct"
         assert capture["latency"] == 2, capture  # Isaac's zero-delay settings
     if "--preset" in options:
-        assert capture["preset"] == "iterate" and capture["subframes"] == 4
+        assert capture["preset"] == "iterate" and capture["subframes"] == 2
     steps = [Step.from_dict(d, i) for i, d in enumerate(raw)]
     own, previous = [], []
     for before, step in zip([None, *steps[:-1]], steps, strict=True):
