@@ -30,18 +30,13 @@ class RealtimeOptions:
     read bilinearly from a table of the exact march at `air_u` impact parameters by `air_phi`
     azimuths over the range the frame sees, per end (the phase functions and the albedo applied
     per ray). `glow_table`: the night airglow read from a table of `glow_u` impact parameters
-    (it depends on nothing else). Both apply to `render` and `environment` above the air.
-    `early_exit`: the cloud march stops once a ray's transmittance is below it (kernels.
-    march_tail: the rest of its light dropped, the rest of its optical depth estimated from
-    the column it is in; 0: the whole march). Its default changes a frame by about 5e-4 of
-    white on average (about 10% at most, on a few cloud edges) and saves 1 to 2 ms at 1080p."""
+    (it depends on nothing else). Both apply to `render` and `environment` above the air."""
 
     air_table: bool = True
     air_u: int = 256
     air_phi: int = 64
     glow_table: bool = True
     glow_u: int = 1024
-    early_exit: float = 0.002
 
     @classmethod
     def of(cls, value):
@@ -649,8 +644,7 @@ class FastRenderer:
         wp, k = self.wp, self.k
         flag_geo, flag_rays = (geo, n_rays) if whole is None else whole
         stream = self._stream()
-        self.clouds.early_exit = (self.options.early_exit if self._quality == "realtime"
-                                  else self.early_exit)  # fmt: skip
+        self.clouds.early_exit = self.early_exit
         self.clouds.steps = int(self.renderer.globe.steps)  # (the globe's, set at any time)
         self._moon.zero_()
         if moon and moon_grid is None:

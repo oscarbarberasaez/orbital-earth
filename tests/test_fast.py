@@ -157,7 +157,7 @@ def test_the_realtime_air_tables_converge_to_the_march():
             assert scale > 0
             errors = []
             for u, phi in ((16, 8), (256, 64)):
-                fast.options = RealtimeOptions(air_u=u, air_phi=phi, glow_u=4 * u, early_exit=0)
+                fast.options = RealtimeOptions(air_u=u, air_phi=phi, glow_u=4 * u)
                 fast.quality = "realtime"
                 a = r.render(cam, WHEN, sun=sun, as_tensor=True).double()
                 assert torch.equal(a, r.render(cam, WHEN, sun=sun, as_tensor=True).double())
@@ -165,7 +165,7 @@ def test_the_realtime_air_tables_converge_to_the_march():
             assert errors[1] < 1e-3, (name, sun, errors)
             assert errors[1] < errors[0] or errors[0] < 1e-5, (name, sun, errors)
     low = Camera.over(10.0, -10.0, 60e3, 25.0, 15.0, 40, 30, 40.0)  # below the air's top
-    fast.options = RealtimeOptions(early_exit=0)
+    fast.options = RealtimeOptions()
     fast.quality = "exact"
     exact = r.render(low, WHEN, sun=SUN, as_tensor=True)
     fast.quality = "realtime"
@@ -185,31 +185,13 @@ def test_the_realtime_environment_reads_the_air_tables_near_the_march():
         fast.quality = "exact"
         exact = fast.environment(position, WHEN, width=64, sun=sun, as_tensor=True).double()
         fast.quality = "realtime"
-        fast.options = RealtimeOptions(early_exit=0)
+        fast.options = RealtimeOptions()
         table = fast.environment(position, WHEN, width=64, sun=sun, as_tensor=True).double()
-        fast.options = RealtimeOptions(air_table=False, glow_table=False, early_exit=0)
+        fast.options = RealtimeOptions(air_table=False, glow_table=False)
         assert torch.equal(exact, fast.environment(position, WHEN, width=64, sun=sun,
                                                    as_tensor=True).double())  # fmt: skip
         assert float((table - exact).abs().mean()) < 2e-3 * float(exact.mean()), sun
     fast.options = RealtimeOptions()
-
-
-@needs_warp
-def test_the_realtime_early_exit_stays_near_the_whole_march():
-    # quality "realtime" stops a ray's cloud march once its transmittance is below
-    # early_exit and estimates the rest of its optical depth: near the whole march
-    from orbital_earth.fast import RealtimeOptions
-
-    r = _renderer("cuda", backend="warp")
-    fast = r._fast
-    fast.quality = "realtime"
-    for name, cam in _views(64, 48).items():
-        fast.options = RealtimeOptions(early_exit=0)
-        whole = r.render(cam, WHEN, sun=SUN, as_tensor=True).double()
-        fast.options = RealtimeOptions()
-        cut = r.render(cam, WHEN, sun=SUN, as_tensor=True).double()
-        assert torch.isfinite(cut).all()
-        assert float((cut - whole).abs().mean()) < 2e-3 * float(whole.max()), name
 
 
 @pytest.mark.parametrize("backend", ["torch", "warp", "realtime"])
