@@ -64,8 +64,9 @@ parser.add_argument("--hfov-deg", type=float, default=50.0)
 parser.add_argument("--target-usd", help="a USD asset to use as the target (metres)")
 parser.add_argument("--sun-intensity", type=float, default=1000.0)
 parser.add_argument("--subframes", type=int, default=16,
-                    help="RTX subframes per capture (the real-time renderer: ~7.5 ms each at "
-                    "1080p on an RTX 5080; 16: 0.14 s a capture, 4: 0.06 s, 1: 0.035 s)")
+                    help="RTX subframes per capture (the real-time renderer, --capture direct: "
+                    "an app update each, ~4.5 ms at 1080p on an RTX 5080 nearly whatever the "
+                    "resolution, and 2 more until the last reaches the annotator)")
 parser.add_argument("--renderer", choices=("realtime", "pathtracing"), default="realtime",
                     help="realtime (default): RTX's real-time path tracer; pathtracing: its "
                     "reference path tracer (seconds a frame: a reference, not a loop)")
@@ -77,9 +78,11 @@ parser.add_argument("--aa", choices=("dlss", "dlaa", "taa", "fxaa", "none"), def
 parser.add_argument("--dlss-mode", choices=("performance", "balanced", "quality", "auto"),
                     default="performance",
                     help="DLSS's resolution (default performance, Isaac's: half a side)")
-parser.add_argument("--spp", type=int, default=32,
-                    help="--renderer pathtracing: samples a pixel per subframe (--subframes x "
-                    "--spp in all; its OptiX denoiser on)")
+parser.add_argument("--spp", type=int, default=None,
+                    help="samples a pixel per subframe: --renderer realtime (default 1; its "
+                    "/rtx/rtpt/spp: at 4 an update costs about as much as at 1 here, the fixed "
+                    "cost of a frame dominating) or pathtracing (default 32; --subframes x --spp "
+                    "in all, its OptiX denoiser on)")
 parser.add_argument("--capture-steps", choices=("auto", "1", "2"), default="auto",
                     help="Replicator updates per capture: 1 when the frame they give is the "
                     "step's own, 2 when it can still be the step before; auto (default): 1 if "
@@ -145,6 +148,8 @@ if args.compose and not args.globe:
     parser.error("--compose needs --globe")
 if args.renderer == "pathtracing":  # its accumulation is Replicator's (only that one measured)
     args.capture = "replicator"
+if args.spp is None:
+    args.spp = 32 if args.renderer == "pathtracing" else 1
 if args.drop_raw and not args.compose:
     parser.error("--drop-raw keeps only the composed images: it needs --compose")
 # the steps' stream and the answers, on the process's own standard input and output (Kit takes
@@ -409,7 +414,8 @@ else:
         "/rtx/rendermode": "RealTimePathTracing",
         "/rtx/post/aa/op": {"none": 0, "taa": 1, "fxaa": 2, "dlss": 3, "dlaa": 4}[args.aa],
         "/rtx/post/dlss/execMode": {"performance": 0, "balanced": 1, "quality": 2,
-                                    "auto": 3}[args.dlss_mode]}  # fmt: skip
+                                    "auto": 3}[args.dlss_mode],
+        "/rtx/rtpt/spp": args.spp}  # fmt: skip
 
 
 def render_settings():
@@ -803,7 +809,8 @@ writer = RunWriter(args.output, args.width, args.height, K, stage0, engine="isaa
                                          "switches": dome_switches},
                           "hdr": "HdrColor: linear RGB and alpha (zero-alpha background)",
                           "capture": {"subframes": args.subframes, "updates": capture_steps,
-                                      "path": args.capture, "latency": latency,
+                                      "spp": args.spp, "path": args.capture,
+                                      "latency": latency,
                                       "latency_trials": latency_needed,
                                       "renderer": args.renderer, "aa": args.aa,
                                       "dlss_mode": args.dlss_mode, "read": args.read,
