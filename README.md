@@ -289,8 +289,8 @@ step apart, from the day over North America through the dusk to the night over t
 | renderer | frames per second | median frame | p95 | worst frame |
 |---|---|---|---|---|
 | PyTorch (`--renderer exact`) | 1.9 | 496 ms | 897 ms | 1.50 s |
-| warp, exact (`--renderer fast`) | 18.7 | 46 ms | 69 ms | 0.70 s |
-| warp, realtime (`--renderer fast --quality realtime`) | 23.6 | 33 ms | 62 ms | 0.45 s |
+| warp, exact (`--renderer fast`) | 21.7 | 42 ms | 69 ms | 0.32 s |
+| warp, realtime (`--renderer fast --quality realtime`) | 27.2 | 28 ms | 61 ms | 0.36–0.40 s |
 
 The worst frames of the fast renderer wait for a patch whose assembly in its thread has not
 finished when the view leaves the current one.
