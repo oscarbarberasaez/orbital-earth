@@ -294,6 +294,7 @@ class EarthServer:
         - `profile`: the server's time per stage in the answer's "profile" (ms).
 
         Returns {"png": bytes or None, "rgb": array or None, "white", "out", ...}."""
+        t_in = time.perf_counter()
         if self.protocol < 2:  # a server of the first protocol: the whole frame, a PNG
             earth, bbox, reply, premultiplied = None, None, "png", False
         earth_ticket = self._earths.pop(earth, None) if earth is not None else None
@@ -339,8 +340,10 @@ class EarthServer:
         if earth_ticket is not None:
             self._collect(earth_ticket)  # its answer (an error there: rendered by compose)
         answer = self.wait(ticket)
-        if profile:  # and the client's: its request out, the answer back
-            answer["profile"] = {**answer.get("profile", {}), "client_send": 1e3 * (t1 - t0),
+        if profile:  # and the client's: the request made (its box cut, half floats), sent, the
+            # answer back
+            answer["profile"] = {**answer.get("profile", {}), "client_prep": 1e3 * (t0 - t_in),
+                                 "client_send": 1e3 * (t1 - t0),
                                  "client_wait": 1e3 * (time.perf_counter() - t1)}  # fmt: skip
         data = answer.pop("_payload", None)
         png = rgb = None
