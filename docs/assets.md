@@ -296,12 +296,26 @@ materials. Isaac's Kit takes over Python's standard streams: the example reads t
 writes its answers on the process's own, so `--steps -` works as with the others.
 
 A capture is one Replicator update of `--subframes` subframes (RTX's real-time path tracer,
-~7.5 ms a subframe at 1080p on an RTX 5080) when the stale-frame test at the start finds that
+~7 ms a subframe at 1080p on an RTX 5080) when the stale-frame test at the start finds that
 update's frame current (the target moved sideways, its alpha's box after one update against
 the settled one); otherwise two (`--capture-steps` forces either; DLAA at 1 subframe lags one
-update). `--aa` (dlss, Isaac's default, dlaa, taa, fxaa, none), `--dlss-mode` and
-`--renderer pathtracing` (a reference, seconds a frame) trade quality for time; `--timing`
-puts each step's stages in its answer.
+update). With one update every frame is checked as well: its alpha's box must have moved as
+the target's shapes' bounds, projected for the step and for the last frame, say it should; a
+box still where the last frame's was is a frame that lagged, and one more update is taken
+(recorded per frame as `updates`). At 1 subframe DLSS's frame lags on some steps even after
+the test passed; the check catches them. An update costs ~3 RTX frames more than its subframes
+(Replicator's own: ~20 ms at 1080p), which no setting removed.
+
+`--drop-raw` (with `--compose`) keeps only the composed images and `run.json`: no raw RGBA, and
+each step is answered without waiting for its files (all on disk before the run ends); without
+it every answered frame's `.npy` is on disk, so a run can be resumed from its answers. With it
+the frame is read on the GPU (`--read`, auto) and only its box is copied for the server.
+`--earth-quality exact|realtime` picks the server's estimator, and the maps of the Earth's light
+come as floats in the server's answer (`--no-environment-raw` reads their files). `--aa` (dlss,
+Isaac's default, dlaa, taa, fxaa, none), `--dlss-mode` and `--renderer pathtracing` (a
+reference, seconds a frame) trade quality for time; `--timing` puts each step's stages in its
+answer. Turning RTX's indirect diffuse light off, or DLSS for FXAA or none, saved nothing
+measurable at 1080p.
 
 ### Your own engine
 
@@ -370,7 +384,10 @@ composed. At 1080p with the Earth composed:
 
 Isaac's row is with two updates a capture. With one (the default when the stale-frame test
 passes) a 1080p step with the Earth composed at `--compose-scale 1` takes 0.17 s at 16
-subframes, 0.11 s at 8 and 0.09 s at 4 (the steps with a new map as the others).
+subframes, 0.12 s at 8, 0.09 s at 4 and 0.08 s at 2 (the steps with a new map as the others);
+with `--drop-raw`, 0.14, 0.10, 0.07, 0.05 and 0.045 s at 1 subframe (22 steps a second). At 1
+subframe the stale-frame test saw a lagging frame in 2 runs of 4, which then took two updates
+a capture (0.10 s with the raw frames).
 
 **Afterwards**, in an environment with orbital-earth and PyTorch:
 
