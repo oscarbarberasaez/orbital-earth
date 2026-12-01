@@ -35,22 +35,22 @@ written), keeping their entries in run.json, so an interrupted run goes on where
 (the in-loop exposure starts again from the first new frame's metering). --cpu renders and
 denoises on the CPU, leaving the GPU alone (a test while it is busy). --drop-raw (with
 --compose) keeps only the composed image of each step: its raw RGBA (.npy, 14.7 MB a frame at
-1280 x 720) is not written and its EXR is deleted once it is composed, for a video whose frames
-are the composed images (~1 MB each instead of ~16 MB).
+1280 x 720) is not written (nor, with EEVEE, its EXR kept), for a video whose frames are the
+composed images (~1 MB each instead of ~16 MB).
 
-Each step's time: with --compose the Earth is asked for as soon as the step's state is known (the
-server renders it while Blender renders the target); the frame is read back once (a 32-bit EXR,
-RLE: lossless and the fastest Blender writes), only the box its alpha covers is sent, the colour
-premultiplied as Cycles renders it, and the frame's .npy (the colour straight: divided by the
-alpha) is made and written in a thread while the server composes (on disk when the step is
-answered; with --drop-raw it is not written and the EXR is deleted). The server writes the
-composed PNG behind its answer (complete when it appears, all of them before the run ends;
---compose-png: before the step is answered). A new map of the Earth's light is copied into the
-world's image in place as soon as the server has made it, after the step's answer (before the
-next step arrives); Cycles' next render then takes ~0.13 s more at 1080p, as after any change
-of the world (the world's sampling map, its light tree: measured, not the cause).
---earth-quality realtime asks the server for its approximate Earth. --timing adds each stage's
-time to the answers.
+Each step's time: with --compose the Earth is asked for as soon as the step's state is known
+(the server renders it while Blender renders the target); the frame is read back once, Cycles'
+from its render result in memory (no file; EEVEE's through a 32-bit EXR, RLE: lossless and the
+fastest Blender writes), only the box its alpha covers is sent, the colour premultiplied as
+Cycles renders it, and the frame's .npy (the colour straight: divided by the alpha) is made and
+written in a thread while the server composes (on disk when the step is answered; with
+--drop-raw it is not written). The server writes the composed PNG behind its answer (complete
+when it appears, all of them before the run ends; --compose-png: before the step is answered). A
+new map of the Earth's light is copied into the world's image in place as soon as the server has
+made it, after the step's answer (before the next step arrives); Cycles' next render then takes
+~0.13 s more at 1080p, as after any change of the world (the world's sampling map, its light
+tree: measured, not the cause). --earth-quality realtime asks the server for its approximate
+Earth. --timing adds each stage's time to the answers.
 
 Faster, and approximate (measured against the default in the comparison the docs point to):
 --samples (the Cycles samples, denoised), --denoiser optix (NVIDIA's denoiser instead of
@@ -170,7 +170,7 @@ parser.add_argument("--check-earthshine", action="store_true",
 parser.add_argument("--resume", action="store_true",
                     help="skip the steps already done in --output (kept in its run.json)")
 parser.add_argument("--drop-raw", action="store_true",
-                    help="with --compose: no raw RGBA (.npy) and each step's EXR deleted once "
+                    help="with --compose: no raw RGBA (.npy) (EEVEE: each step's EXR deleted once "
                     "composed, keeping the composed image (a video's frames)")
 parser.add_argument("--cpu", action="store_true",
                     help="render and denoise on the CPU (the GPU left alone)")
@@ -417,8 +417,47 @@ if args.engine == "eevee" and hasattr(world, "probe_resolution"):
     world.probe_resolution = "1024"  # the Earth in the metal's reflections
 
 
-def read_exr(path):
-    """The RGBA of the EXR at `path` (float32, H x W x 4, rows bottom first)."""
+# Cycles' result read in memory: its RenderEngine (the add-on's CyclesRender) wrapped so that,
+# its render done, the result's combined pass is copied out (Blender keeps no render result
+# readable in background mode, and the compositor's Viewer stays empty there). The EXR's values
+# to the bit, without writing and reading it (measured: ~10 ms a 1080p box, ~30 the frame).
+KEPT = {"on": False}
+if args.engine == "cycles":
+    try:
+        import cycles
+
+        _cycles_render = cycles.CyclesRender.render
+
+        def _render_and_keep(self, depsgraph):
+            _cycles_render(self, depsgraph)
+            if KEPT["on"]:
+                result = self.get_result()
+                combined = result.layers[0].passes["Combined"]
+                pixels = np.empty(result.resolution_x * result.resolution_y * combined.channels,
+                                  np.float32)  # fmt: skip
+                combined.rect.foreach_get(pixels)
+                KEPT["rgba"] = pixels.reshape(result.resolution_y, result.resolution_x,
+                                              combined.channels)  # fmt: skip
+
+        cycles.CyclesRender.render = _render_and_keep
+        KEPT["on"] = True
+    except (ImportError, AttributeError) as error:
+        print("Cycles' result not readable in memory (the EXR instead):", error, flush=True)
+
+
+def render_pixels(path):
+    """Render the scene: its RGBA (float32, H x W x 4, rows bottom first; Cycles' colour
+    premultiplied, linear), Cycles' kept in memory, else (EEVEE; a Cycles that keeps none)
+    written to `path` (a 32-bit EXR) and read back."""
+    if KEPT["on"]:
+        KEPT.pop("rgba", None)
+        bpy.ops.render.render(write_still=False)
+        if "rgba" in KEPT:
+            return KEPT.pop("rgba")
+        KEPT["on"] = False
+        print("Cycles kept no result in memory: the EXR from now on", flush=True)
+    scene.render.filepath = str(path)
+    bpy.ops.render.render(write_still=True)
     image = bpy.data.images.load(str(path))
     w, h = image.size
     pixels = np.empty(w * h * 4, np.float32)
@@ -428,14 +467,12 @@ def read_exr(path):
 
 
 def render_rgba(path, width, height):
-    """Render to a 32-bit EXR and read it back: linear RGBA (H x W x 4, top row first), the
+    """Render (render_pixels) and read back: linear RGBA (H x W x 4, top row first), the
     colour unpremultiplied (Cycles stores it multiplied by the alpha)."""
-    scene.render.filepath = str(path)
     scene.render.resolution_x, scene.render.resolution_y = width, height
     scene.render.resolution_percentage = 100
     scene.render.use_border = scene.render.use_crop_to_border = False
-    bpy.ops.render.render(write_still=True)
-    rgba = read_exr(path)[::-1].copy()
+    rgba = render_pixels(path)[::-1].copy()
     alpha = rgba[..., 3:4]
     rgba[..., :3] = np.where(alpha > 1e-6, rgba[..., :3] / np.maximum(alpha, 1e-6), 0.0)
     return rgba
@@ -532,13 +569,13 @@ def upscale(rgba, k):
 
 
 def render_frame(path, box=None, times=None):
-    """A step's frame rendered to `path` (32-bit EXR; `box`: that part of the frame alone, the
-    EXR cropped to it) and read back: the premultiplied colour (Cycles') and alpha of the box its
-    alpha covers, rows top first, and that box in the frame (x0, y0, x1, y1); (None, (0, 0, 0,
-    0)) if nothing covers the frame. With --render-scale 1/k, rendered k x smaller (the box's
-    ends on multiples of k: target_box's) and the part its alpha covers upscaled. `times`
-    (a dict) gets the render's (with the EXR's writing), the read-back's and the crop's ms (with
-    the upscaling)."""
+    """A step's frame rendered (render_pixels: Cycles' in memory, else an EXR at `path`; `box`: that
+    part of the frame alone, cropped to it): the premultiplied colour (Cycles') and alpha of the
+    box its alpha covers, rows top first, and that box in the frame (x0, y0, x1, y1); (None, (0,
+    0, 0, 0)) if nothing covers the frame. With --render-scale 1/k, rendered k x smaller (the
+    box's ends on multiples of k: target_box's) and the part its alpha covers upscaled. `times`
+    (a dict) gets the render's (with the read-back), the size check's (`read`: kept for the
+    answers' keys) and the crop's ms (with the upscaling)."""
     t0 = time.perf_counter()
     width, height, k = args.width, args.height, SCALE
     r = scene.render
@@ -551,10 +588,8 @@ def render_frame(path, box=None, times=None):
         lw, lh = width // k, height // k
         r.border_min_x, r.border_max_x = (x0 // k + 0.5) / lw, (x1 // k + 0.5) / lw
         r.border_min_y, r.border_max_y = (lh - y1 // k + 0.5) / lh, (lh - y0 // k + 0.5) / lh
-    r.filepath = str(path)
-    bpy.ops.render.render(write_still=True)
+    rgba = render_pixels(path)  # rows bottom first
     t1 = time.perf_counter()
-    rgba = read_exr(path)  # rows bottom first
     h, w = rgba.shape[:2]
     if (w * k, h * k) != (x1 - x0, y1 - y0):
         raise RuntimeError(f"Blender rendered {w} x {h} for the box {box} at 1/{k}")
