@@ -136,6 +136,43 @@ def test_every_new_way_gives_the_first_protocols_frame(tmp_path, device):
         server.close()
 
 
+@pytest.mark.parametrize("device", DEVICES)
+def test_a_sequence_follows_the_metering_of_the_frame_before(device):
+    import math
+
+    sys.path.insert(0, str(TESTS))
+    from test_render import renderer
+
+    from orbital_earth.server import Session
+
+    r = renderer(device)
+    # a metering that follows the frame: the composition's mean (the target's gain changes it)
+    r.white = lambda radiance, camera, when, alpha=None, sun=None: 1e-3 + 10 * float(
+        radiance.float().mean())
+    camera = {"world_from_camera": POSE.tolist(), "K": K.tolist(), "width": WIDTH,
+              "height": HEIGHT, "world_to_ecef": STAGE.world_to_ecef.tolist()}  # fmt: skip
+    gains = [2.0, 0.25, 0.25, 4.0, 1.0]
+
+    def run(session, dts):
+        whites = []
+        for gain, dt in zip(gains, dts, strict=True):
+            req = {"op": "compose", "camera": camera, "utc": WHEN, "shape": [HEIGHT, WIDTH, 4],
+                   "dtype": "float32", "k_rgb": [0.5, 0.6, 0.7], "gain": gain, "sequence": "s",
+                   "dt": dt, "lag": 0.3, "scale": 1.0, "reply": "none"}  # fmt: skip
+            answer, _ = session.compose(req, bytearray(target().tobytes()))
+            whites.append(math.log2(answer["white"]))
+        return whites
+
+    metered = run(Session(r), [0.0] * len(gains))  # each frame alone: its own metering
+    k = 1 - math.exp(-0.1 / 0.3)
+    dts = [0.0] + [0.1] * (len(gains) - 1)
+    for previous, lagged in ((False, metered), (True, [metered[0]] + metered[:-1])):
+        expected = [metered[0]]
+        for m in lagged[1:]:
+            expected.append(expected[-1] + k * (m - expected[-1]))
+        assert run(Session(r, meter_previous=previous), dts) == pytest.approx(expected, abs=1e-9)
+
+
 def test_a_file_the_server_cannot_write_is_an_error_at_close(tmp_path):
     server = start(tmp_path)
     blocked = tmp_path / "not-a-folder"

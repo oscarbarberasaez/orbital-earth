@@ -18,7 +18,10 @@ Requests ("op"):
   engine's frame (its bytes after the request: linear RGBA of `shape` and `dtype`, float16 or
   float32, straight colour, in the engine's units k_rgb, raised by its gain), with the camera
   look and an automatic exposure that follows the sequence (sequence: a name, dt: s since its
-  last frame, lag: s). Answer: {"white"} and the 8-bit PNG's bytes. Optional (protocol 2):
+  last frame, lag: s). From a sequence's second frame on, the exposure follows the metering of
+  the frame before, made in a worker thread on its own CUDA stream while this frame is
+  finished (its waits for the GPU off the answer's path; one frame later in a lag of 0.3 s).
+  Answer: {"white"} and the 8-bit PNG's bytes. Optional (protocol 2):
 
   - "bbox": [x0, y0, x1, y1] (pixels, the ends excluded): the bytes are that box of the frame
     alone, the rest of the frame is the Earth (no bytes at all: the Earth alone);
@@ -254,10 +257,14 @@ class _Marks:
 class Session:
     """The requests of one client served by a renderer (`render.EarthRenderer`)."""
 
-    def __init__(self, renderer, keep_earths=4):
+    def __init__(self, renderer, keep_earths=4, meter_previous=True):
         import torch
 
         self.renderer = renderer
+        # a sequence's metering made aside, used by its next frame: key -> log2 white or a
+        # future of it (False: every frame metered in its own request)
+        self.meter_previous, self.metering = meter_previous, {}
+        self._meter_pool = self._meter_stream = None
         self.k_default = np.array(renderer.camera_model.k, np.float64)
         self.device = torch.device(getattr(renderer, "device", "cpu"))
         self.whites = {}
@@ -485,13 +492,21 @@ class Session:
                 composed[y0:y1, x0:x1], alpha[y0:y1, x0:x1] = over(earth[y0:y1, x0:x1], rgba)
         stages("compose")
         r = self.renderer
-        metered = math.log2(r.white(composed, camera, req["utc"], alpha))
         key = req.get("sequence", "")
         dt, lag = float(req.get("dt", 0.0)), float(req.get("lag", 0.3))
-        if key in self.whites and dt > 0 and lag > 0:
+        follow = key in self.whites and dt > 0 and lag > 0
+        previous = self.metering.pop(key, None) if follow and self.meter_previous else None
+        if previous is not None:  # the frame before's, made aside
+            metered = previous if isinstance(previous, float) else previous.result()
+        else:
+            metered = math.log2(r.white(composed, camera, req["utc"], alpha))
+        if follow:
             self.whites[key] += (1 - math.exp(-dt / lag)) * (metered - self.whites[key])
         else:
             self.whites[key] = metered
+        if self.meter_previous and lag > 0:  # for this sequence's next frame
+            self.metering[key] = (self._meter_aside(composed, camera, req["utc"], alpha)
+                                  if previous is not None else metered)  # fmt: skip
         stages("metering")
         srgb = r.to_srgb(composed, camera, req["utc"], alpha=alpha,
                          white=2.0 ** self.whites[key])  # fmt: skip
@@ -523,6 +538,32 @@ class Session:
         if stages.on:
             answer["profile"] = {"read": self.read_ms, **stages.times, **stages.extra}
         return answer, payload
+
+    def _meter_aside(self, composed, camera, utc, alpha):
+        """A future of log2 of the white of this composition, metered in a worker thread (on
+        its own CUDA stream, after the composition's work) while the request goes on."""
+        import torch
+
+        if self._meter_pool is None:
+            self._meter_pool = ThreadPoolExecutor(1, thread_name_prefix="metering")
+        ready = None
+        if composed.is_cuda:
+            if self._meter_stream is None:
+                self._meter_stream = torch.cuda.Stream(composed.device)
+            ready = torch.cuda.Event()
+            ready.record()
+
+        def meter():
+            with contextlib.ExitStack() as scope:
+                if ready is not None:
+                    scope.enter_context(torch.cuda.stream(self._meter_stream))
+                    self._meter_stream.wait_event(ready)
+                white = self.renderer.white(composed, camera, utc, alpha)
+                if ready is not None:  # its work done before the composition's memory is freed
+                    self._meter_stream.synchronize()
+                return math.log2(white)
+
+        return self._meter_pool.submit(meter)
 
     def tcp(self, req):
         """Move to a TCP connection (see the module's docstring)."""
