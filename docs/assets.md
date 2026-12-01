@@ -33,7 +33,7 @@ composed in the loop instead.
 | assets | glTF/GLB, OBJ, FBX, STL, USD, Alembic, .blend | MJCF (with its meshes), OBJ, STL | USD |
 | earthshine | world shader, exact (±0.4 %) | 7 lights + ambient fitted to each map (worst panel 8 %) | dome light (±2.5 %, RTX's diffuse; 8–14 % at sunset) |
 | output | linear float, EXR | 8 bits, linear (a gain per frame in the shadow) + depth | half float, `HdrColor` (a gain per frame in the shadow) |
-| time per step, 720p / 1080p, the Earth composed in the loop (RTX 5080, see §5) | 0.30 / 0.42 s (32 samples, denoised on the GPU) | 0.013 / 0.023 s (2 × 2 supersampled; colour, depth, segmentation) | 0.35 / 0.54 s (16 RTX subframes) |
+| time per step, 720p / 1080p, the Earth composed in the loop (RTX 5080, see §5) | 0.30 / 0.42 s (32 samples, denoised on the GPU) | 0.013 / 0.023 s (2 × 2 supersampled; colour, depth, segmentation) | 1080p: 0.044 s (`--preset iterate`, 2 RTX subframes), 0.10 s (`production`, 16) |
 
 ## 1. Steps: the simulation sends, the engine renders
 
@@ -359,22 +359,31 @@ The asset is referenced under the target prim, posed every step, in metres (set
 materials. Isaac's Kit takes over Python's standard streams: the example reads the steps and
 writes its answers on the process's own, so `--steps -` works as with the others.
 
-**Two presets.** `--preset iterate` is for iterating: 4 subframes of 4 samples, the server's
+**Two presets.** `--preset iterate` is for iterating: 2 subframes of 4 samples, the server's
 realtime Earth and, with `--compose`, `--drop-raw`. `--preset production` is for the images
 you keep: 16 subframes of 1 sample, the exact Earth and the raw frames on disk. Options given
 explicitly win over the preset. At 1080p with the Earth composed (`--compose-scale 1`, the
-tiled product behind; median of two runs each), against 64 subframes with DLAA (the satellite's
-box, three states of light):
+tiled product behind), on a 30 fps sequence (90 steps around a satellite turning 10°/s, 15 m
+away, `--drop-raw`: the step's median and 90th percentile), against 64 subframes with DLAA (the
+satellite's box, three states of light):
 
 | | step | fps | PSNR vs 64 subframes (high sun / low sun / eclipse) |
 |---|---|---|---|
-| `--preset iterate` | 0.091 s | 11.0 | 36.4 / 33.9 / 34.9 dB |
-| `--preset production` | 0.152 s | 6.6 | 40.6 / 34.8 / 35.7 dB |
+| `--preset iterate` | 0.043–0.045 s (p90 0.049–0.051 s) | 23 | 32.0 / 32.3 / 34.5 dB |
+| `--preset production` | 0.100 s (p90 0.110 s) | 10 | 40.3 / 34.8 / 35.4 dB |
+| `--preset iterate --compose-scale 0.5` | 0.034 s (p90 0.037 s) | 30 | 34.4 / 32.3 / 34.7 dB |
+| the same, `--subframes 1 --spp 8` | 0.031 s (p90 0.035 s) | 33 | 33.8 / 31.9 / 33.2 dB |
 
 The PSNR is scored on runs of the same settings with the raw frames on disk (the eclipse's
-satellite needs the HDR frame). RTX is stochastic: two runs of 64 subframes differ as well, so
-these compare settings rather than measure an error. `--subframes 2` with the iterate preset
-gives 0.068 s a step (14.7 fps) and 35.5 / 32.6 / 34.9 dB.
+satellite needs the HDR frame), on the examples' 5 fps trajectory; there the step varies more
+between runs (iterate 0.036–0.067 s, production 0.140 s: the server's work depends on how far
+the view moved). RTX is stochastic: two runs of 64 subframes differ as well (49 dB), and 2
+subframes right after a jump of the scene vary by ~3 dB between runs (the high sun's 32.0 dB
+here, 35.4 dB in another run), so these compare settings rather than measure an error.
+`--compose-scale 0.5`, the examples' default, traces the Earth at half its rays, which changes
+it by ~2 levels of 255. A frame right after a jump of the scene (the sequence's first step, a
+new state) lagged now and then, 1–3 a run at 1 subframe and once in 15 runs at 2, never along
+the 30 fps sequence: the check below took it again.
 
 **A capture** (`--capture direct`, the default) is `--subframes` updates of the app, a subframe
 of RTX's real-time path tracer each, and 2 updates more: the frame of an update reaches the
@@ -391,7 +400,14 @@ An update costs ~4.5 ms at 1080p on an RTX 5080, nearly the same at 540p, and no
 measured moved it (DLSS's modes, one bounce, no indirect diffuse light, no caches, eco mode).
 So a capture's floor is (subframes + 2) × ~4.5 ms and the read: ~28 ms at 4 subframes and
 ~83 ms at 16. In the loop, with the server's Earth rendered on the same GPU at the same time,
-the capture takes 44–49 ms at 4 subframes and 100–111 ms at 16. The app's own viewport is not rendered (it was a
+the capture takes 33–36 ms at 2 subframes, 43 ms at 4 and 91–111 ms at 16: each update
+5.5–7 ms, and the frame's first use on the GPU waits ~10 ms more behind the Earth's work (34–39
+ms of the GPU at `--compose-scale 1`, 11–14 ms at 0.5). The step is bound by the GPU's work as a
+whole. The latency of 2 updates holds while the updates follow one another; after the script
+waits, a frame can reach the annotator an update sooner. The updates after the subframes render
+the same scene, so the frame read is still the step's own; reading it instead during the next
+step's first updates (tried) gave some frames of the next step, and the next step's Earth then
+held up the composition: slower as well. The app's own viewport is not rendered (it was a
 second 1080p frame each update: 1.5–2 ms). `--spp` sets the samples a pixel per subframe
 (`/rtx/rtpt/spp`): 4 cost about as much as 1, and at 4 subframes give +1.5 dB against the
 reference; at 16 subframes they add nothing.
@@ -508,16 +524,24 @@ product behind (`--tiles`; medians, the RTX capture in brackets):
 | 16 subframes, `.npy` written | 0.196 s (0.157 s) | 0.152 s (0.112 s) |
 | 16 subframes, `--drop-raw` | 0.150 s (0.138 s) | 0.140 s (0.108 s) |
 | 4 subframes, `.npy` written | 0.107 s (0.065 s) | 0.091 s (0.048 s) |
-| 4 subframes, `--drop-raw` (now `--preset iterate`) | 0.090 s (0.068 s) | 0.091 s (0.044 s) |
+| 4 subframes, `--drop-raw` | 0.090 s (0.068 s) | 0.091 s (0.044 s) |
 
-At 4 subframes the step waits for the server as long as for RTX: after the frame, 21–33 ms
-for what is left of the Earth on the shared GPU and the composition, the exposure's metering
+With that server, at 4 subframes the step waited for the server as long as for RTX: after the
+frame, 21–33 ms for what was left of the Earth on the shared GPU and the composition, the
+exposure's metering
 (7–11 ms), the look and the PNG. The Earth at half its rays (`--compose-scale 0.5`) gave
 0.087 s. The example asks for the Earth as the step arrives, so it renders during the
 capture. Asking for it before the capture instead, so that the two do not share the GPU, or
 after the frame, left the 4-subframe step within the runs' noise (0.087–0.106 s against
 0.091–0.101 s; ±10 ms between equal runs). It lengthened the 16-subframe step by ~30 ms, where
 the Earth no longer hides behind the long capture.
+
+The server since (the Earth asked for ahead without the rays the target hid) composes a 30 fps
+sequence 7–9 ms after the frame. On the 90 steps above, `--drop-raw`: 16 subframes
+0.100–0.116 s, 4 subframes 0.052 s, 2 (`--preset iterate`) 0.043–0.048 s, of which the capture
+is 33–36 ms. At 2 subframes the Earth asked for before the capture gave 0.046 s, with it 0.047
+s and after the frame 0.059 s (the Earth's 21 ms then in series): it is still asked for as the
+step arrives.
 
 **Afterwards**, in an environment with orbital-earth and PyTorch:
 
