@@ -421,39 +421,47 @@ print("k_rgb of the light (HdrColor per unit albedo at normal incidence):", k_rg
 
 # --- the Earth's light: maps along the orbit, made when the sequence needs them --------------
 
-server, earth_light = None, None
-textures = args.output / "earthshine"
-if args.globe:
-    server = EarthServer.start(args.globe, args.server_python, vram=args.server_vram,
-                               tiles=args.tiles if args.compose else None)  # fmt: skip
-    earth_light = EarthLightLoop(server.environment, textures, args.environment_every,
-                                 args.environment_width,
-                                 start=server.environment_async)  # fmt: skip
-
-
-def dome_texture(path):
-    """A map of the server as a dome texture in the units of this light, and the light of the
-    brightest face it gives."""
-    scaled = read_hdr(path) * (k_rgb / np.array(server.k_rgb))[None, None, :].astype(np.float32)
-    out = path.with_name(path.stem + "-dome.hdr")
-    cv2.imwrite(str(out), np.ascontiguousarray(scaled[..., ::-1].astype(np.float32)))
-    return out.resolve(), brightest_face(scaled)
-
-
 FACES = np.array([[0, 0, -1], [1, 0, 0], [0, 1, 0], [-1, 0, 0], [0, -1, 0], [0, 0, 1],
                   [1, 0, -1], [0, 1, -1], [-1, 0, -1], [0, -1, -1]], float)  # fmt: skip
 FACES /= np.linalg.norm(FACES, axis=1, keepdims=True)
+_face_weights = {}
 
 
 def brightest_face(radiance):
     """The brightest light (per unit albedo, the light's units) a map gives a face facing the
-    Earth or the horizon: (1 / pi) max over FACES of the integral of L max(0, n.d) dOmega."""
+    Earth or the horizon: (1 / pi) max over FACES of the integral of L max(0, n.d) dOmega (the
+    weights of a map's size kept: one product a map)."""
     h, w = radiance.shape[:2]
-    dirs = latlong_directions(w)
-    el = np.arcsin(np.clip(dirs[..., 2], -1, 1))
-    d_omega = (np.pi / h) * (2 * np.pi / w) * np.cos(el)
-    flat = (radiance * d_omega[..., None]).reshape(-1, 3)
-    return float(((np.clip(dirs.reshape(-1, 3) @ FACES.T, 0, None).T @ flat) / np.pi).max())
+    weights = _face_weights.get((h, w))
+    if weights is None:
+        dirs = latlong_directions(w)
+        el = np.arcsin(np.clip(dirs[..., 2], -1, 1))
+        d_omega = (np.pi / h) * (2 * np.pi / w) * np.cos(el)
+        weights = np.clip(dirs.reshape(-1, 3) @ FACES.T, 0, None) * (d_omega.reshape(-1, 1)
+                                                                     / np.pi)  # fmt: skip
+        _face_weights[(h, w)] = weights
+    return float((weights.T @ radiance.reshape(-1, 3).astype(np.float64)).max())
+
+
+server, earth_light, dome_rgb = None, None, None
+textures = args.output / "earthshine"
+if args.globe:
+    server = EarthServer.start(args.globe, args.server_python, vram=args.server_vram,
+                               tiles=args.tiles if args.compose else None)  # fmt: skip
+    # the server's maps are in its units: in this light's, k_rgb / the server's per channel,
+    # given by the dome's colour and intensity (the server's file is the texture as it is)
+    dome_rgb = k_rgb / np.array(server.k_rgb, np.float64)
+
+    def dome_light(path, radiance):
+        """A map as the dome's texture (its path) and the light of the brightest face it
+        gives in this light's units; made in a thread as the map arrives (EarthLightLoop)."""
+        if radiance is None:  # OpenCV's reader: read_hdr's floats in 1/5 of the time
+            radiance = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)[..., ::-1]
+        return str(Path(path).resolve()), brightest_face(radiance * dome_rgb.astype(np.float32))
+
+    earth_light = EarthLightLoop(server.environment, textures, args.environment_every,
+                                 args.environment_width, start=server.environment_async,
+                                 prepare=dome_light, raw=args.environment_raw)  # fmt: skip
 
 
 def exposure_gain(sun, earth):
@@ -463,7 +471,7 @@ def exposure_gain(sun, earth):
     return float(np.clip(1.0 / budget, 1.0, max(args.max_gain, 1.0))) if budget > 0 else 1.0
 
 
-dome, per_unit, earthshine_check, load_updates = None, None, None, 0
+dome, per_unit, earthshine_check, load_updates, dome_switches = None, None, None, 0, []
 if earth_light:
     # the Earth's light as a dome light. Isaac maps a latlong texture with the horizontal
     # directions turned by 180 deg about the stage's Z from orbital-earth's layout (measured on
@@ -480,6 +488,7 @@ if earth_light:
     dome.GetPrim().CreateAttribute("visibleInPrimaryRay", Sdf.ValueTypeNames.Bool).Set(False)
     dome.CreateTextureFileAttr(str(uniform.resolve()))
     dome.CreateIntensityAttr(1000.0)
+    dome.CreateColorAttr(Gf.Vec3f(1.0, 1.0, 1.0))
     # the dome's radiance per unit of texture and intensity: the panel under a uniform dome,
     # turned away from the Sun (the Sun is never switched off: RTX can miss a light's intensity
     # set back to its value)
@@ -488,32 +497,44 @@ if earth_light:
     set_transform(plane.GetPrim(), away)
     set_transform(cal_cam.GetPrim(), look_at_gl(cal_centre - 3.0 * sun0, cal_centre, up=x0))
     per_unit = float(panel_radiance().mean() / ALBEDO / 1000.0 / UNIFORM_WEIGHT)
-    dome.GetIntensityAttr().Set(1.0 / per_unit)  # radiance per texel x intensity: 1
-    # how many updates RTX takes to light with a new texture: the panel (away from the Sun)
-    # under a uniform dome twice as bright, captured until it holds
-    double = textures / "dome-uniform-2.hdr"
-    cv2.imwrite(str(double), np.full((64, 128, 3), 2.0, np.float32))
-    capture(hdr_cal, 2)
-    dome.GetTextureFileAttr().Set(str(double.resolve()))
-    values = []
-    for _ in range(30):  # single updates, the panel read after each
-        rep.orchestrator.step(rt_subframes=1, delta_time=0.0)
-        values.append(float(read(hdr_cal)[h2 - 8 : h2 + 8, w2 - 8 : w2 + 8, :3].astype(
-            np.float64).mean()))
-    final = values[-1]
-    held = next(i for i in range(len(values))
-                if all(abs(v - final) <= 0.01 * abs(final) + 1e-9 for v in values[i:]))
-    load_updates = held + 2  # a margin
-    print(f"a new dome texture lights after {held + 1} updates (panel: {np.round(values, 5)})",
-          flush=True)  # fmt: skip
+    # from here the dome's texels are in the server's units: its colour and intensity per unit
+    # of gain bring them to this light's (RTX scales a dome's light by its colour per channel
+    # as by its texture: measured to 0.1 %)
+    dome_scale = float(dome_rgb.max())
+    dome.GetColorAttr().Set(Gf.Vec3f(*(float(c) for c in dome_rgb / dome_scale)))
+    dome.GetIntensityAttr().Set(dome_scale / per_unit)
+    # how many single updates a new texture needs before a capture lights the panel (away from
+    # the Sun) as it settles: uniform domes of the maps' size, a new file each time as the maps,
+    # alternately twice and once as bright, a capture of one update right after the switch
+    # against the settled panel; none when it is within 2 % twice in a row (measured on Isaac
+    # Sim 6.1, 1080p: 0.6 % at 16 or 4 subframes, 3 % at 1)
+    size = (args.environment_width // 2, args.environment_width, 3)
+
+    def switch_error(i, updates):
+        path = textures / f"dome-switch-{i}.hdr"
+        cv2.imwrite(str(path), np.full(size, 2.0 if i % 2 == 0 else 1.0, np.float32))
+        dome.GetTextureFileAttr().Set(str(path.resolve()))
+        for _ in range(updates):
+            rep.orchestrator.step(rt_subframes=1, delta_time=0.0)
+        once = capture(hdr_cal, 1)[h2 - 8 : h2 + 8, w2 - 8 : w2 + 8, :3].astype(np.float64)
+        return float(once.mean() / panel_radiance().mean() - 1)
+
+    panel_radiance()
+    for load_updates in range(9):
+        errors = [switch_error(2 * load_updates + k, load_updates) for k in (0, 1)]
+        dome_switches.append({"updates": load_updates, "errors": errors})
+        if max(abs(e) for e in errors) <= 0.02:
+            break
+    print(f"a new dome texture lights a capture after {load_updates} single updates "
+          f"(errors {dome_switches})", flush=True)  # fmt: skip
     # check: the panel facing the Earth (nadir) and each horizontal direction away from the Sun,
     # lit by the first map alone (with its gain), against the irradiance of the map, albedo E/pi
     first_map, new = earth_light.at(first)
-    first_texture, peak0 = dome_texture(first_map)
+    first_texture, peak0 = earth_light.prepared
     check_gain = exposure_gain(0.0, peak0)
-    dome.GetTextureFileAttr().Set(str(first_texture))
-    dome.GetIntensityAttr().Set(check_gain / per_unit)
-    env = cv2.imread(str(first_texture), cv2.IMREAD_UNCHANGED)[..., ::-1].astype(np.float64)
+    dome.GetTextureFileAttr().Set(first_texture)
+    dome.GetIntensityAttr().Set(check_gain * dome_scale / per_unit)
+    env = read_hdr(first_map).astype(np.float64) * dome_rgb  # in this light's units
     dirs = latlong_directions(env.shape[1])
     el = np.arcsin(np.clip(dirs[..., 2], -1, 1))
     d_omega = (np.pi / env.shape[0]) * (2 * np.pi / env.shape[1]) * np.cos(el)
@@ -571,7 +592,11 @@ if stale is False and capture_steps == 1:
 writer = RunWriter(args.output, args.width, args.height, K, stage0, engine="isaac-sim-rtx",
                    k_rgb=k_rgb.tolist(),
                    extra={"asset": args.target_usd or "built-in",
-                          "earthshine": {"dome_per_unit": per_unit, "check": earthshine_check},
+                          "earthshine": {"dome_per_unit": per_unit, "check": earthshine_check,
+                                         "dome_rgb": (dome_rgb.tolist() if dome_rgb is not None
+                                                      else None),
+                                         "load_updates": load_updates,
+                                         "switches": dome_switches},
                           "hdr": "HdrColor: linear RGB and alpha (zero-alpha background)",
                           "capture": {"subframes": args.subframes, "updates": capture_steps,
                                       "renderer": args.renderer, "aa": args.aa,
@@ -600,15 +625,15 @@ for step in steps:
     new = False
     if earth_light:  # the Earth's light for this step's state
         map_path, new = earth_light.at(step)
-        if new:
-            texture, earth_peak = dome_texture(map_path)
-            dome.GetTextureFileAttr().Set(str(texture))
+        if new:  # its texture and brightest face, made as it arrived
+            texture, earth_peak = earth_light.prepared
+            dome.GetTextureFileAttr().Set(texture)
     gain = exposure_gain(peak * float(k_rgb.max()), earth_peak)
     light.GetIntensityAttr().Set(args.sun_intensity * peak * gain)
     light.GetColorAttr().Set(Gf.Vec3f(*(float(c) for c in (shine / peak if peak > 0 else
                                                             np.ones(3)))))  # fmt: skip
     if earth_light:
-        dome.GetIntensityAttr().Set(gain / per_unit)
+        dome.GetIntensityAttr().Set(gain * dome_scale / per_unit)
         for _ in range(load_updates if new else 0):  # until RTX lights with the new texture
             rep.orchestrator.step(rt_subframes=1, delta_time=0.0)
     set_transform(target.GetPrim(), step.target_pose)
