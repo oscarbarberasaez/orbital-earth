@@ -83,6 +83,17 @@ parser.add_argument("--compose", action="store_true",
 parser.add_argument("--compose-scale", type=float, default=0.5,
                     help="the composed Earth's rays at this fraction of the resolution (0.5, "
                     "the recommended: 4 x fewer rays; 1: all)")
+parser.add_argument("--compose-png", action="store_true",
+                    help="the composed PNG written before the step is answered (its encoding, "
+                    "~20 ms at 1080p, then on every step's time); by default the server writes "
+                    "it behind the answer (complete when it appears; all of them before the "
+                    "run ends)")
+parser.add_argument("--environment-raw", action="store_true",
+                    help="ask the server for each map's floats in its answer (no .hdr read "
+                    "back; a server that cannot sends none and the file is read)")
+parser.add_argument("--timing", action="store_true",
+                    help="each step's answer carries the time of its stages (ms), the server's "
+                    "too")
 parser.add_argument("--max-gain", type=float, default=1e8,
                     help="the largest gain on a step's lights in the Earth's shadow (1: none)")
 args = parser.parse_args()
@@ -92,6 +103,8 @@ if args.compose and not args.globe:
 # over Python's sys.stdin and sys.stdout once started)
 import io  # noqa: E402
 import os  # noqa: E402
+import time  # noqa: E402
+from concurrent.futures import ThreadPoolExecutor  # noqa: E402
 
 _steps_in = (io.TextIOWrapper(os.fdopen(os.dup(0), "rb"), encoding="utf-8")
              if args.steps == "-" else args.steps)  # fmt: skip
@@ -107,7 +120,7 @@ import omni.replicator.core as rep  # noqa: E402
 import omni.usd  # noqa: E402
 from pxr import Gf, Sdf, UsdGeom, UsdLux, UsdShade  # noqa: E402
 
-from orbital_earth.client import EarthLightLoop, EarthServer  # noqa: E402
+from orbital_earth.client import EarthLightLoop, EarthServer, covered_box  # noqa: E402
 from orbital_earth.eclipse import sunlight_approx  # noqa: E402
 from orbital_earth.frames import latlong_directions  # noqa: E402
 from orbital_earth.stage import RunWriter, look_at_gl, read_hdr  # noqa: E402
@@ -153,16 +166,18 @@ def facing(z):
 
 
 def read(annotator):
-    """The annotator's current HdrColor (H, W, 4) float32."""
+    """The annotator's current HdrColor (H, W, 4), half floats as RTX gives them."""
     data = annotator.get_data()
     data = np.asarray(data["data"] if isinstance(data, dict) else data)
     if data.ndim == 1 and data.dtype == np.uint8:  # a raw buffer of half floats
         data = data.view(np.float16)
-    return data.reshape(args.height, args.width, -1).astype(np.float32)
+    return data.reshape(args.height, args.width, -1)
 
 
 def capture(annotator):
-    """One RTX capture of an HdrColor annotator as (H, W, 4) float32 (linear RGB, alpha)."""
+    """One RTX capture of an HdrColor annotator as (H, W, 4) half floats (linear RGB, alpha;
+    kept in half floats: the server takes them so, the run's .npy is written in float32 off the
+    step)."""
     for _ in range(20):  # a new render product needs a few updates before it has data
         rep.orchestrator.step(rt_subframes=args.subframes, delta_time=0.0)
         data = annotator.get_data()
@@ -175,11 +190,7 @@ def capture(annotator):
         raise RuntimeError("the HdrColor annotator returned no data")
     # one more update: the first data after a change of the scene can still be the previous one
     rep.orchestrator.step(rt_subframes=args.subframes, delta_time=0.0)
-    data = annotator.get_data()
-    data = np.asarray(data["data"] if isinstance(data, dict) else data)
-    if data.ndim == 1 and data.dtype == np.uint8:  # a raw buffer of half floats
-        data = data.view(np.float16)
-    return data.reshape(args.height, args.width, -1).astype(np.float32)
+    return read(annotator)
 
 
 def transparent(render_product):
@@ -316,7 +327,8 @@ def panel_radiance(tolerance=0.01, tries=40, settle=1):
     last = None
     for i in range(tries):
         data = capture(hdr_cal)
-        value = data[h2 - 8 : h2 + 8, w2 - 8 : w2 + 8, :3].reshape(-1, 3).mean(axis=0)
+        value = data[h2 - 8 : h2 + 8, w2 - 8 : w2 + 8, :3].astype(np.float64).reshape(-1, 3)
+        value = value.mean(axis=0)
         agree = last is not None and np.all(np.abs(value - last) <= tolerance * np.abs(last)
                                             + 1e-9)  # fmt: skip
         if agree and i + 1 >= settle:
@@ -408,7 +420,8 @@ if earth_light:
     values = []
     for _ in range(30):  # single updates, the panel read after each
         rep.orchestrator.step(rt_subframes=1, delta_time=0.0)
-        values.append(float(read(hdr_cal)[h2 - 8 : h2 + 8, w2 - 8 : w2 + 8, :3].mean()))
+        values.append(float(read(hdr_cal)[h2 - 8 : h2 + 8, w2 - 8 : w2 + 8, :3].astype(
+            np.float64).mean()))
     final = values[-1]
     held = next(i for i in range(len(values))
                 if all(abs(v - final) <= 0.01 * abs(final) + 1e-9 for v in values[i:]))
@@ -455,6 +468,9 @@ hdr_cal.detach([rp_cal])
 rp_cal.destroy()
 
 # --- the steps: render each as it comes --------------------------------------------------
+# The Earth is asked for as soon as a step's state is known (the server renders it while RTX
+# renders the target); the frame's files are written in a thread while the server composes the
+# box its alpha covers, and are on disk when the step is answered
 
 rp = rep.create.render_product("/World/Camera", (args.width, args.height))
 transparent(rp)
@@ -464,11 +480,19 @@ writer = RunWriter(args.output, args.width, args.height, K, stage0, engine="isaa
                    k_rgb=k_rgb.tolist(),
                    extra={"asset": args.target_usd or "built-in",
                           "earthshine": {"dome_per_unit": per_unit, "check": earthshine_check},
-                          "hdr": "HdrColor: linear RGB and alpha (zero-alpha background)"})
+                          "hdr": "HdrColor: linear RGB and alpha (zero-alpha background)"},
+                   background=True)  # fmt: skip
+files = ThreadPoolExecutor(1)  # the frame's float32 copy and its writing, in order
 # the first step's map is the check's, already on the dome
 earth_peak, map_path, last = (peak0, first_map, None) if earth_light else (0.0, None, None)
 for step in steps:
+    t0 = time.perf_counter()
+    times = {}
     stage, when = step.stage, step.when
+    earth = None
+    if args.compose and server:  # rendered by the server while RTX renders
+        earth = server.earth(step.world_from_camera, K, args.width, args.height, stage,
+                             step.utc, scale=args.compose_scale)  # fmt: skip
     # the Sun along the ephemeris, dimmed and reddened by the Earth's shadow
     sun = stage.sun(when)
     set_transform(light.GetPrim(), facing(sun))
@@ -490,25 +514,46 @@ for step in steps:
             rep.orchestrator.step(rt_subframes=1, delta_time=0.0)
     set_transform(target.GetPrim(), step.target_pose)
     set_transform(main_cam.GetPrim(), step.world_from_camera)
+    t1 = time.perf_counter()
     rgba = capture(hdr)
-    writer.add(step.name, step.utc, step.world_from_camera, rgba, frame=stage,
-               target_quaternion_wxyz=step.raw["target"].get("quaternion_wxyz"),
-               sunlight_rgb=shine.round(6).tolist(), gain=gain, earthshine_peak=earth_peak,
-               earthshine=str(map_path) if map_path else None)
+    t2 = time.perf_counter()
+    box = covered_box(rgba)
+    written = files.submit(
+        writer.add, step.name, step.utc, step.world_from_camera, rgba, frame=stage,
+        target_quaternion_wxyz=step.raw["target"].get("quaternion_wxyz"),
+        sunlight_rgb=shine.round(6).tolist(), gain=gain, earthshine_peak=earth_peak,
+        earthshine=str(map_path) if map_path else None)  # fmt: skip
     answer = {"name": step.name, "rgba": str(args.output / f"{step.name}.npy"),
               "k_rgb": k_rgb.tolist(), "gain": gain, "sunlight_rgb": shine.round(6).tolist()}
+    t3 = time.perf_counter()
     if args.compose and server:
         dt = (when - last).total_seconds() if last else 0.0
-        answer["composed"] = server.compose(
+        composed = server.compose(
             step.world_from_camera, K, args.width, args.height, stage, step.utc, rgba,
             k_rgb, args.output / "composed" / f"{step.name}.png", gain=gain, dt=dt,
-            scale=args.compose_scale)["out"]
+            scale=args.compose_scale, earth=earth, bbox=box,
+            reply="png" if args.compose_png else "none", profile=args.timing)  # fmt: skip
+        answer["composed"] = composed["out"]
+        if args.timing:
+            times["server"] = composed.get("profile")
+    t4 = time.perf_counter()
+    written.result()
+    writer.wait(step.name)  # the frame's files on disk before it is answered
     last = when
+    if args.timing:
+        t5 = time.perf_counter()
+        times.update(lights=1e3 * (t1 - t0), frame=1e3 * (t2 - t1), files=1e3 * (t3 - t2),
+                     compose=1e3 * (t4 - t3), files_wait=1e3 * (t5 - t4),
+                     step=1e3 * (t5 - t0), bbox=list(box), new_map=bool(new))  # fmt: skip
+        answer["timing"] = {k: round(v, 2) if isinstance(v, float) else v
+                            for k, v in times.items()}  # fmt: skip
     reply(stream=_replies, **answer)
     print(f"{step.name} {step.utc} sunlight {shine.round(3)} earthshine {earth_peak:.3g} gain "
-          f"{gain:.3g} alpha {float(rgba[..., 3].mean()):.3f}", flush=True)  # fmt: skip
+          f"{gain:.3g} box {box}", flush=True)  # fmt: skip
+writer.close()
+files.shutdown()
 if server:
     earth_light.close()
-    server.close()
+    server.close()  # once the composed images are all written
 print("written", args.output, flush=True)
 app.close()
