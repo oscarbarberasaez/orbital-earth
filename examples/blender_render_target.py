@@ -40,8 +40,7 @@ are the composed images (~1 MB each instead of ~16 MB).
 
 Each step's time: with --compose the Earth is asked for as soon as the step's state is known (the
 server renders it while Blender renders the target); the frame is read back once (a 32-bit EXR,
-RLE: lossless and the fastest Blender writes; a box's through the OpenEXR module Blender ships,
-2-4 x faster than its image loader), only the box its alpha covers is sent, the colour
+RLE: lossless and the fastest Blender writes), only the box its alpha covers is sent, the colour
 premultiplied as Cycles renders it, and the frame's .npy (the colour straight: divided by the
 alpha) is made and written in a thread while the server composes (on disk when the step is
 answered; with --drop-raw it is not written and the EXR is deleted). The server writes the
@@ -81,11 +80,6 @@ from pathlib import Path
 import bpy
 import numpy as np
 from mathutils import Matrix, Vector
-
-try:
-    import OpenEXR  # Blender's own (5.x ships it): small EXRs read faster than its loader
-except ImportError:
-    OpenEXR = None
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -410,35 +404,18 @@ if args.engine == "eevee" and hasattr(world, "probe_resolution"):
     world.probe_resolution = "1024"  # the Earth in the metal's reflections
 
 
-DIRECT_READ_PIXELS = 1 << 19  # below: the OpenEXR module reads the EXR (measured faster)
-
-
-def read_exr(path, size):
-    """The RGBA of the EXR at `path` (float32, H x W x 4, rows bottom first as Blender's loader
-    gives them), `size` its pixel count: through the OpenEXR module Blender ships when it is
-    small (a box: ~2-4 x faster than the loader, which costs ~6 ms whatever the size), else
-    Blender's loader (faster on a whole 1080p frame); the same values to the bit (measured)."""
-    if OpenEXR is not None and size <= DIRECT_READ_PIXELS:
-        parts = OpenEXR.File(str(path), separate_channels=True).channels()
-        rgba = np.stack([parts[c].pixels for c in "RGBA"], axis=-1)
-        return rgba[::-1].astype(np.float32, copy=False)
-    image = bpy.data.images.load(str(path))
-    w, h = image.size
-    pixels = np.empty(w * h * 4, np.float32)
-    image.pixels.foreach_get(pixels)
-    bpy.data.images.remove(image)
-    return pixels.reshape(h, w, 4)
-
-
 def render_rgba(path, width, height):
     """Render to a 32-bit EXR and read it back: linear RGBA (H x W x 4, top row first), the
     colour unpremultiplied (Cycles stores it multiplied by the alpha)."""
     scene.render.filepath = str(path)
     scene.render.resolution_x, scene.render.resolution_y = width, height
-    scene.render.resolution_percentage = 100
     scene.render.use_border = scene.render.use_crop_to_border = False
     bpy.ops.render.render(write_still=True)
-    rgba = read_exr(path, width * height)[::-1].copy()
+    image = bpy.data.images.load(str(path))
+    pixels = np.empty(width * height * 4, np.float32)
+    image.pixels.foreach_get(pixels)
+    bpy.data.images.remove(image)
+    rgba = pixels.reshape(height, width, 4)[::-1].copy()
     alpha = rgba[..., 3:4]
     rgba[..., :3] = np.where(alpha > 1e-6, rgba[..., :3] / np.maximum(alpha, 1e-6), 0.0)
     return rgba
@@ -510,11 +487,15 @@ def render_frame(path, box=None, times=None):
     r.filepath = str(path)
     bpy.ops.render.render(write_still=True)
     t1 = time.perf_counter()
-    rgba = read_exr(path, (x1 - x0) * (y1 - y0))  # rows bottom first
-    h, w = rgba.shape[:2]
+    image = bpy.data.images.load(str(path))
+    w, h = image.size
     if (w, h) != (x1 - x0, y1 - y0):
         raise RuntimeError(f"Blender rendered {w} x {h} for the box {box}")
+    pixels = np.empty(w * h * 4, np.float32)
+    image.pixels.foreach_get(pixels)
+    bpy.data.images.remove(image)
     t2 = time.perf_counter()
+    rgba = pixels.reshape(h, w, 4)  # rows bottom first
     covered = rgba[..., 3] > 0
     rows, cols = np.flatnonzero(covered.any(axis=1)), np.flatnonzero(covered.any(axis=0))
     if not len(rows):
