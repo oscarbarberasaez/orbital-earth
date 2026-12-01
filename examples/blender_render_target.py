@@ -40,14 +40,16 @@ are the composed images (~1 MB each instead of ~16 MB).
 
 Each step's time: with --compose the Earth is asked for as soon as the step's state is known (the
 server renders it while Blender renders the target); the frame is read back once (a 32-bit EXR,
-RLE: lossless and the fastest Blender writes), only the box its alpha covers is made straight
-(divided by the alpha) and sent, and the frame's .npy is written in a thread while the server
-composes (on disk when the step is answered; with --drop-raw it is not written and the EXR is
-deleted). The server writes the composed PNG behind its answer (complete when it appears, all of
-them before the run ends; --compose-png: before the step is answered). A new map of the Earth's
-light is copied into the world's image in place as soon as the server has made it, after the
-step's answer (before the next step arrives); Cycles' next render then takes ~0.13 s more at
-1080p, as after any change of the world. --timing adds each stage's time to the answers.
+RLE: lossless and the fastest Blender writes), only the box its alpha covers is sent, the colour
+premultiplied as Cycles renders it, and the frame's .npy (the colour straight: divided by the
+alpha) is made and written in a thread while the server composes (on disk when the step is
+answered; with --drop-raw it is not written and the EXR is deleted). The server writes the
+composed PNG behind its answer (complete when it appears, all of them before the run ends;
+--compose-png: before the step is answered). A new map of the Earth's light is copied into the
+world's image in place as soon as the server has made it, after the step's answer (before the
+next step arrives); Cycles' next render then takes ~0.13 s more at 1080p, as after any change
+of the world. --earth-quality realtime asks the server for its approximate Earth. --timing
+adds each stage's time to the answers.
 
 Faster, and approximate (measured against the default in the comparison the docs point to):
 --samples (the Cycles samples, denoised by OpenImageDenoise), --render-box (only the box the
@@ -70,6 +72,7 @@ import math
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import bpy
@@ -443,13 +446,20 @@ def target_box(width, height):
     return x0, y0, x1, y1
 
 
+def straight(crop):
+    """The colour divided by the alpha (as render_rgba does, to the bit), in a copy."""
+    crop = crop.copy()
+    alpha = crop[..., 3:4]
+    crop[..., :3] = np.where(alpha > 1e-6, crop[..., :3] / np.maximum(alpha, 1e-6), 0.0)
+    return crop
+
+
 def render_frame(path, box=None, times=None):
     """A step's frame rendered to `path` (32-bit EXR; `box`: that part of the frame alone, the
-    EXR cropped to it) and read back: the straight colour and alpha (the colour divided by the
-    alpha as render_rgba does, to the bit) of the box its alpha covers, rows top first, and that
-    box in the frame (x0, y0, x1, y1); (None, (0, 0, 0, 0)) if nothing covers the frame.
-    `times` (a dict) gets the render's (with the EXR's writing), the read-back's and the
-    division's ms."""
+    EXR cropped to it) and read back: the premultiplied colour (Cycles') and alpha of the box its
+    alpha covers, rows top first, and that box in the frame (x0, y0, x1, y1); (None, (0, 0, 0,
+    0)) if nothing covers the frame. `times` (a dict) gets the render's (with the EXR's
+    writing), the read-back's and the crop's ms."""
     t0 = time.perf_counter()
     width, height = args.width, args.height
     r = scene.render
@@ -476,15 +486,13 @@ def render_frame(path, box=None, times=None):
     rows, cols = np.flatnonzero(covered.any(axis=1)), np.flatnonzero(covered.any(axis=0))
     if not len(rows):
         if times is not None:
-            times.update(render=1e3 * (t1 - t0), read=1e3 * (t2 - t1), straight=0.0)
+            times.update(render=1e3 * (t1 - t0), read=1e3 * (t2 - t1), crop=0.0)
         return None, (0, 0, 0, 0)
     r0, r1, c0, c1 = int(rows[0]), int(rows[-1]) + 1, int(cols[0]), int(cols[-1]) + 1
     crop = rgba[r0:r1, c0:c1][::-1].copy()
-    alpha = crop[..., 3:4]
-    crop[..., :3] = np.where(alpha > 1e-6, crop[..., :3] / np.maximum(alpha, 1e-6), 0.0)
     if times is not None:
         times.update(render=1e3 * (t1 - t0), read=1e3 * (t2 - t1),
-                     straight=1e3 * (time.perf_counter() - t2))  # fmt: skip
+                     crop=1e3 * (time.perf_counter() - t2))  # fmt: skip
     return crop, (x0 + c0, y0 + h - r1, x0 + c1, y0 + h - r0)
 
 
@@ -677,16 +685,28 @@ def provenance():
 
 
 # the steps: render each as it comes. The Earth is asked for as soon as a step's state is known
-# (the server renders it while Blender renders the target); the frame's .npy is written in a
-# thread while the server composes, and is on disk when the step is answered
-# (--drop-raw: run.json's entries alone, the composed images are the frames: no .npy)
+# (the server renders it while Blender renders the target) and the frame's box goes to it
+# premultiplied, as Cycles renders it; the frame's .npy (the colour straight) is made and
+# written in a thread while the server composes, and is on disk when the step is answered
+# (--drop-raw: none, the composed images are the frames). The writer keeps run.json's entries.
 writer = RunWriter(
     args.output, args.width, args.height, K, first.stage, engine=f"blender-{args.engine}",
     k_rgb=k_rgb, extra={"blender": bpy.app.version_string,
                         "asset": str(args.asset) if args.asset else "built-in",
-                        "provenance": provenance()}, background=True,
-    arrays=not args.drop_raw)  # fmt: skip
+                        "provenance": provenance()}, arrays=False)  # fmt: skip
 writer.frames = list(done)
+raw_files = ThreadPoolExecutor(1, thread_name_prefix="frames")
+
+
+def write_frame(path, crop, covered):
+    """The step's .npy: the whole frame, the colour straight, nothing outside the box."""
+    rgba = np.zeros((args.height, args.width, 4), np.float32)
+    if crop is not None:
+        x0, y0, x1, y1 = covered
+        rgba[y0:y1, x0:x1] = straight(crop)
+    np.save(path, rgba)
+
+
 last, after = None, {}
 for step in steps:
     t0 = time.perf_counter()
@@ -717,13 +737,9 @@ for step in steps:
     exr = work / f"{step.name}.exr"
     rgba, covered = render_frame(exr, box, times)
     t2 = time.perf_counter()
-    frame_rgba = None
-    if not args.drop_raw:  # the whole frame for the run folder: nothing outside the box
-        frame_rgba = np.zeros((args.height, args.width, 4), np.float32)
-        if rgba is not None:
-            x0, y0, x1, y1 = covered
-            frame_rgba[y0:y1, x0:x1] = rgba
-    writer.add(step.name, step.utc, step.world_from_camera, frame_rgba, frame=stage,
+    raw = None if args.drop_raw else raw_files.submit(
+        write_frame, args.output / f"{step.name}.npy", rgba, covered)
+    writer.add(step.name, step.utc, step.world_from_camera, frame=stage,
                target_quaternion_wxyz=step.raw["target"].get("quaternion_wxyz"),
                sunlight_rgb=shine.round(6).tolist(),
                earthshine=str(map_path) if map_path else None)
@@ -736,13 +752,14 @@ for step in steps:
             step.world_from_camera, K, args.width, args.height, stage, step.utc, rgba,
             k_rgb, args.output / "composed" / f"{step.name}.png", dt=dt,
             scale=args.compose_scale, supersample=args.compose_supersample, earth=earth,
-            bbox=covered, reply="png" if args.compose_png else "none",
+            bbox=covered, premultiplied=True, reply="png" if args.compose_png else "none",
             profile=args.timing)  # fmt: skip
         answer["composed"] = composed["out"]
         if args.timing:
             times["server"] = composed.get("profile")
     t4 = time.perf_counter()
-    writer.wait(step.name)  # the frame's file on disk before it is answered
+    if raw is not None:
+        raw.result()  # the frame's file on disk before it is answered
     last = when
     if args.drop_raw:  # the composed image is the frame
         exr.unlink(missing_ok=True)
@@ -763,7 +780,7 @@ for step in steps:
             tm = time.perf_counter()
             set_map(path)
             after["new_map_after_answer"] = 1e3 * (time.perf_counter() - tm)
-writer.wait()
+raw_files.shutdown()
 if server:
     earth_light.close()
     server.close()  # once the composed images are all written
