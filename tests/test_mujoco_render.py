@@ -65,7 +65,7 @@ def check(width=320, height=180, supersample=(1, 2, 3), steps=12):
         option = mujoco.MjvOption()
         option.geomgroup[:] = [1, 1, 1, 0, 0, 0]
         mocap = {n: model.body_mocapid[model.body(n).id] for n in ("target", "chaser")}
-        diff, covered = 0.0, 0
+        diff, covered, cropped = 0.0, 0, 0
         for step in trajectory:
             for name, pose in (("target", step.target_pose), ("chaser", step.world_from_camera)):
                 data.mocap_pos[mocap[name]] = pose[:3, 3]
@@ -75,13 +75,23 @@ def check(width=320, height=180, supersample=(1, 2, 3), steps=12):
             model.light_dir[sun] = -step.stage.sun(step.when)
             mujoco.mj_forward(model, data)
             rgba, depth = ex.render_reference(renderer, data, cam, option, s)
-            rgba2, depth2, half, box = fast(data, cam, option, s)
+            times = {}
+            rgba2, depth2, half, box = fast(data, cam, option, s, times)
             assert rgba2.dtype == np.float32 and depth2.dtype == np.float32
             assert np.array_equal(half, rgba.astype(np.float16))
             rows, cols = np.nonzero(rgba[..., 3] > 0)
             assert box == ((cols.min(), rows.min(), cols.max() + 1, rows.max() + 1)
                            if len(rows) else (0, 0, 0, 0))  # fmt: skip
             covered += len(rows)
+            # only the geoms' box read back: it holds what they cover, and is not the frame
+            x0, y0, x1, y1 = times["read"]
+            if len(rows):
+                assert x0 <= box[0] and y0 <= box[1] and box[2] <= x1 and box[3] <= y1
+            cropped += (x1 - x0) * (y1 - y0) < width * height
+            # the box alone (no frame): its half floats
+            _, _, half_box, box_alone = fast(data, cam, option, s, frame=False)
+            assert box_alone == box
+            assert np.array_equal(half_box, half[box[1]:box[3], box[0]:box[2]])
             same = np.array_equal(rgba, rgba2) and np.array_equal(depth, depth2)
             if not same:
                 finite = np.isfinite(depth) & np.isfinite(depth2)
@@ -90,6 +100,8 @@ def check(width=320, height=180, supersample=(1, 2, 3), steps=12):
                            float((np.isfinite(depth) != np.isfinite(depth2)).any()))
         renderer.close()
         assert covered > 0  # the target was in view
+        assert cropped >= len(trajectory) // 2  # (the target fills the frame on a few)
+        assert fast.edge_reads == 0  # the geoms' boxes held all they drew
         worst[s] = diff
     return worst
 

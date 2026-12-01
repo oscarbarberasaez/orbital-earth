@@ -323,13 +323,105 @@ class FastRender:
     metres as mujoco.Renderer does once per pixel (the nearest sub-pixel's is the conversion of
     the largest buffer value: the conversion decreases, also once rounded). The colour's
     levels from a table, the sub-pixels summed in render_reference's order (the same bits;
-    tests/test_mujoco_render.py, --render-check)."""
+    tests/test_mujoco_render.py, --render-check).
+
+    Only the box the drawn geoms can cover is read back and reduced (`crop`): each geom's
+    bounding box (MuJoCo's geom_aabb, in its frame) projected through the scene's camera, a
+    margin of MARGIN pixels around them; outside it nothing is drawn (zero colour and alpha,
+    infinite depth, as render_reference gives). The whole frame is read instead when a corner
+    is behind the camera, when the scene draws something that is not a model geom, or when
+    what is read reaches the box's edge inside the frame (a safeguard: the frame is the same
+    either way). The buffers are allocated once: the frames returned are reused `ring` calls
+    later."""
 
     LEVELS = np.arange(256).astype(np.float32) / 255.0
+    MARGIN = 2  # pixels around the geoms' projected boxes
+    _CORNERS = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], float)
 
-    def __init__(self, model, renderer, bands=32, threads=None):
-        self.model, self.renderer, self.bands = model, renderer, bands
+    def __init__(self, model, renderer, bands=32, threads=None, crop=True, ring=2):
+        self.model, self.renderer, self.bands, self.crop = model, renderer, bands, crop
         self.pool = ThreadPoolExecutor(threads or min(16, os.cpu_count() or 4))
+        H, W = renderer.height, renderer.width
+        self._rgb8 = np.empty(H * W * 3, np.uint8)  # the read-back, a box's at its start
+        self._zbuf = np.empty(H * W, np.float32)
+        self._ring, self._turn = [None] * ring, 0  # (rgba, depth, half, box written)
+        self.edge_reads = 0  # frames read whole by the safeguard (none expected)
+
+    def _drawn_box(self, s):
+        """The box (x0, y0, x1, y1) of the frame's pixels the scene's geoms can cover, or None
+        (the whole frame)."""
+        r, m = self.renderer, self.model
+        scene = r._scene
+        h, w = r.height // s, r.width // s
+        n = scene.ngeom
+        if n == 0:
+            return (0, 0, 0, 0)
+        objtype = np.array([scene.geoms[i].objtype for i in range(n)])
+        if (objtype != int(mujoco.mjtObj.mjOBJ_GEOM)).any():
+            return None
+        ids = np.array([scene.geoms[i].objid for i in range(n)])
+        aabb = m.geom_aabb[ids]  # (centre, half sizes) in each geom's frame
+        local = aabb[:, None, :3] + aabb[:, None, 3:] * self._CORNERS  # (n, 8, 3)
+        pos = np.array([scene.geoms[i].pos for i in range(n)], float)
+        mat = np.array([scene.geoms[i].mat for i in range(n)], float).reshape(n, 3, 3)
+        world = np.einsum("nij,nkj->nki", mat, local) + pos[:, None]
+        cams = scene.camera
+        eye = 0.5 * (np.array(cams[0].pos, float) + np.array(cams[1].pos, float))
+        forward = 0.5 * (np.array(cams[0].forward, float) + np.array(cams[1].forward, float))
+        up = 0.5 * (np.array(cams[0].up, float) + np.array(cams[1].up, float))
+        right = np.cross(forward, up)
+        cam = cams[0]
+        rel = world.reshape(-1, 3) - eye
+        depth = rel @ forward
+        if (depth <= float(cam.frustum_near)).any():
+            return None
+        x, y = (rel @ right) / depth, (rel @ up) / depth  # on the plane at unit distance
+        near = float(cam.frustum_near)
+        bottom, top = float(cam.frustum_bottom) / near, float(cam.frustum_top) / near
+        half = 0.5 * (top - bottom) * r.width / r.height
+        centre = float(cam.frustum_center) / near
+        u = (x - (centre - half)) / (2 * half) * w  # pixels, from the left
+        v = (top - y) / (top - bottom) * h  # from the top
+        x0 = max(int(math.floor(u.min())) - self.MARGIN, 0)
+        x1 = min(int(math.ceil(u.max())) + self.MARGIN, w)
+        y0 = max(int(math.floor(v.min())) - self.MARGIN, 0)
+        y1 = min(int(math.ceil(v.max())) + self.MARGIN, h)
+        if x1 <= x0 or y1 <= y0:
+            return (0, 0, 0, 0)
+        return (x0, y0, x1, y1)
+
+    def _read(self, box, s):
+        """The colour (8 bits) and the reverse-Z depth of the frame's box (x0, y0, x1, y1, in
+        pixels: s x s sub-pixels each), rows top first."""
+        r = self.renderer
+        x0, y0, x1, y1 = box
+        bw, bh = (x1 - x0) * s, (y1 - y0) * s
+        rgb8 = self._rgb8[:bw * bh * 3].reshape(bh, bw, 3)
+        zbuf = self._zbuf[:bw * bh].reshape(bh, bw)
+        if r._gl_context:  # OpenGL's rows bottom first, as mujoco.Renderer flips them
+            rect = mujoco.MjrRect(x0 * s, r.height - y1 * s, bw, bh)
+            mujoco.mjr_readPixels(rgb8, zbuf, rect, r._mjr_context)
+            return rgb8[::-1], zbuf[::-1]
+        rect = mujoco.MjrRect(x0 * s, y0 * s, bw, bh)
+        mujoco.mjr_readPixels(rgb8, zbuf, rect, r._mjr_context)
+        return rgb8, zbuf
+
+    def _frames(self, h, w):
+        """The next frame buffers of the ring, nothing drawn in them: (rgba, depth, half)."""
+        k = self._turn
+        self._turn = (k + 1) % len(self._ring)
+        slot = self._ring[k]
+        if slot is None or slot[0].shape[:2] != (h, w):
+            slot = [np.zeros((h, w, 4), np.float32), np.full((h, w), np.inf, np.float32),
+                    np.zeros((h, w, 4), np.float16), (0, 0, 0, 0)]  # fmt: skip
+            self._ring[k] = slot
+        x0, y0, x1, y1 = slot[3]
+        if x1 > x0 and y1 > y0:  # what the last frame drew, cleared
+            slot[0][y0:y1, x0:x1] = 0
+            slot[1][y0:y1, x0:x1] = np.inf
+            slot[2][y0:y1, x0:x1] = 0
+            slot[3] = (0, 0, 0, 0)
+        return slot
 
     def depth_coefficients(self):
         """mujoco.Renderer's: depth = d / (z + c), z the reverse-Z buffer's value."""
@@ -340,9 +432,10 @@ class FastRender:
         d_coef = -(np.float32(2) * zfar * znear) / (zfar - znear)
         return np.float32(-0.5) * c_coef - np.float32(0.5), np.float32(-0.5) * d_coef
 
-    def __call__(self, data, cam_id, option, s, times=None):
+    def __call__(self, data, cam_id, option, s, times=None, frame=True):
         """(rgba float32, depth float32, rgba float16, the box (x0, y0, x1, y1) the target
-        covers); `times` (a dict) gets the render's and the reductions' ms."""
+        covers); `times` (a dict) gets the render's and the reductions' ms. Without `frame`,
+        rgba and depth are None and the half floats are the box's alone."""
         r = self.renderer
         t0 = time.perf_counter()
         r.update_scene(data, camera=cam_id, scene_option=option)
@@ -351,22 +444,39 @@ class FastRender:
         if r._gl_context:
             r._gl_context.make_current()
         H, W = r.height, r.width
-        rgb8 = np.empty((H, W, 3), np.uint8)
-        zbuf = np.empty((H, W), np.float32)
-        mujoco.mjr_render(r._rect, r._scene, r._mjr_context)
-        mujoco.mjr_readPixels(rgb8, zbuf, r._rect, r._mjr_context)
-        if r._gl_context:  # OpenGL's rows bottom first, as mujoco.Renderer flips them
-            rgb8, zbuf = rgb8[::-1], zbuf[::-1]
-        t1 = time.perf_counter()
         h, w = H // s, W // s
-        rgba = np.empty((h, w, 4), np.float32)
-        half = np.empty((h, w, 4), np.float16)
-        depth = np.empty((h, w), np.float32)
-        covers = np.empty((h, w), bool)
+        mujoco.mjr_render(r._rect, r._scene, r._mjr_context)
+        whole = (0, 0, w, h)
+        read = (self._drawn_box(s) if self.crop else None) or whole
+        rgb8, zbuf = self._read(read, s) if read[2] > read[0] else (None, None)
+        if read != whole and zbuf is not None:  # what is read reaching the box's edge inside
+            x0, y0, x1, y1 = read  # the frame: the whole frame read instead
+            edges = ((x0 > 0 and (zbuf[:, :s] > 0).any()) or (y0 > 0 and (zbuf[:s] > 0).any())
+                     or (x1 < w and (zbuf[:, -s:] > 0).any())
+                     or (y1 < h and (zbuf[-s:] > 0).any()))  # fmt: skip
+            if edges:
+                self.edge_reads += 1
+                read = whole
+                rgb8, zbuf = self._read(read, s)
+        t1 = time.perf_counter()
+        rx0, ry0, rx1, ry1 = read
+        rh, rw = ry1 - ry0, rx1 - rx0
+        if frame:
+            rgba_f, depth_f, half_f, _ = slot = self._frames(h, w)
+            slot[3] = read
+            rgba = rgba_f[ry0:ry1, rx0:rx1]
+            depth = depth_f[ry0:ry1, rx0:rx1]
+            half = half_f[ry0:ry1, rx0:rx1]
+        else:
+            rgba = np.empty((rh, rw, 4), np.float32)
+            depth = np.empty((rh, rw), np.float32)
+            half = np.empty((rh, rw, 4), np.float16)
+        covers = np.zeros((rh, rw), bool)
         c_coef, d_coef = self.depth_coefficients()
+        bands = min(self.bands, rh // 16) or min(rh, 1)  # bands of 16 rows at least
 
         def band(k):
-            r0, r1 = k * h // self.bands, (k + 1) * h // self.bands
+            r0, r1 = k * rh // bands, (k + 1) * rh // bands
             z, c8 = zbuf[r0 * s:r1 * s], rgb8[r0 * s:r1 * s]
             hit = z > 0
             rgb = cover = nearest = None
@@ -389,12 +499,19 @@ class FastRender:
             half[r0:r1] = rgba[r0:r1]
             covers[r0:r1] = cover > 0
 
-        list(self.pool.map(band, range(self.bands)))
+        if bands:
+            list(self.pool.map(band, range(bands)))
         rows, cols = np.flatnonzero(covers.any(axis=1)), np.flatnonzero(covers.any(axis=0))
-        box = ((int(cols[0]), int(rows[0]), int(cols[-1]) + 1, int(rows[-1]) + 1)
-               if len(rows) else (0, 0, 0, 0))  # fmt: skip
+        box = ((int(cols[0]) + rx0, int(rows[0]) + ry0, int(cols[-1]) + 1 + rx0,
+                int(rows[-1]) + 1 + ry0) if len(rows) else (0, 0, 0, 0))  # fmt: skip
+        if frame:
+            rgba, depth, half = rgba_f, depth_f, half_f
+        else:
+            rgba = depth = None
+            half = half[box[1] - ry0:box[3] - ry0, box[0] - rx0:box[2] - rx0]
         if times is not None:
-            times.update(render=1e3 * (t1 - t0), post=1e3 * (time.perf_counter() - t1))
+            times.update(render=1e3 * (t1 - t0), post=1e3 * (time.perf_counter() - t1),
+                         read=[int(v) for v in read])  # fmt: skip
         return rgba, depth, half, box
 
 
