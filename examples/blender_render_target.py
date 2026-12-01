@@ -193,11 +193,11 @@ parser.add_argument("--eevee-render", action="store_true",
 parser.add_argument("--cpu", action="store_true",
                     help="render and denoise on the CPU (the GPU left alone)")
 # the render's settings as a whole (each still overridden by its own option)
-PRESETS = {"iterate": {"engine": "eevee", "samples": 8, "render_box": True},
+PRESETS = {"iterate": {"engine": "eevee", "samples": 4, "render_box": True},
            "production": {"engine": "cycles", "samples": 128, "denoiser": "optix",
                           "render_box": False, "render_scale": 1.0}}  # fmt: skip
 parser.add_argument("--preset", choices=PRESETS,
-                    help="iterate: fast, approximate (EEVEE drawn off screen, 8 samples, the "
+                    help="iterate: fast, approximate (EEVEE drawn off screen, 4 samples, the "
                     "target's box alone); production: the defaults (Cycles, 128 samples, OptiX's "
                     "denoiser, the whole frame). See above")
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
@@ -518,8 +518,9 @@ if args.engine == "cycles":
 # image as EEVEE's render (measured at 1080p, 16 samples: PSNR 68 dB against it, the alpha's sum
 # to 1e-4) in ~40 ms instead of ~110 (+ ~20 writing and reading the EXR). Its border (the box) is
 # drawn through a projection narrowed to a part around it the size of the one offscreen kept,
-# which only grows, by 256 pixels (each size is a new EEVEE viewport, its buffers and shadow
-# pool allocated: 0.1-1 s; one per size kept filled the GPU's memory).
+# which only grows, by 64 pixels (each size is a new EEVEE viewport, its buffers and shadow
+# pool allocated: 0.1-1 s; one per size kept filled the GPU's memory), and only the border is
+# read back.
 VIEW = {"on": False}
 if args.engine == "eevee" and not args.eevee_render:
     try:
@@ -556,8 +557,8 @@ def draw_pixels():
     if dw < min(lw, x1 - x0) or dh < min(lh, y1 - y0) or dw > lw or dh > lh:
         if off is not None:
             off.free()
-        dw = min(lw, max(dw if dw <= lw else 0, -(-(x1 - x0) // 256) * 256))
-        dh = min(lh, max(dh if dh <= lh else 0, -(-(y1 - y0) // 256) * 256))
+        dw = min(lw, max(dw if dw <= lw else 0, -(-(x1 - x0) // 64) * 64))
+        dh = min(lh, max(dh if dh <= lh else 0, -(-(y1 - y0) // 64) * 64))
         off = VIEW["offscreen"] = gpu.types.GPUOffScreen(dw, dh, format="RGBA32F")
     dx = min(max(0, x0 - (dw - x1 + x0) // 2), lw - dw)
     dy = min(max(0, y0 - (dh - y1 + y0) // 2), lh - dh)
@@ -572,11 +573,12 @@ def draw_pixels():
     off.draw_view3d(scene, bpy.context.view_layer, VIEW["space"], VIEW["region"],
                     camera.matrix_world.inverted(), narrowed, do_color_management=False,
                     draw_background=False)  # fmt: skip
+    w, h = x1 - x0, y1 - y0
     with off.bind():
-        drawn = gpu.state.active_framebuffer_get().read_color(0, 0, dw, dh, 4, 0, "FLOAT")
-    drawn.dimensions = dw * dh * 4
-    pixels = np.asarray(drawn, np.float32).reshape(dh, dw, 4)
-    return pixels[y0 - dy:y1 - dy, x0 - dx:x1 - dx].copy()
+        drawn = gpu.state.active_framebuffer_get().read_color(x0 - dx, y0 - dy, w, h, 4, 0,
+                                                              "FLOAT")  # fmt: skip
+    drawn.dimensions = w * h * 4
+    return np.asarray(drawn, np.float32).reshape(h, w, 4)
 
 
 def render_pixels(path):
@@ -746,8 +748,9 @@ def render_frame(path, box=None, times=None):
         r0, r1, c0, c1 = int(rows[0]), int(rows[-1]) + 1, int(cols[0]), int(cols[-1]) + 1
         crop = rgba[r0:r1, c0:c1][::-1].copy()
         r0, r1, c0, c1 = r0 + oy, r1 + oy, c0 + ox, c1 + ox
-    else:
-        crop = rgba[r0:r1, c0:c1][::-1].copy()
+    else:  # (half floats as the server takes them, in the same pass, when no .npy is made)
+        crop = rgba[r0:r1, c0:c1][::-1]
+        crop = crop.astype(np.float16) if args.drop_raw else crop.copy()
     if times is not None:
         times.update(render=1e3 * (t1 - t0), read=1e3 * (t2 - t1),
                      crop=1e3 * (time.perf_counter() - t2))  # fmt: skip

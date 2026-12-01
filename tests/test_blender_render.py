@@ -198,7 +198,7 @@ def test_upscale_puts_every_pixel_centre_in_place(backend, tmp_path):
 def test_eevee_drawn_off_screen_is_its_render(tmp_path):
     """EEVEE drawn as the viewport draws it (gpu.offscreen, the default) against its render
     (--eevee-render), the whole frame and --render-box (at 640 x 360 the box is drawn through a
-    projection narrowed to a part of the frame, 256 pixels a side or 512 wide): the same
+    projection narrowed to a part of the frame, a multiple of 64 pixels a side): the same
     coverage (to the alpha's half-float step, 5e-4, but for a few edge pixels: up to 0.18
     measured) and light (measured within 0.2 %)."""
     steps, w, h = write_steps(tmp_path, 3), 640, 360
@@ -219,7 +219,7 @@ def test_eevee_drawn_off_screen_is_its_render(tmp_path):
             y = np.load(db / f"{b['name']}.npy")
             if drawn == "drawn-box":  # the part drawn smaller than the frame
                 x0, y0, x1, y1 = a["timing"]["render_box"]
-                assert -(-(x1 - x0) // 256) * 256 < w and -(-(y1 - y0) // 256) * 256 < h
+                assert -(-(x1 - x0) // 64) * 64 < w and -(-(y1 - y0) // 64) * 64 < h
             alpha = np.abs(x[..., 3] - y[..., 3])
             light = (x[..., :3] * x[..., 3:]).sum((0, 1)) / (y[..., :3] * y[..., 3:]).sum((0, 1))
             print(drawn, rendered, a["name"], float(alpha.max()), float(alpha.mean()),
