@@ -23,7 +23,7 @@ also renders the Earth behind every frame (the camera look, an automatic exposur
 the sequence): the image the loop would see. MuJoCo's rasteriser is linear in the light and 8
 bits deep: in the Earth's shadow every light of the step is raised by a gain that brings its
 brightest face back to --sun-diffuse (recorded per frame as `gain`; the composition divides by
-it).
+it). --earth-quality realtime asks the server for its approximate, faster Earth.
 
 For each step the run folder gets the linear colour and alpha (<name>.npy, 2x2 supersampled by
 default, the alpha from the segmentation), the depth (<name>-depth.npy, metres along the view,
@@ -93,6 +93,9 @@ parser.add_argument("--server-python", default="python3",
 parser.add_argument("--server-vram", type=float, default=8.0,
                     help="the GPU memory the server may take (GB): the rest stays the engine's "
                     "(without a bound it takes what is free and the engine falls back slowly)")
+parser.add_argument("--earth-quality", choices=("exact", "realtime"), default="exact",
+                    help="the server's estimator of the Earth (its warp backend): exact, or "
+                    "realtime (approximations, for video)")
 parser.add_argument("--environment-every", type=float, default=1.0,
                     help="seconds of the steps' time between maps of the Earth's light (0: "
                     "every step)")
@@ -649,7 +652,8 @@ def main():
     server = None
     if a.globe:
         server = EarthServer.start(a.globe, a.server_python, vram=a.server_vram,
-                                   tiles=a.tiles if a.compose else None)  # fmt: skip
+                                   tiles=a.tiles if a.compose else None,
+                                   quality=a.earth_quality)  # fmt: skip
         print("the Earth server through", server.transport, file=sys.stderr, flush=True)
 
         def fit_map(path, radiance=None):
