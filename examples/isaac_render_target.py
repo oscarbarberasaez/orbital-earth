@@ -115,9 +115,10 @@ parser.add_argument("--drop-raw", action="store_true",
                     help="with --compose: no raw RGBA (.npy), run.json's entries alone and the "
                     "composed images (a video's frames); each step is answered without waiting "
                     "for its files (all written before the run ends)")
-parser.add_argument("--environment-raw", action="store_true",
-                    help="ask the server for each map's floats in its answer (no .hdr read "
-                    "back; a server that cannot sends none and the file is read)")
+parser.add_argument("--environment-raw", action=argparse.BooleanOptionalAction, default=True,
+                    help="ask the server for each map's floats in its answer (default; the "
+                    "texture is its file, used once written; a server that cannot sends none "
+                    "and the file is read): --no-environment-raw reads every map's file")
 parser.add_argument("--earth-quality", choices=("exact", "realtime"), default="exact",
                     help="the server's estimator for the Earth and its light: exact (default) "
                     "or realtime (its faster tier)")
@@ -469,6 +470,12 @@ if args.globe:
         gives in this light's units; made in a thread as the map arrives (EarthLightLoop)."""
         if radiance is None:  # OpenCV's reader: read_hdr's floats in 1/5 of the time
             radiance = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)[..., ::-1]
+        else:  # the floats came in the answer, the file (the texture) is written behind it
+            deadline = time.perf_counter() + 30.0
+            while not Path(path).exists():  # written under another name, then renamed
+                if time.perf_counter() > deadline:
+                    raise RuntimeError(f"the server did not write {path}")
+                time.sleep(0.002)
         return str(Path(path).resolve()), brightest_face(radiance * dome_rgb.astype(np.float32))
 
     earth_light = EarthLightLoop(server.environment, textures, args.environment_every,
@@ -630,7 +637,8 @@ writer = RunWriter(args.output, args.width, args.height, K, stage0, engine="isaa
                                       "stale_frame_test": {"current": stale,
                                                            "trials": stale_trials}},
                           "raw_dropped": args.drop_raw,
-                          "earth": {"quality": args.earth_quality}},
+                          "earth": {"quality": args.earth_quality,
+                                    "environment_raw": args.environment_raw}},
                    background=True, arrays=not args.drop_raw)  # fmt: skip
 files = ThreadPoolExecutor(1)  # the frame's float32 copy and its writing, in order
 # the first step's map is the check's, already on the dome
