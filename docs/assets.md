@@ -360,8 +360,7 @@ materials. Isaac's Kit takes over Python's standard streams: the example reads t
 writes its answers on the process's own, so `--steps -` works as with the others.
 
 **Two presets.** `--preset iterate` is for iterating: 2 subframes of 4 samples, the server's
-realtime Earth at its full scale (`--compose-scale 1`: at half of it the limb comes out in
-steps that change from frame to frame) and, with `--compose`, `--drop-raw`. `--preset production` is for the images
+realtime Earth and, with `--compose`, `--drop-raw`. `--preset production` is for the images
 you keep: 16 subframes of 1 sample, the exact Earth and the raw frames on disk. Options given
 explicitly win over the preset. At 1080p with the Earth composed (`--compose-scale 1`, the
 tiled product behind), on a 30 fps sequence (90 steps around a satellite turning 10°/s, 15 m
@@ -381,8 +380,8 @@ between runs (iterate 0.036–0.067 s, production 0.140 s: the server's work dep
 the view moved). RTX is stochastic: two runs of 64 subframes differ as well (49 dB), and 2
 subframes right after a jump of the scene vary by ~3 dB between runs (the high sun's 32.0 dB
 here, 35.4 dB in another run), so these compare settings rather than measure an error.
-`--compose-scale 0.5`, the examples' default, traces the Earth at half its rays, which changes
-it by ~2 levels of 255. A frame right after a jump of the scene (the sequence's first step, a
+`--compose-scale 0.5` traces the Earth at half its rays, which changes it by ~2 levels of 255
+and brings the limb out in steps that change from frame to frame (the examples' default is 1). A frame right after a jump of the scene (the sequence's first step, a
 new state) lagged now and then, 1–3 a run at 1 subframe and once in 15 runs at 2, never along
 the 30 fps sequence: the check below took it again.
 
@@ -456,10 +455,10 @@ lagging by ~0.3 s, as a camera's; from the second frame on it follows the meteri
 before, made aside while the frame is finished: under a GPU shared with the engine its waits
 cost the step nothing, 47 → 40 ms median at 1080p under a synthetic full load, and through a dusk
 at 10 steps a second the white differs by at most 0.03 EV), and sends back the PNG, written as
-`<output>/composed/<name>.png` and named in the answer. **The Earth's rays at half the
-resolution are the recommended default** (`--compose-scale 0.5`: 4 × fewer rays, resampled to
-the camera's size; against all of them, 2.2 levels of 255 on average at 1080p, in the finest
-cloud detail); `--compose-scale 1` renders them all. At scale 1 the Earth asked for ahead
+`<output>/composed/<name>.png` and named in the answer. **All the Earth's rays are traced by
+default** (`--compose-scale 1`); `--compose-scale 0.5` traces 4 × fewer, resampled to the
+camera's size: faster, 2.2 levels of 255 away on average at 1080p, in the finest cloud detail,
+and the limb in steps that change from frame to frame in a video. At scale 1 the Earth asked for ahead
 leaves out the rays behind the opaque part of the target's frame before (eroded by 2 pixels)
 and the composition traces those the new frame shows: the same frame to the bit, and with a
 target covering a quarter of a 1080p view, 44 → 30 ms median a step under a synthetic full

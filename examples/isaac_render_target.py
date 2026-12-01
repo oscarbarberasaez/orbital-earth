@@ -49,8 +49,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 # --preset: measured at 1080p on an RTX 5080 against 64 subframes with DLAA (docs/assets.md)
-PRESETS = {"iterate": {"subframes": 2, "spp": 4, "earth_quality": "realtime",
-                       "compose_scale": 1.0},
+PRESETS = {"iterate": {"subframes": 2, "spp": 4, "earth_quality": "realtime"},
            "production": {"subframes": 16, "spp": 1, "earth_quality": "exact"}}
 
 parser = argparse.ArgumentParser(description=__doc__,
@@ -126,9 +125,9 @@ parser.add_argument("--environment-width", type=int, default=1024,
                     "at sunset)")
 parser.add_argument("--compose", action="store_true",
                     help="also the Earth behind every frame, in the loop (<output>/composed)")
-parser.add_argument("--compose-scale", type=float, default=0.5,
-                    help="the composed Earth's rays at this fraction of the resolution (0.5, "
-                    "the recommended: 4 x fewer rays; 1: all)")
+parser.add_argument("--compose-scale", type=float, default=1.0,
+                    help="the composed Earth's rays at this fraction of the resolution (1: "
+                    "all; 0.5: 4 x fewer, faster, the limb in steps that change in a video)")
 parser.add_argument("--compose-png", action="store_true",
                     help="the composed PNG written before the step is answered (its encoding, "
                     "~20 ms at 1080p, then on every step's time); by default the server writes "

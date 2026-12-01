@@ -163,9 +163,9 @@ parser.add_argument("--environment-width", type=int, default=1024,
                     help="the maps' width (pixels; they are also seen in reflections)")
 parser.add_argument("--compose", action="store_true",
                     help="also the Earth behind every frame, in the loop (<output>/composed)")
-parser.add_argument("--compose-scale", type=float, default=0.5,
-                    help="the composed Earth's rays at this fraction of the resolution (0.5, "
-                    "the recommended: 4 x fewer rays; 1: all)")
+parser.add_argument("--compose-scale", type=float, default=1.0,
+                    help="the composed Earth's rays at this fraction of the resolution (1: "
+                    "all; 0.5: 4 x fewer, faster, the limb in steps that change in a video)")
 parser.add_argument("--compose-supersample", type=int, default=1,
                     help="the composed Earth's rays a pixel side (2 with --compose-scale 1: "
                     "a video's quality, no blocks nor stair steps on the clouds near the limb)")

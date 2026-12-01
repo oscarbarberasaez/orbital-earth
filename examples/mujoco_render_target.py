@@ -110,9 +110,9 @@ parser.add_argument("--environment-no-wait", action="store_true",
                     "usually one step later")
 parser.add_argument("--compose", action="store_true",
                     help="also the Earth behind every frame, in the loop (<output>/composed)")
-parser.add_argument("--compose-scale", type=float, default=0.5,
-                    help="the composed Earth's rays at this fraction of the resolution (0.5, "
-                    "the recommended: 4 x fewer rays; 1: all)")
+parser.add_argument("--compose-scale", type=float, default=1.0,
+                    help="the composed Earth's rays at this fraction of the resolution (1: "
+                    "all; 0.5: 4 x fewer, faster, the limb in steps that change in a video)")
 parser.add_argument("--compose-png", action="store_true",
                     help="the composed PNG written before the step is answered (its encoding, "
                     "~35 ms at 1080p, then on every step's time); by default the server writes "

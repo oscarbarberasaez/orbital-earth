@@ -322,8 +322,8 @@ from each image it gets back). Every step lights the scene from its own state: t
 ephemeris, eclipsed by the Earth through the air, and the Earth's light made for that place and
 instant by `orbital-earth serve`, a server the engine starts (through WSL on Windows) and
 which works while the engine renders; with `--compose` it also renders the Earth behind every
-frame, sent to it through the pipe, its rays at half the resolution by default (the
-recommended `--compose-scale 0.5`). On an RTX 5080, with the server on the warp backend, a
+frame, sent to it through the pipe (`--compose-scale 0.5` traces a quarter of its rays,
+faster). On an RTX 5080, with the server on the warp backend, a
 MuJoCo step with the Earth composed (all its rays) takes 0.013 s at 720p and 0.023 s at 1080p
 (0.028 s with the tiled product behind); with the PyTorch server the three engines took
 0.3–0.5 s at 720p and 0.4–0.8 s at 1080p (docs/assets.md, §5). Without `--steps`, a scripted
