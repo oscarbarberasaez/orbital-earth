@@ -120,6 +120,9 @@ parser.add_argument("--server-python", default="python3",
 parser.add_argument("--server-vram", type=float, default=8.0,
                     help="the GPU memory the server may take (GB): the rest stays the engine's "
                     "(without a bound it takes what is free and the engine falls back slowly)")
+parser.add_argument("--earth-quality", choices=("exact", "realtime"), default="exact",
+                    help="the server's estimator of the Earth (its warp backend): exact, or "
+                    "realtime (approximations, for video)")
 parser.add_argument("--environment-every", type=float, default=1.0,
                     help="seconds of the steps' time between maps of the Earth's light (0: "
                     "every step)")
@@ -578,7 +581,8 @@ def set_map(path):
 server, earth_light, maps, shown_map = None, None, None, None
 if args.globe:
     server = EarthServer.start(args.globe, args.server_python, vram=args.server_vram,
-                               tiles=args.tiles if args.compose else None)  # fmt: skip
+                               tiles=args.tiles if args.compose else None,
+                               quality=args.earth_quality)  # fmt: skip
     maps = MapsAhead(server.environment_async)
     earth_light = EarthLightLoop(server.environment, args.output / "earthshine",
                                  args.environment_every, args.environment_width,
