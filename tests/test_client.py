@@ -162,6 +162,54 @@ def test_a_map_is_prepared_when_used_without_a_server_that_says_when_it_arrives(
     assert prepared == ["env00000.hdr", "env00001.hdr"]
 
 
+def test_not_waiting_for_a_fit_keeps_the_map_before_until_it_is_done(tmp_path):
+    import threading
+    import time
+
+    class Pending:  # a map whose answer has already arrived
+        def __init__(self, out):
+            self.out = out
+
+        def result(self):
+            return self.out
+
+        def on_ready(self, fn):
+            fn(self.out, None)
+
+    release = {"env00001.hdr": threading.Event(), "env00002.hdr": threading.Event()}
+
+    def prepare(path, radiance):
+        if path.name in release:
+            release[path.name].wait(5.0)  # a slow fit
+        return path.name
+
+    loop = EarthLightLoop(lambda *a: None, tmp_path, every=1.0, prepare=prepare, wait=False,
+                          start=lambda frame, utc, width, out: Pending(out))  # fmt: skip
+    steps = [Step.from_dict(d, i) for i, d in enumerate(demo_steps(seconds=2.5, fps=4.0))]
+    for s in steps[:5]:  # frame0004 asks for the second map
+        loop.at(s)
+    t0 = time.perf_counter()
+    path, new = loop.at(steps[5])  # its fit not done: the first map, no wait
+    assert time.perf_counter() - t0 < 1.0
+    assert (path.name, new, loop.prepared) == ("env00000.hdr", False, "env00000.hdr")
+    release["env00001.hdr"].set()
+    while not loop._preparing.done():
+        time.sleep(0.01)
+    path, new = loop.at(steps[6])  # done: used from here, one step later
+    assert (path.name, new, loop.prepared) == ("env00001.hdr", True, "env00001.hdr")
+    assert loop.at(steps[7]) == (path, False)
+    # frame0008 asks for the third; frame0009 does not wait for it...
+    assert loop.at(steps[8])[0].name == "env00001.hdr"
+    assert loop.at(steps[9]) == (path, False)
+    # ...but a step at which the next map is due does
+    late = Step.from_dict(list(demo_steps(seconds=3.5, fps=4.0))[12], 12)
+    threading.Timer(0.2, release["env00002.hdr"].set).start()
+    path, new = loop.at(late)
+    assert (path.name, new, loop.prepared) == ("env00002.hdr", True, "env00002.hdr")
+    assert loop.pending is not None  # and asks for the next one
+    loop.close()
+
+
 FAKE_MAP_SERVER = r'''
 import json, sys, time
 import numpy as np

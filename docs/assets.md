@@ -296,6 +296,12 @@ Earth on some of the first steps, none in the median).
   and `run.json`: no frame nor depth `.npy`, only the target's box sent to the server, and each
   step answered without waiting for files. `--earth-quality realtime` asks the server for its
   approximate, faster Earth (`exact` by default). See §5 for the times.
+- **The lights of a new map** are fitted in a thread as the map arrives; the step after the
+  map's request waits for that fit (30–100 ms measured at 1080p). `--environment-no-wait` keeps
+  the lights before until the fit is done and switches at the first step that finds it done
+  (usually one step later), so that no step waits for it; the next map's step still does. Over
+  66 steps of a night pass (realtime Earth) the composed images differ from the default only on
+  the 1–4 steps after each map, by at most 5 levels of 255 on at most ~600 pixels of the target.
 
 ### Isaac Sim
 

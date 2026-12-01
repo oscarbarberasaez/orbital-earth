@@ -104,6 +104,10 @@ parser.add_argument("--environment-width", type=int, default=256,
 parser.add_argument("--environment-raw", action="store_true",
                     help="ask the server for each map's floats in its answer (no .hdr read "
                     "back; a server that cannot sends none and the file is read)")
+parser.add_argument("--environment-no-wait", action="store_true",
+                    help="do not wait for a map's lights to be fitted at the step after its "
+                    "request (~35 ms at 1080p): keep the lights before until the fit is done, "
+                    "usually one step later")
 parser.add_argument("--compose", action="store_true",
                     help="also the Earth behind every frame, in the loop (<output>/composed)")
 parser.add_argument("--compose-scale", type=float, default=0.5,
@@ -668,7 +672,8 @@ def main():
         earth_light = EarthLightLoop(server.environment, a.output / "earthshine",
                                      a.environment_every, a.environment_width,
                                      start=server.environment_async, prepare=fit_map,
-                                     raw=a.environment_raw)  # fmt: skip
+                                     raw=a.environment_raw,
+                                     wait=not a.environment_no_wait)  # fmt: skip
         earth_light.at(first)
         earth_dirs, diffuse, ambient, rms, earth_peak, radiance = earth_light.prepared
         print(f"earthshine: {len(diffuse)} lights and an ambient {ambient.round(6)}, fitted to "

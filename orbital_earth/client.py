@@ -443,19 +443,26 @@ class EarthLightLoop:
     the server sent them (`start` called with `raw=True`), else None (read the file). With a
     `start` whose answer says when it arrives (an EarthServer's: `on_ready`), it runs in a
     worker thread as soon as the map's answer is read (while the engine waits for its frame's
-    composition), else when the map is used."""
+    composition), else when the map is used.
 
-    def __init__(self, make, folder, every=1.0, width=512, start=None, prepare=None, raw=False):
+    `wait`: at the step after a map's request, wait for its `prepare` in the worker (the
+    default: every map is used from that step). False: keep the map before it until the
+    worker is done, and switch at the first step that finds it done (usually one step later),
+    so that no step waits for it; a step at which the next map is due still waits for it."""
+
+    def __init__(self, make, folder, every=1.0, width=512, start=None, prepare=None, raw=False,
+                 wait=True):  # fmt: skip
         self.make, self.start, self.prepare, self.raw = make, start, prepare, raw
-        self.folder, self.every, self.width = Path(folder), every, width
+        self.folder, self.every, self.width, self.wait = Path(folder), every, width, wait
         self.folder.mkdir(parents=True, exist_ok=True)
         self.when, self.path, self.count, self.pending = None, None, 0, None
-        self.prepared, self._preparing, self._pool = None, None, None
+        self.prepared, self._preparing, self._pool, self._aside = None, None, None, False
 
     def _start(self, step, out):
         pending = (self.start(step.stage, step.utc, self.width, out, raw=True) if self.raw else
                    self.start(step.stage, step.utc, self.width, out))  # fmt: skip
-        if self.prepare is not None and hasattr(pending, "on_ready"):
+        self._aside = self.prepare is not None and hasattr(pending, "on_ready")
+        if self._aside:
             if self._pool is None:
                 from concurrent.futures import ThreadPoolExecutor
 
@@ -482,14 +489,18 @@ class EarthLightLoop:
         """The map for this step (its path) and whether it is a new one (then `prepared` is
         what `prepare` made of it)."""
         new = False
-        if self.pending is not None:  # the map asked for at the step before
+        when = step.when
+        due = self.when is None or abs((when - self.when).total_seconds()) >= self.every
+        if self.pending is not None and (self.wait or due or not self._aside or
+                                         (self._preparing is not None and
+                                          self._preparing.done())):  # fmt: skip
+            # the map asked for at the step before (or later: not waiting for its fit)
             self.path, self.pending, new = Path(self.pending.result()), None, True
             if self.prepare is not None:
                 preparing, self._preparing = self._preparing, None
                 self.prepared = (preparing.result() if preparing is not None else
                                  self.prepare(self.path, None))  # fmt: skip
-        when = step.when
-        if self.when is None or abs((when - self.when).total_seconds()) >= self.every:
+        if self.pending is None and due:
             out = self.folder / f"env{self.count:05d}.hdr"
             if self.start is None or self.path is None:
                 self.make(step.stage, step.utc, self.width, out)
