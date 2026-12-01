@@ -153,7 +153,11 @@ loaded and answers requests on its standard input:
   (a map takes ~0.08 s at 256 × 128 once the server is warm, the first one ~20 s);
 - the maps after the first are made **in parallel with the engine**: asked for at the step
   that is due, while the engine renders it, and used from the next step (one step late: 0.1 s
-  of the steps' time at 10 steps a second, against the second a map is kept);
+  of the steps' time at 10 steps a second, against the second a map is kept). **Ask for the
+  maps' floats in the server's answer** (MuJoCo's `--environment-raw`, Isaac's default): the
+  server then writes the map's files behind its answer, and its request in the step takes
+  10.5–13.7 ms against 20–38 ms (the `.hdr` written through `/mnt/c` in the request, measured
+  at 1080p with MuJoCo);
 - nothing is planned ahead: whatever the simulation does next, the next map is made for it.
 
 Through a sunset (70 s at 2 frames a second, a map a second) the Earth's light on the target
