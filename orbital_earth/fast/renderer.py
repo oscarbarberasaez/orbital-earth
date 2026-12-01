@@ -15,6 +15,7 @@ from ..constants import EARTH_RADIUS
 MOON_GRID = 64  # EarthRenderer.needs_moon's step (pixels)
 AIR_ENDS = 4  # the ends of the air tables' marches (kernels.air_read)
 AIR_PARTS = 6
+COVER_MAX_BLOCK = 16  # the patch's cover_max: its blocks' side (texels)
 BORDER = 128  # rays per side of the image whose impact parameters bound the tables'
 
 
@@ -61,6 +62,41 @@ def _axis(ax, lo, hi, n, cap):
     else:
         ax.mid, ax.n_lo = float(hi), n - 1
     return ax
+
+
+def _cover_max(patch, globe):
+    """The patch's coverage for kernels.occupied: the maximum of each f x f block (f the
+    largest of 16, 8, 4, 2 dividing its shape), dilated by enough blocks that the block of a
+    sample of a ray's path bounds the texels read at every step of its march: the steps are
+    within half the samples' spacing of one (skip_max_path_m / (2 skip_samples) at most;
+    longer paths always march), in latitude and in longitude at the box's highest latitude,
+    with 5 % for the geodetic latitude and the stretched space, and two texels for the
+    bilinear reads; the columns wrap as the reads do. None near a pole. Cached on the patch."""
+    cached = getattr(patch, "_fast_cover_max", None)
+    if cached is not None:
+        return cached
+    h, w = patch.cover.shape
+    lat0, lat1 = float(patch.lat0), float(patch.lat1)
+    reach = 1.05 * (globe.skip_max_path_m / (2 * globe.skip_samples) + 100.0) / EARTH_RADIUS
+    high = max(abs(lat0), abs(lat1)) + reach
+    if high > math.radians(85.0):
+        return None
+    rows = reach / ((lat1 - lat0) / h) + 2.0
+    cols = reach / math.cos(high) / (float(patch.span) / w) + 2.0
+    f = next(k for k in (COVER_MAX_BLOCK, 8, 4, 2, 1) if h % k == 0 and w % k == 0)
+    dr, dc = math.ceil(rows / f), math.ceil(cols / f)
+    c = patch.cover.float()[None, None]
+    if f > 1:
+        c = torch.nn.functional.max_pool2d(c, f, stride=f)
+    c = torch.cat([c[..., -dc:], c, c[..., :dc]], dim=-1)
+    c = torch.nn.functional.pad(c, (0, 0, dr, dr), mode="replicate")
+    c = torch.nn.functional.max_pool2d(c, (2 * dr + 1, 2 * dc + 1), stride=1)
+    out = c[0, 0].half().contiguous()
+    try:
+        patch._fast_cover_max = out
+    except AttributeError:  # (a NamedTuple patch: not cached)
+        pass
+    return out
 
 
 def _warp():
@@ -299,7 +335,8 @@ class FastRenderer:
         p = self.k.Patch()
         p.on = 0
         h = self._array(torch.zeros((2, 2), dtype=torch.float16, device=self.renderer.device))
-        p.cover = p.tau = p.top = p.thick = h
+        p.cover = p.cover_max = p.tau = p.top = p.thick = h
+        p.has_max = 0
         p.clear_r = p.clear_g = p.clear_b = h
         p.relief_h = p.relief_e = p.relief_n = h
         p.terrain_e = p.terrain_n = h
@@ -331,6 +368,7 @@ class FastRenderer:
         if patch.thick is None:
             raise NotImplementedError("FastRenderer: patches with their thickness map only")
         keep = self._patch_keep
+        stub_h = torch.zeros((2, 2), dtype=torch.float16, device=patch.cover.device)
         p = self.k.Patch()
         p.on = 1
         lat0, lat1 = float(patch.lat0), float(patch.lat1)
@@ -339,6 +377,9 @@ class FastRenderer:
         p.scale = math.pi / (lat1 - lat0)
         p.lon0, p.span = float(patch.lon0), float(patch.span)
         p.cover = self._array(patch.cover, keep=keep)
+        cover_max = _cover_max(patch, globe)
+        p.has_max = int(cover_max is not None)
+        p.cover_max = self._array(cover_max if p.has_max else stub_h, keep=keep)
         p.tau = self._array(patch.tau, keep=keep)
         p.top = self._array(patch.top, keep=keep)
         p.thick = self._array(patch.thick, keep=keep)

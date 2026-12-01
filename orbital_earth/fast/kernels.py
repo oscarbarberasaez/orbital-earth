@@ -227,6 +227,8 @@ class Patch:
     lon0: float
     span: float
     cover: wp.array2d(dtype=wp.float16)
+    cover_max: wp.array2d(dtype=wp.float16)  # coarse, dilated: occupied's test (see has_max)
+    has_max: int
     tau: wp.array2d(dtype=wp.float16)
     top: wp.array2d(dtype=wp.float16)
     thick: wp.array2d(dtype=wp.float16)
@@ -1228,10 +1230,14 @@ def occupied(geo: Geo, cl: Clouds, pt: Patch, ray: wp.vec3d, start: wp.float64,
              stop: wp.float64):  # fmt: skip
     """clouds._occupied_loop: whether the ray can meet a cloud (the dilated coverage at
     `skip_samples` points of its path passes the edge or a point is in the patch, or its
-    path is long)."""
+    path is long). With the patch's `cover_max` (has_max), a ray in the patch's share also
+    needs some cloud in it near a sample (the nearest point of the box): without, its march
+    has no optical depth at any step (the map bounds every step's reads), and is skipped."""
     if stop - start > cl.skip_max_path:
         return True
     n = cl.skip_samples
+    share = bool(False)
+    cloud = bool(pt.has_max == 0)
     for j in range(n):
         d = start + cl.occ_c[j] * (stop - start)
         lat, lon = lat_lon(geo.turn32 @ wp.vec3(geo.origin + d * ray), geo.stretch)
@@ -1239,9 +1245,27 @@ def occupied(geo: Geo, cl: Clouds, pt: Patch, ray: wp.vec3d, start: wp.float64,
             return True
         if pt.on != 0:  # where the patch has a share (not its box)
             inside, lat_p, lon_p = patch_coords(pt, lat, lon)
-            if patch_weight(pt, inside, lat, lon, 0.0) > 0.0:
+            if not share:
+                share = patch_weight(pt, inside, lat, lon, 0.0) > 0.0
+            if not cloud:
+                lat_c, lon_c = patch_clamped(pt, lat, lon)
+                cloud = grid_bilinear(pt.cover_max, lat_c, lon_c) > 0.0
+            if share and cloud:
                 return True
     return False
+
+
+@wp.func
+def patch_clamped(pt: Patch, lat: float, lon: float):
+    """patch_coords of the point of the patch's box nearest to a point (per coordinate)."""
+    dlon = remainder(lon - pt.lon0, 2.0 * PI)
+    if dlon > pt.span:
+        if dlon - pt.span < 2.0 * PI - dlon:
+            dlon = pt.span
+        else:
+            dlon = 0.0
+    lat_b = wp.clamp(lat, pt.lat0, pt.lat1)
+    return (lat_b - pt.mid) * pt.scale, (dlon / pt.span - 0.5) * (2.0 * PI)
 
 
 @wp.func
