@@ -238,21 +238,22 @@ Cycles is asked for no copy of the frame before denoising (Blender's "Noisy Imag
 stage's time (ms) to the answers.
 
 `--preset` sets the render as a whole (each setting still overridden by its own option):
-`production` is the defaults, `iterate` EEVEE drawn off screen, 8 samples, the target's box
-alone. Measured at 1920 x 1080 over the tiled Earth (`--tiles`), `--drop-raw`, on an RTX 5080:
-the step from the Earth's request to the composed answer, median and 90th percentile over 22
-steps of one sequence; the satellite's PSNR in its box of the composed 8-bit images, in sunlight
-(69° above the horizon), low Sun (14°) and eclipse (600 s into the umbra); all in one session
-(two runs of Cycles at 32 samples differ by 63–78 dB).
+`production` is the defaults (Cycles, 128 samples, OptiX's denoiser on an OptiX GPU), `iterate`
+EEVEE drawn off screen, 4 samples, the target's box alone. Measured at 1920 x 1080 over the
+tiled Earth (`--tiles`), `--drop-raw`, on an RTX 5080: the step from the Earth's request to the
+composed answer, median and 90th percentile over 22 steps of one sequence; the satellite's PSNR
+in its box of the composed 8-bit images, in sunlight (69° above the horizon), low Sun (14°) and
+eclipse (600 s into the umbra); all in one session (two runs of Cycles at 32 samples differ by
+63–78 dB).
 
 | | step (median · p90) | fps | render | PSNR against Cycles 32 (sun · low Sun · eclipse) |
 |---|---|---|---|---|
-| `--preset production` (the defaults: Cycles, 128 samples) | 342 · 435 ms | 2.9 | 310 ms | 43 · 39 · 56 dB |
+| `--preset production` (then: Cycles, 128 samples, OpenImageDenoise) | 342 · 435 ms | 2.9 | 310 ms | 43 · 39 · 56 dB |
 | Cycles, 32 samples | 231 · 287 ms | 4.3 | 210 ms | |
 | Cycles, 32, `--denoiser optix` | 180 · 205 ms | 5.6 | 153 ms | 53 · 48 · 55 dB |
 | `--render-box`, 32, `--denoiser optix` | 87 · 137 ms | 11.5 | 64 ms | 52 · 48 · 55 dB |
 | `--render-box --render-scale 0.5`, 16, `--denoiser optix` | 77 · 101 ms | 12.9 | 38 ms | 30 · 28 · 52 dB |
-| `--preset iterate` (`--engine eevee --samples 8 --render-box`) | 69 · 145 ms | 14.4 | 34 ms | 34 · 26 · 43 dB |
+| `--preset iterate` (then: `--engine eevee --samples 8 --render-box`) | 69 · 145 ms | 14.4 | 34 ms | 34 · 26 · 43 dB |
 | `--engine eevee --samples 4 --render-box` | 80 · 116 ms | 12.5 | 16 ms | 31 · 25 · 43 dB |
 | `--engine eevee` (16 samples, the whole frame) | 78 · 131 ms | 12.8 | 45 ms | 34 · 26 · 43 dB |
 
@@ -266,14 +267,28 @@ any setting under ~80 ms, the step is the Earth's server's, not Blender's: Blend
 wrote to the same disk): `--drop-raw` for speed. The tiled Earth loads the blocks that come
 into view over a sequence's first ~10 steps: waits of 40–100 ms for it on some of them (the p90).
 
+Since, Jason-3 along 90 steps in sunlight (the same settings; before and after interleaved, two
+pairs in one session): `iterate` 57.8 · 66.2 → 35.0 · 70.6 ms a step (~28 fps; the other pair
+56.1 · 65.3 → 35.5 · 72.7). From the asset's meshes joined into one (below: the scene's update
+after the target moves 9.4 → 0.4 ms), 4 samples instead of 8 (~4 ms), and the off-screen buffer
+grown by 64 pixels instead of 256 with only the box read back, made half floats in the pass that
+crops it (the render and read-back 29 → 16 ms). The satellite 43 dB from before's in sunlight;
+its PSNR against `production` (Cycles 128) 29.5 dB in sunlight, 36.7 in eclipse (29.8 before:
+EEVEE's eclipse, below). `production`, OptiX's denoiser now its default: 274 · 282 ms (3.7 fps;
+328 with `--keep-objects`), 52 dB against OpenImageDenoise's. With `iterate` Blender's part is
+~23 ms (the draw and read-back 16, the crop 6), the compose's answer ~9 (the Earth's GPU work
+~19 ms, alongside); the 90th percentile is the Earth's server's: runs of ~15 steps with its host
+work at 25–40 ms.
+
 - **Samples.** The denoiser cleans what the samples leave: fewer samples, smoother thin edges
   and textures (solar cells' grids). Below 32 the render shortens little: Cycles' fixed cost
   is ~8 ms a call, the rest is per pixel (1 sample at 1080p, not denoised, 57 ms; OptiX's
   denoiser ~55 ms at 1080p); in a box at half resolution 16 samples take 24 ms, 1 sample not
   denoised 11.5.
-- **`--denoiser optix`** (NVIDIA's, on an OptiX GPU; OpenImageDenoise on the CPU): ~50 ms less
-  a step than OpenImageDenoise at 1080p; against 128 samples as close as OpenImageDenoise at 32
-  (39–55 dB), slightly different in the details.
+- **OptiX's denoiser** (NVIDIA's), the default on an OptiX GPU (`--denoiser oidn`, `--cpu` or no
+  OptiX device: OpenImageDenoise, on the GPU or the CPU): ~50 ms less a step than
+  OpenImageDenoise at 1080p; against 128 samples as close as OpenImageDenoise at 32 (39–55 dB),
+  slightly different in the details.
 - **`--render-box`** renders only the box the target's bounds project to (a margin of 8 pixels):
   the same samples, the alpha identical, but the denoiser sees the box alone, ~4 % mean colour
   difference on the target at 8 samples. The time follows the target's size in the frame.
@@ -289,7 +304,17 @@ into view over a sequence's first ~10 steps: waits of 40–100 ms for it on some
   of a 30-step sequence), the render at 1080p 134 → 45 ms, its box 82 → 35 ms. A new map of the
   Earth's light is drawn once ahead (EEVEE's first image after a change of the world is wrong).
   `--eevee-render` uses Blender's render instead (through an EXR). 16 samples by default: 64
-  look the same; 8 (iterate) and 4 change little.
+  look the same; 8 and 4 (iterate) change little. EEVEE keeps its light probes and buffers in
+  half floats, which lose radiances under ~6e-5: in eclipse the target's only light, the
+  Earth's night side (~1e-7), was lost (the target black, with a red speck from EEVEE's ray
+  tracing). Its lights (the sun lamp and the world) are scaled by a power of two that brings the
+  brighter to ~1 and the pixels divided back: the eclipse like Cycles' (36.7 dB against Cycles
+  128, 29.8 before), the image in sunlight the same.
+- **The asset's meshes joined.** Its plain meshes (no modifiers, shape keys, constraints,
+  animation or children) are joined into one object on import (`--keep-objects`: as they come):
+  Blender's update of the scene after the target moves follows the number of objects (Jason-3's
+  247: 9.4 ms with EEVEE, 0.4 joined; `production` 328 → 274 ms a step), the image the same (47
+  dB against the parts with EEVEE, its samples' noise).
 - Measured and left as they are: Cycles' persistent data (on: ~0.9 s a step without it), bounce
   limits and an adaptive threshold of 0.02 (the same images and time; adaptive sampling off:
   1 ms), the albedo and normal passes for the denoiser (~0.05 s less without them, the details
