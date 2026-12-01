@@ -1321,7 +1321,9 @@ def cloud_march(geo: Geo, l1: Light, l2: Light, two: int, cl: Clouds, pt: Patch,
     `jit`, and the last one over the (1 - jit) ds they leave before the end, in float32, lit
     by `l1` (and by `l2` if `two`: the Moon's pass shares the medium, the colour and the
     transmittance). Returns the light of each, the transmittance, whether
-    the ray entered a cloud (its transmittance fell below 0.9) and where."""
+    the ray entered a cloud (its transmittance fell below 0.9) and where. With `early_exit`
+    the march stops once the transmittance is below it, the rest of the light dropped and the
+    rest of the optical depth estimated (march_tail)."""
     ray = wp.vec3(ray64)
     origin = wp.vec3(geo.origin)
     b = wp.float32(wp.dot(ray64, geo.origin))
@@ -1332,8 +1334,10 @@ def cloud_march(geo: Geo, l1: Light, l2: Light, two: int, cl: Clouds, pt: Patch,
     trans = float(1.0)
     entered = float(0.0)
     has_entered = bool(False)
+    cut = int(-1)
     for i in range(cl.steps + 1):
         if trans < cl.early_exit:
+            cut = i
             break
         d = start + (float(i) + jit) * ds
         dsi = ds
@@ -1343,7 +1347,40 @@ def cloud_march(geo: Geo, l1: Light, l2: Light, two: int, cl: Clouds, pt: Patch,
         light1, light2, trans, has_entered, entered = march_step(
             geo, l1, l2, two, cl, pt, ray, origin, b, q, d, dsi, light1, light2, trans,
             has_entered, entered)  # fmt: skip
+    if cut >= 0:
+        trans = trans * wp.exp(-march_tail(geo, cl, pt, ray, origin, b, q, start, ds, jit, cut))
     return light1, light2, trans, has_entered, entered
+
+
+@wp.func
+def march_tail(geo: Geo, cl: Clouds, pt: Patch, ray: wp.vec3, origin: wp.vec3, b: float,
+               q: float, start: float, ds: float, jit: float, i: int):  # fmt: skip
+    """The optical depth a march stopped before its step `i` leaves, as a column through the
+    medium of that step (the depth below the step's start for a ray going down, above it for
+    one going up; the extinction over the rest of the path for a level one), at most 70."""
+    d = start + (float(i) + jit) * ds
+    dsi = ds
+    if i == cl.steps:
+        d = start + float(cl.steps) * ds
+        dsi = (1.0 - jit) * ds
+    point = origin + d * ray
+    radius = wp.length(point)
+    z = (q + d * (2.0 * b + d)) / (radius + R)
+    normal = point / radius
+    down = -wp.dot(ray, normal)
+    sigma, tau_above, tau, source, h, s_cov, thick = medium(
+        cl, pt, geo.turn32 @ point, z, geo.stretch, d / wp.float32(geo.k00))  # fmt: skip
+    whole = 1.0 - cl.low / 2.0 - cl.high / 2.0
+    column = tau * s_cov / whole
+    p_start = profile_integral(h + dsi * down / thick, cl.low, cl.high)
+    rest = float(70.0)
+    if down > 0.05:
+        rest = column * p_start / down
+    elif down < -0.05:
+        rest = column * (whole - p_start) / (-down)
+    else:
+        rest = sigma * (start + float(cl.steps) * ds - (d - dsi))
+    return wp.min(wp.max(rest, 0.0), 70.0)
 
 
 @wp.func
