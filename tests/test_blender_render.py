@@ -2,7 +2,9 @@
 --render-box, rendered on the CPU (Blender needed: on the PATH, at its Windows default, or
 ORBITAL_EARTH_BLENDER). The pipeline against the previous one (the whole frame divided by its
 alpha) and the Earth's light updated in place were checked to the bit with the Earth server
-(the same frames, composed images and run.json over 15 steps and 5 maps, on the CPU)."""
+(the same frames, composed images and run.json over 15 steps and 5 maps, on the CPU); since the
+box goes to the server premultiplied, the frames and run.json still are, the composed images
+differ by 0.04-0.06 levels of 255 on average."""
 
 import json
 import math
@@ -40,14 +42,12 @@ def answers(log):
             if line.startswith(prefix)]  # fmt: skip
 
 
-@pytest.fixture(scope="module")
-def runs(tmp_path_factory):
-    folder = tmp_path_factory.mktemp("blender-render")
-    # three steps: the built-in satellite in sunlight (the Sun overhead), seen from 30 m off
-    # the centre, turning
+def write_steps(folder, count):
+    """`count` steps: the built-in satellite in sunlight (the Sun overhead), seen from 30 m off
+    the centre, turning."""
     steps = folder / "steps.jsonl"
     lines = []
-    for i in range(3):
+    for i in range(count):
         eye = (-30.0, 4.0 * i - 4.0, 6.0)
         camera = look_at_gl(eye, (0.0, 2.0, 0.0)).tolist()
         a = math.radians(20 * i)
@@ -59,6 +59,13 @@ def runs(tmp_path_factory):
                                                "quaternion_wxyz": q},
              "camera": {"world_from_camera": camera}}))  # fmt: skip
     steps.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return steps
+
+
+@pytest.fixture(scope="module")
+def runs(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("blender-render")
+    steps = write_steps(folder, 3)
     out = {}
     for label, extra in (("whole", []), ("box", ["--render-box"])):
         output = folder / label
@@ -103,3 +110,11 @@ def test_render_box_covers_the_target_and_keeps_its_alpha(runs):
         covered = ra[..., 3] > 0.5
         rel = np.abs(ra[..., :3] - rb[..., :3])[covered].mean() / ra[..., :3][covered].mean()
         assert rel < 0.3
+
+
+def test_optix_denoiser_on_the_cpu_falls_back(tmp_path):
+    log = blender("--cpu", "--output", tmp_path / "run", "--steps", write_steps(tmp_path, 1),
+                  "--width", W, "--height", H, "--samples", 4, "--denoiser", "optix")
+    assert "OpenImageDenoise instead" in log
+    assert [r["name"] for r in answers(log)] == ["frame00000"]
+    assert np.isfinite(np.load(tmp_path / "run" / "frame00000.npy")).all()

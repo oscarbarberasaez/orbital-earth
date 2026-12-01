@@ -48,14 +48,16 @@ composed PNG behind its answer (complete when it appears, all of them before the
 --compose-png: before the step is answered). A new map of the Earth's light is copied into the
 world's image in place as soon as the server has made it, after the step's answer (before the
 next step arrives); Cycles' next render then takes ~0.13 s more at 1080p, as after any change
-of the world. --earth-quality realtime asks the server for its approximate Earth. --timing
-adds each stage's time to the answers.
+of the world (the world's sampling map, its light tree: measured, not the cause).
+--earth-quality realtime asks the server for its approximate Earth. --timing adds each stage's
+time to the answers.
 
 Faster, and approximate (measured against the default in the comparison the docs point to):
---samples (the Cycles samples, denoised by OpenImageDenoise), --render-box (only the box the
-target's bounds project to is rendered: Cycles' time, the denoiser's and the read-back's scale
-with it; the denoiser then sees the box alone) and --engine eevee (Blender's rasteriser: shadow
-maps instead of traced shadows, the Earth's light unshadowed and its reflections from a probe).
+--samples (the Cycles samples, denoised), --denoiser optix (NVIDIA's denoiser instead of
+OpenImageDenoise), --render-box (only the box the target's bounds project to is rendered:
+Cycles' time, the denoiser's and the read-back's scale with it; the denoiser then sees the box
+alone) and --engine eevee (Blender's rasteriser: shadow maps instead of traced shadows, the
+Earth's light unshadowed and its reflections from a probe).
 
     blender -b --python examples/blender_render_target.py -- --output runs/blender-demo \
         --globe ~/earth/globe-2026-09-22 --server-python ~/venv/bin/python --compose
@@ -106,10 +108,14 @@ parser.add_argument("--asset-rotation", type=float, nargs=3, default=(0.0, 0.0, 
 parser.add_argument("--width", type=int, default=1280)
 parser.add_argument("--height", type=int, default=720)
 parser.add_argument("--hfov-deg", type=float, default=50.0)
-parser.add_argument("--samples", type=int, default=128,
-                    help="Cycles' samples a pixel (denoised), EEVEE's with --engine eevee")
+parser.add_argument("--samples", type=int,
+                    help="Cycles' samples a pixel (denoised; default 128), EEVEE's with --engine "
+                    "eevee (default 16: more change nothing visible, measured up to 64)")
 parser.add_argument("--engine", choices=("cycles", "eevee"), default="cycles",
                     help="eevee: Blender's rasteriser, faster and approximate (see above)")
+parser.add_argument("--denoiser", choices=("oidn", "optix"), default="oidn",
+                    help="Cycles' denoiser: OpenImageDenoise, or OptiX (an NVIDIA GPU's; faster, "
+                    "slightly different, see above; OpenImageDenoise on the CPU)")
 parser.add_argument("--render-box", action="store_true",
                     help="render only the box the target's bounds cover in the frame (a margin "
                     "around): faster, the denoiser seeing the box alone (see above)")
@@ -182,10 +188,18 @@ for kind in () if args.cpu else ("OPTIX", "CUDA", "HIP", "METAL", "ONEAPI"):  # 
             break
     except TypeError:
         continue
+if args.samples is None:
+    args.samples = 16 if args.engine == "eevee" else 128
 scene.cycles.samples = args.samples
 scene.cycles.use_denoising = True
-scene.cycles.denoising_use_gpu = not args.cpu  # OpenImageDenoise on the GPU: ~0.1 s a frame
-# (on the CPU: ~3 s)
+scene.cycles.denoiser = "OPENIMAGEDENOISE"
+scene.cycles.denoising_use_gpu = not args.cpu  # OpenImageDenoise on the GPU: ~80 ms a frame at
+# 1080p (on the CPU: ~3 s); OptiX's: ~40 ms less (measured)
+if args.denoiser == "optix":
+    if scene.cycles.device == "GPU" and prefs.compute_device_type == "OPTIX":
+        scene.cycles.denoiser = "OPTIX"
+    else:
+        print("--denoiser optix needs an OptiX GPU: OpenImageDenoise instead", flush=True)
 scene.render.use_persistent_data = True  # BVH, kernels and the world kept between frames
 scene.render.film_transparent = True  # the Earth is orbital-earth's: alpha 0 behind the target
 scene.render.resolution_x, scene.render.resolution_y = args.width, args.height
