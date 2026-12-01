@@ -63,7 +63,23 @@ parser.add_argument("--height", type=int, default=720)
 parser.add_argument("--hfov-deg", type=float, default=50.0)
 parser.add_argument("--target-usd", help="a USD asset to use as the target (metres)")
 parser.add_argument("--sun-intensity", type=float, default=1000.0)
-parser.add_argument("--subframes", type=int, default=16, help="RTX subframes per capture")
+parser.add_argument("--subframes", type=int, default=16,
+                    help="RTX subframes per capture (the real-time renderer: ~7.5 ms each at "
+                    "1080p on an RTX 5080; 16: 0.14 s a capture, 4: 0.06 s, 1: 0.035 s)")
+parser.add_argument("--renderer", choices=("realtime", "pathtracing"), default="realtime",
+                    help="realtime (default): RTX's real-time path tracer; pathtracing: its "
+                    "reference path tracer (seconds a frame: a reference, not a loop)")
+parser.add_argument("--aa", choices=("dlss", "dlaa", "taa", "fxaa", "none"), default="dlss",
+                    help="the real-time renderer's antialiasing and upscaling: dlss (default, "
+                    "Isaac's: rendered at a lower resolution and upscaled, --dlss-mode), dlaa "
+                    "(DLSS at the full resolution: ~1.6 x the time a subframe; at 1 subframe "
+                    "its frame lags one update), taa, fxaa or none")
+parser.add_argument("--dlss-mode", choices=("performance", "balanced", "quality", "auto"),
+                    default="performance",
+                    help="DLSS's resolution (default performance, Isaac's: half a side)")
+parser.add_argument("--spp", type=int, default=32,
+                    help="--renderer pathtracing: samples a pixel per subframe (--subframes x "
+                    "--spp in all; its OptiX denoiser on)")
 parser.add_argument("--capture-steps", choices=("auto", "1", "2"), default="auto",
                     help="Replicator updates per capture: 1 when the frame they give is the "
                     "step's own, 2 when it can still be the step before; auto (default): 1 if "
@@ -255,6 +271,28 @@ settings.set("/rtx/post/backgroundZeroAlpha/outputAlphaInComposite", True)
 settings.set("/rtx/post/histogram/enabled", False)
 settings.set("/rtx/sceneDb/ambientLightIntensity", 0.0)
 settings.set("/rtx/indirectDiffuse/enabled", True)
+# the renderer and its antialiasing (Isaac Sim 6.1's settings; set again once the camera's
+# render product exists: Isaac sets the antialiasing back when one is made)
+if args.renderer == "pathtracing":
+    RENDER_SETTINGS = {"/rtx/rendermode": "PathTracing", "/rtx/pathtracing/spp": args.spp,
+                       "/rtx/pathtracing/totalSpp": args.spp * args.subframes,
+                       "/rtx/pathtracing/optixDenoiser/enabled": True}  # fmt: skip
+else:
+    RENDER_SETTINGS = {
+        "/rtx/rendermode": "RealTimePathTracing",
+        "/rtx/post/aa/op": {"none": 0, "taa": 1, "fxaa": 2, "dlss": 3, "dlaa": 4}[args.aa],
+        "/rtx/post/dlss/execMode": {"performance": 0, "balanced": 1, "quality": 2,
+                                    "auto": 3}[args.dlss_mode]}  # fmt: skip
+
+
+def render_settings():
+    """Set the renderer's settings; those that did not hold (none expected)."""
+    for key, value in RENDER_SETTINGS.items():
+        settings.set(key, value)
+    return {k: settings.get(k) for k, v in RENDER_SETTINGS.items() if settings.get(k) != v}
+
+
+render_settings()
 
 omni.usd.get_context().new_stage()
 stage = omni.usd.get_context().get_stage()
@@ -517,6 +555,10 @@ transparent(rp)
 hdr = rep.AnnotatorRegistry.get_annotator("HdrColor")
 hdr.attach([rp])
 capture(hdr, 2)  # the render product's first data
+unset = render_settings()
+if unset:
+    print(f"WARNING: settings that did not hold: {unset}", flush=True)
+capture(hdr, 2)
 stale, stale_trials = stale_frame_test(first)
 capture_steps = 1 if (stale if args.capture_steps == "auto" else args.capture_steps == "1") else 2
 print(f"stale-frame test: one update gives "
@@ -532,6 +574,10 @@ writer = RunWriter(args.output, args.width, args.height, K, stage0, engine="isaa
                           "earthshine": {"dome_per_unit": per_unit, "check": earthshine_check},
                           "hdr": "HdrColor: linear RGB and alpha (zero-alpha background)",
                           "capture": {"subframes": args.subframes, "updates": capture_steps,
+                                      "renderer": args.renderer, "aa": args.aa,
+                                      "dlss_mode": args.dlss_mode,
+                                      "settings": {k: settings.get(k)
+                                                   for k in RENDER_SETTINGS},
                                       "stale_frame_test": {"current": stale,
                                                            "trials": stale_trials}}},
                    background=True)  # fmt: skip

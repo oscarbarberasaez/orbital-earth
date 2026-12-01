@@ -99,7 +99,7 @@ def test_one_update_gives_the_steps_own_frame(tmp_path):
     assert run["capture"]["stale_frame_test"]["current"] is True, run["capture"]
     steps = [Step.from_dict(d, i) for i, d in enumerate(raw)]
     own, previous = [], []
-    for before, step in zip([None, *steps[:-1]], steps):
+    for before, step in zip([None, *steps[:-1]], steps, strict=True):
         box = alpha_box(np.load(out / f"{step.name}.npy"))
         own.append(np.abs(box - projected_box(step)).max())
         if before is not None:
