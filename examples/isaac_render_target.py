@@ -118,6 +118,9 @@ parser.add_argument("--drop-raw", action="store_true",
 parser.add_argument("--environment-raw", action="store_true",
                     help="ask the server for each map's floats in its answer (no .hdr read "
                     "back; a server that cannot sends none and the file is read)")
+parser.add_argument("--earth-quality", choices=("exact", "realtime"), default="exact",
+                    help="the server's estimator for the Earth and its light: exact (default) "
+                    "or realtime (its faster tier)")
 parser.add_argument("--timing", action="store_true",
                     help="each step's answer carries the time of its stages (ms), the server's "
                     "too")
@@ -455,7 +458,8 @@ server, earth_light, dome_rgb = None, None, None
 textures = args.output / "earthshine"
 if args.globe:
     server = EarthServer.start(args.globe, args.server_python, vram=args.server_vram,
-                               tiles=args.tiles if args.compose else None)  # fmt: skip
+                               tiles=args.tiles if args.compose else None,
+                               quality=args.earth_quality)  # fmt: skip
     # the server's maps are in its units: in this light's, k_rgb / the server's per channel,
     # given by the dome's colour and intensity (the server's file is the texture as it is)
     dome_rgb = k_rgb / np.array(server.k_rgb, np.float64)
@@ -625,7 +629,8 @@ writer = RunWriter(args.output, args.width, args.height, K, stage0, engine="isaa
                                                    for k in RENDER_SETTINGS},
                                       "stale_frame_test": {"current": stale,
                                                            "trials": stale_trials}},
-                          "raw_dropped": args.drop_raw},
+                          "raw_dropped": args.drop_raw,
+                          "earth": {"quality": args.earth_quality}},
                    background=True, arrays=not args.drop_raw)  # fmt: skip
 files = ThreadPoolExecutor(1)  # the frame's float32 copy and its writing, in order
 # the first step's map is the check's, already on the dome
