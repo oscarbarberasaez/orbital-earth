@@ -712,6 +712,20 @@ class EarthRenderer:
             out = out.reshape(last - first, ss, camera.width, ss, 3).mean(dim=(1, 3))
         return out if as_tensor else out.cpu().numpy()
 
+    def render_behind(self, camera, when, hidden, supersample=1, scale=1.0, sun=None,
+                      night=True):  # fmt: skip
+        """`render` (a tensor) without the pixels `hidden` marks ((H, W) bool or uint8 on the
+        device: what a target in front hid in the frame before; 0 there for now), and
+        fill(need): renders the pixels of them `need` marks ((H, W), on the device: those the
+        target leaves seen after all) into it, as `render` would have to the bit; it returns
+        False, having done nothing, once the renderer has rendered another view (render again
+        then). The fill is None when nothing was left out (the warp backend at scale 1 leaves
+        pixels out; the others render everything)."""
+        if self._fast is not None:
+            return self._fast.render_behind(camera, when, hidden, supersample, scale, sun, night)
+        return self.render(camera, when, supersample, sun=sun, night=night, as_tensor=True,
+                           scale=scale), None  # fmt: skip
+
     def _passes(self, camera, when, view, night, moon, sun_disc):
         """The lighting passes: (view, k_rgb, solar disc, lights, airglow) lit by the Sun with
         the night side's emissions if `night`, plus one lit by the Moon if `moon`."""

@@ -181,9 +181,16 @@ class FastRenderer:
         self.patch = self._no_patch()
         self._jitter = {}
         self._jitter_stub = self._array(torch.zeros(1, dtype=torch.float32, device=dev))
-        self._flags = torch.zeros(1, dtype=torch.int32, device=dev)
-        self._moon = torch.zeros(1, dtype=torch.int32, device=dev)  # the Moon's pass, or not
-        self._moon_wp = wp.from_torch(self._moon)
+        # the lights' gate and the Moon's pass (or not) of the views and of the maps apart: a
+        # map made between a view's render and its fill leaves the view's as they were
+        self._flags = {kind: torch.zeros(1, dtype=torch.int32, device=dev)
+                       for kind in ("view", "map")}  # fmt: skip
+        self._moon = {kind: torch.zeros(1, dtype=torch.int32, device=dev)
+                      for kind in ("view", "map")}  # fmt: skip
+        self._moon_wp = {kind: wp.from_torch(t) for kind, t in self._moon.items()}
+        self._pick_stub = self._array(torch.zeros(1, dtype=torch.uint8, device=dev),
+                                      dtype=wp.uint8)  # fmt: skip
+        self._views = 0  # the views rendered (a fill is made before the next one)
         self._streams = {}
         self._vec_stub = self._array(torch.zeros((AIR_PARTS * 4, 3), dtype=torch.float32,
                                                  device=dev), dtype=wp.vec3)  # fmt: skip
@@ -636,56 +643,75 @@ class FastRenderer:
         return stream
 
     def _launch(self, geo, sun_light, moon_light, moon, out, n_out, n_rays, calls, sizes,
-                whole=None, moon_grid=None):  # fmt: skip
+                whole=None, moon_grid=None, kind="view", hidden=None):  # fmt: skip
         """The kernels: whether the Moon's pass is drawn (`moon`; if `moon_grid` = (the
         camera's inverse intrinsics, columns, rows), where EarthRenderer.needs_moon would, on
         the device), the night lights' gate (per call of the reference, or over `whole` = (its
-        geometry, its sub-rays): the whole frame) and the radiance."""
+        geometry, its sub-rays): the whole frame) and the radiance (`hidden`: a uint8 tensor
+        of the output pixels left out). Returns fill(need): the radiance of the pixels `need`
+        marks, launched again as it was."""
         wp, k = self.wp, self.k
         flag_geo, flag_rays = (geo, n_rays) if whole is None else whole
         stream = self._stream()
         self.clouds.early_exit = self.early_exit
         self.clouds.steps = int(self.renderer.globe.steps)  # (the globe's, set at any time)
-        self._moon.zero_()
+        self._moon[kind].zero_()
         if moon and moon_grid is None:
-            self._moon.fill_(1)
+            self._moon[kind].fill_(1)
         elif moon:
             inv_k, cols, rows = moon_grid
             wp.launch(k.moon_flag, dim=cols * rows,
                       inputs=[geo, inv_k, MOON_GRID, cols, sun_light.sun, moon_light.sun,
-                              self._moon_wp], device=self.device, stream=stream)  # fmt: skip
+                              self._moon_wp[kind]], device=self.device, stream=stream)  # fmt: skip
         if sun_light.has_lights:
-            if self._flags.numel() < calls:
-                self._flags = torch.zeros(calls, dtype=torch.int32, device=self.renderer.device)
-            self._flags.zero_()
-            flags = wp.from_torch(self._flags)
+            if self._flags[kind].numel() < calls:
+                self._flags[kind] = torch.zeros(calls, dtype=torch.int32,
+                                                device=self.renderer.device)  # fmt: skip
+            self._flags[kind].zero_()
+            flags = wp.from_torch(self._flags[kind])
             if not _all_day(geo.origin, sun_light.sun):
                 wp.launch(k.dark_flags, dim=flag_rays, inputs=[flag_geo, sun_light.sun, flags],
                           device=self.device, stream=stream)  # fmt: skip
         else:
-            flags = wp.from_torch(self._flags)
+            flags = wp.from_torch(self._flags[kind])
+        table = None
         if self.jitter_mode == "exact" and self.clouds.on:
-            jitter = wp.from_torch(self._jitter_table(sizes))
+            table = self._jitter_table(sizes)
+            jitter = wp.from_torch(table)
         else:
             jitter = self._jitter_stub
         flat = wp.from_torch(out.view(-1, 3), dtype=wp.vec3)
-        wp.launch(k.radiance, dim=n_out,
-                  inputs=[geo, sun_light, moon_light, self._moon_wp, self.air, self.surface,
-                          self.clouds, self.patch, flags, jitter, flat],
-                  device=self.device, stream=stream)  # fmt: skip
+        inputs = [geo, sun_light, moon_light, self._moon_wp[kind], self.air, self.surface,
+                  self.clouds, self.patch, flags, jitter]  # fmt: skip
+        pick, mode = self._pick_stub, 0
+        if hidden is not None:
+            pick, mode = wp.from_torch(hidden.reshape(-1), dtype=wp.uint8), 1
+        wp.launch(k.radiance, dim=n_out, inputs=[*inputs, pick, mode, flat], device=self.device,
+                  stream=stream)  # fmt: skip
+
+        def fill(need):
+            need = need.reshape(-1).to(torch.uint8).contiguous()
+            wp.launch(k.radiance, dim=n_out,
+                      inputs=[*inputs, wp.from_torch(need, dtype=wp.uint8), 2, flat],
+                      device=self.device, stream=self._stream())  # fmt: skip
+
+        fill.keep = (out, table)  # the memory its inputs point to
+        return fill
 
     # --- the renderer's methods ----------------------------------------------------------------
 
     def render(self, camera, when, supersample=1, rows=None, chunk=None, sun=None, night=True,
-               as_tensor=False, scale=1.0):  # fmt: skip
+               as_tensor=False, scale=1.0, hidden=None):  # fmt: skip
         """As EarthRenderer.render: the linear radiance (H, W, 3, float32) of the Earth seen by
         `camera` at `when` (the rows' range, `supersample` rays per pixel side, `scale` with
         the bicubic resampling; `chunk` sets the calls of the reference: with the "exact"
-        jitter, their draws)."""
+        jitter, their draws; `hidden`: see render_behind)."""
         from ..frames import as_utc
         from ..render import scaled_camera
 
         r = self.renderer
+        if hidden is not None and (scale != 1.0 or rows is not None):
+            raise ValueError("hidden pixels at scale 1 and the whole frame only")
         if scale != 1.0:
             if rows is not None:
                 raise ValueError("rows and scale together are not supported")
@@ -741,9 +767,32 @@ class FastRenderer:
                 self._air_tables(0, sun_light, position, ranges)
                 if moon:
                     self._air_tables(1, moon_light, position, ranges)
-        self._launch(geo, sun_light, moon_light, moon, out, (last - first) * camera.width,
-                     n_sub * width, len(sizes), sizes, whole, grid)  # fmt: skip
+        self._views += 1
+        self._fill = self._launch(geo, sun_light, moon_light, moon, out,
+                                  (last - first) * camera.width, n_sub * width, len(sizes), sizes,
+                                  whole, grid, hidden=hidden)  # fmt: skip
         return out if as_tensor else out.cpu().numpy()
+
+    def render_behind(self, camera, when, hidden, supersample=1, scale=1.0, sun=None,
+                      night=True):  # fmt: skip
+        """As EarthRenderer.render_behind."""
+        if hidden is None or scale != 1.0:
+            return self.render(camera, when, supersample, sun=sun, night=night, as_tensor=True,
+                               scale=scale), None  # fmt: skip
+        if tuple(hidden.shape) != (camera.height, camera.width):
+            raise ValueError(f"hidden {tuple(hidden.shape)} is not the camera's "
+                             f"{(camera.height, camera.width)}")  # fmt: skip
+        out = self.render(camera, when, supersample, sun=sun, night=night, as_tensor=True,
+                          hidden=hidden.to(torch.uint8).contiguous())  # fmt: skip
+        views, fill = self._views, self._fill
+
+        def later(need):
+            if self._views != views:  # another view rendered since: its tables in their place
+                return False
+            fill(need)
+            return True
+
+        return out, later
 
     def environment(self, position, when, axes=None, width=512, frame="ecef", sun=None,
                     chunk=None, night=True, as_tensor=False):  # fmt: skip
@@ -781,11 +830,11 @@ class FastRenderer:
         out = torch.empty((height, width, 3), dtype=torch.float32, device=r.device)
         if self._quality == "realtime":  # the tables of a view that holds every direction
             ranges = self._sphere_ranges(position)
-            if ranges is not None:
-                self._air_tables(0, sun_light, position, ranges)
+            if ranges is not None:  # (slots of their own: see _launch's kind)
+                self._air_tables(2, sun_light, position, ranges)
                 if moon:
-                    self._air_tables(1, moon_light, position, ranges)
-        self._launch(geo, sun_light, moon_light, moon, out, n, n, len(sizes), sizes)
+                    self._air_tables(3, moon_light, position, ranges)
+        self._launch(geo, sun_light, moon_light, moon, out, n, n, len(sizes), sizes, kind="map")
         return out if as_tensor else out.cpu().numpy()
 
     def _sphere_ranges(self, position):

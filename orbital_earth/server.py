@@ -43,7 +43,11 @@ Requests ("op"):
 
 - "earth" (protocol 2): the Earth for a camera (camera, utc, scale, supersample as "compose";
   "id": a name for it) rendered now and kept for the "compose" naming it: sent as soon as a
-  step's state is known, it renders while the engine renders its frame. Answer: {"id"}.
+  step's state is known, it renders while the engine renders its frame. Answer: {"id"}. At
+  scale 1 (the warp backend) it leaves out the pixels the opaque part of its "sequence"'s
+  (default "") frame before hid, eroded by HIDE_MARGIN pixels, and the "compose" renders the
+  ones of them its frame does not hide: the same frame to the bit, the Earth's rays behind a
+  target that fills a quarter of the view mostly saved (Session's `skip_hidden`).
 - "flush" (protocol 2): waits for the files still being written. Answer: {"ok"}.
 - "tcp" (protocol 2): the requests and answers move to a TCP connection: the server listens
   on a free port and answers {"port", "hosts"} (its addresses), the client connects to one of
@@ -82,6 +86,11 @@ from pathlib import Path
 import numpy as np
 
 PROTOCOL = 2
+# pixels the opaque part of the frame before is eroded by, for the "earth" that follows: the
+# pixels a target moving less than that a step uncovers rendered ahead, the others at the
+# compose (measured at 1080p under a full synthetic load, a target moving 3 px a step: the
+# step's median 29.4 ms at 0, 30.3 at 2, 33.5 at 8)
+HIDE_MARGIN = 2
 
 
 def local_path(path):
@@ -257,13 +266,17 @@ class _Marks:
 class Session:
     """The requests of one client served by a renderer (`render.EarthRenderer`)."""
 
-    def __init__(self, renderer, keep_earths=4, meter_previous=True):
+    def __init__(self, renderer, keep_earths=4, meter_previous=True, skip_hidden=True,
+                 hide_margin=HIDE_MARGIN):  # fmt: skip
         import torch
 
         self.renderer = renderer
         # a sequence's metering made aside, used by its next frame: key -> log2 white or a
         # future of it (False: every frame metered in its own request)
         self.meter_previous, self.metering = meter_previous, {}
+        # an "earth" leaves out what the sequence's target hid in its frame before, eroded by
+        # hide_margin pixels: key -> (H, W) bool on the device (False: everything rendered)
+        self.skip_hidden, self.hide_margin, self.hidden = skip_hidden, int(hide_margin), {}
         self._meter_pool = self._meter_stream = None
         self.k_default = np.array(renderer.camera_model.k, np.float64)
         self.device = torch.device(getattr(renderer, "device", "cpu"))
@@ -425,9 +438,16 @@ class Session:
         name = str(req["id"])
         self.earths.pop(name, None)
         marks = _Marks(self.device)
-        earth = self.render(self.camera(req), req)
+        camera = self.camera(req)
+        hidden = self.hidden.get(req.get("sequence", "")) if self.skip_hidden else None
+        if (hidden is not None and float(req.get("scale", 1.0)) == 1.0
+                and tuple(hidden.shape) == (camera.height, camera.width)):  # fmt: skip
+            earth, fill = self.renderer.render_behind(
+                camera, req["utc"], hidden, supersample=int(req.get("supersample", 1)))
+        else:
+            earth, fill = self.render(camera, req), None
         marks.end()
-        self.earths[name] = (self.earth_key(req), earth, marks)
+        self.earths[name] = (self.earth_key(req), earth, marks, (hidden, fill))
         while len(self.earths) > self.keep_earths:
             self.earths.popitem(last=False)
         stages("render")
@@ -441,11 +461,11 @@ class Session:
 
         stages = _Stages(bool(req.get("profile")), self.device)
         camera = self.camera(req)
-        earth, reused, marks = None, False, None
+        earth, reused, marks, (hidden, fill) = None, False, None, (None, None)
         if req.get("earth") is not None:  # rendered ahead for this very view
-            key, kept, marks = self.earths.pop(str(req["earth"]), (None, None, None))
+            key, kept, marks, left_out = self.earths.pop(str(req["earth"]), (None,) * 4)
             if key == self.earth_key(req):
-                earth, reused = kept, True
+                earth, reused, (hidden, fill) = kept, True, left_out
                 if stages.on:
                     stages.extra.update(marks.waited())
             elif key is not None:
@@ -471,6 +491,12 @@ class Session:
         if rgba is not None and tuple(rgba.shape) != (y1 - y0, x1 - x0, 4):
             raise ValueError(f"the frame's shape {tuple(rgba.shape)} is not the bbox's "
                              f"{(y1 - y0, x1 - x0, 4)}")  # fmt: skip
+        if fill is not None:  # the pixels left out that this frame's target does not hide
+            need = hidden.clone()
+            if rgba is not None and rgba.numel():
+                need[y0:y1, x0:x1] &= ~(rgba[..., 3] >= 1)
+            if not fill(need):  # another view rendered since: this one again, whole
+                earth = self.render(camera, req)
         stages("upload")
         # the engine's units into the renderer's, its exposure gain undone
         to_default = torch.as_tensor(
@@ -493,6 +519,11 @@ class Session:
         stages("compose")
         r = self.renderer
         key = req.get("sequence", "")
+        if self.skip_hidden and rgba is not None and rgba.numel() and composed.is_cuda:
+            # for this sequence's next "earth"
+            self.hidden[key] = self._hidden(rgba[..., 3] >= 1, (x0, y0), (height, width))
+        else:
+            self.hidden.pop(key, None)
         dt, lag = float(req.get("dt", 0.0)), float(req.get("lag", 0.3))
         follow = key in self.whites and dt > 0 and lag > 0
         previous = self.metering.pop(key, None) if follow and self.meter_previous else None
@@ -538,6 +569,22 @@ class Session:
         if stages.on:
             answer["profile"] = {"read": self.read_ms, **stages.times, **stages.extra}
         return answer, payload
+
+    def _hidden(self, opaque, origin, size):
+        """The frame's pixels (`size`, bool) at least `hide_margin` pixels inside the opaque
+        part of its box (`opaque`, the box's bool at `origin` = (x0, y0)): on the device."""
+        import torch
+        import torch.nn.functional as F
+
+        m = self.hide_margin
+        if m > 0:  # eroded: a pixel with any pixel not opaque within m (the box's outside too)
+            seen = F.pad((~opaque).to(torch.float16)[None, None], (m, m, m, m), value=1.0)
+            seen = F.max_pool2d(F.max_pool2d(seen, (1, 2 * m + 1), 1), (2 * m + 1, 1), 1)
+            opaque = seen[0, 0] == 0
+        out = torch.zeros(size, dtype=torch.bool, device=opaque.device)
+        x0, y0 = origin
+        out[y0 : y0 + opaque.shape[0], x0 : x0 + opaque.shape[1]] = opaque
+        return out
 
     def _meter_aside(self, composed, camera, utc, alpha):
         """A future of log2 of the white of this composition, metered in a worker thread (on

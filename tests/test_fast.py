@@ -194,6 +194,45 @@ def test_the_realtime_environment_reads_the_air_tables_near_the_march():
     fast.options = RealtimeOptions()
 
 
+@pytest.mark.parametrize("kind", ["torch", "hash", "exact", "realtime"])
+def test_the_pixels_left_out_and_filled_later_are_the_renders_to_the_bit(kind):
+    # render_behind leaves out the pixels a target hid in the frame before (0 for now) and
+    # fills the ones the next frame shows: each the render's own value, a map made between
+    # included; once another view is rendered it fills nothing (False). The torch backend
+    # renders everything (no fill)
+    if kind != "torch" and not (HAS_WARP and torch.cuda.is_available()):
+        pytest.skip("needs warp-lang and a CUDA GPU")
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    if kind == "torch":
+        r = _renderer(device, "torch")
+    else:
+        r = _renderer(device, "warp", jitter="exact" if kind == "exact" else "hash",
+                      quality="realtime" if kind == "realtime" else "exact")  # fmt: skip
+    cam = _views(64, 48)["oblique"]
+    hidden = torch.zeros((48, 64), dtype=torch.bool, device=device)
+    hidden[10:30, 20:50] = True
+    need = torch.zeros_like(hidden)
+    need[10:30, 20:28] = True  # (the target moved: these are seen now)
+    position = 6.8e6 * np.array([0.6, 0.8, 0.0])
+    for ss in (1, 2):
+        for sun in (SUN, (-0.8, -0.6, 0.0)):
+            whole = r.render(cam, WHEN, supersample=ss, sun=sun, as_tensor=True)
+            assert float(whole.max()) > 0
+            out, fill = r.render_behind(cam, WHEN, hidden, supersample=ss, sun=sun)
+            if kind == "torch":
+                assert fill is None and torch.equal(out, whole)
+                continue
+            assert torch.equal(out[~hidden], whole[~hidden]) and not out[hidden].any()
+            r.environment(position, WHEN, width=32, sun=sun)  # a map between
+            assert fill(need)
+            seen = ~hidden | need
+            assert torch.equal(out[seen], whole[seen]) and not out[~seen].any()
+    if kind != "torch":
+        out, fill = r.render_behind(cam, WHEN, hidden, sun=SUN)
+        r.render(cam, WHEN, sun=SUN)
+        assert not fill(need) and not out[need].any()
+
+
 @pytest.mark.parametrize("backend", ["torch", "warp", "realtime"])
 def test_the_frame_does_not_depend_on_the_patch_box(tmp_path, backend):
     # the same view through two patches of different boxes that both hold what it needs: the

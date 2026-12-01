@@ -253,18 +253,21 @@ class EarthServer:
                 "K": np.asarray(K).tolist(), "width": int(width), "height": int(height),
                 "world_to_ecef": frame.world_to_ecef.tolist()}  # fmt: skip
 
-    def earth(self, world_from_camera, K, width, height, frame, utc, scale=0.5, supersample=1):
+    def earth(self, world_from_camera, K, width, height, frame, utc, scale=0.5, supersample=1,
+              sequence=""):  # fmt: skip
         """The Earth for a camera rendered ahead, while the engine renders its frame: send it
         as soon as the step's state is known and pass what it returns as `compose`'s `earth`
         (with the same camera, instant, `scale` and `supersample`). None from a server that
-        cannot (`compose` then renders it)."""
+        cannot (`compose` then renders it). At scale 1 the server leaves out what the target
+        of the `sequence`'s frame before hid, and renders what of it the new frame shows at
+        the compose: the same image, to the bit."""
         if self.protocol < 2:
             return None
         name = f"earth{self._earth_count}"
         self._earth_count += 1
         self._earths[name] = self.send(
             op="earth", id=name, utc=str(utc), scale=float(scale), supersample=int(supersample),
-            camera=self._camera(world_from_camera, K, width, height, frame))
+            sequence=sequence, camera=self._camera(world_from_camera, K, width, height, frame))
         return name
 
     def compose(self, world_from_camera, K, width, height, frame, utc, rgba, k_rgb, out=None,

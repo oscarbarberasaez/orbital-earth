@@ -173,6 +173,63 @@ def test_a_sequence_follows_the_metering_of_the_frame_before(device):
         assert run(Session(r, meter_previous=previous), dts) == pytest.approx(expected, abs=1e-9)
 
 
+@pytest.mark.parametrize("device", DEVICES)
+def test_an_earth_without_what_the_target_hid_gives_the_same_frames(device):
+    # an "earth" leaves out what the sequence's target hid in its frame before (eroded by the
+    # margin) and the compose renders what of it the new frame shows: the same 8-bit frames
+    # as rendering everything, the target moving, gone, back, with a map between and with
+    # two earths sent before their composes (the first then rendered again, whole)
+    sys.path.insert(0, str(TESTS))
+    from test_render import renderer
+
+    from orbital_earth.server import Session
+
+    r = renderer(device)
+    camera = {"world_from_camera": POSE.tolist(), "K": K.tolist(), "width": WIDTH,
+              "height": HEIGHT, "world_to_ecef": STAGE.world_to_ecef.tolist()}  # fmt: skip
+    shifts = [0, 1, 3, None, 2, -2, 0, 4]  # columns the target moved by; None: no target
+    position = (STAGE.world_to_ecef @ np.array([0.0, 0.0, 0.0, 1.0]))[:3]
+
+    def run(session):
+        frames, left_out = [], 0
+
+        def earth(i):
+            nonlocal left_out
+            session.earth({"camera": camera, "utc": WHEN, "id": f"e{i}", "scale": 1.0,
+                           "sequence": "s"})  # fmt: skip
+            left_out += session.earths[f"e{i}"][3][1] is not None
+
+        def compose(i):
+            rgba = None if shifts[i] is None else np.roll(target(), shifts[i], axis=1)
+            req = {"camera": camera, "utc": WHEN, "k_rgb": [0.5, 0.6, 0.7], "gain": 2.0,
+                   "sequence": "s", "dt": 0.1 if i else 0.0, "scale": 1.0, "reply": "raw",
+                   "earth": f"e{i}"}  # fmt: skip
+            if rgba is None:
+                answer, rgb = session.compose({**req, "bbox": [0, 0, 0, 0]}, None)
+            else:
+                answer, rgb = session.compose({**req, "shape": [HEIGHT, WIDTH, 4],
+                                               "dtype": "float32"},
+                                              bytearray(rgba.tobytes()))  # fmt: skip
+            assert answer["earth_reused"]
+            frames.append(np.array(rgb))
+
+        for i in range(6):
+            earth(i)
+            if i == 2:
+                session.environment({"position_ecef": position.tolist(), "utc": WHEN,
+                                     "axes": np.eye(3).tolist(), "width": 32,
+                                     "reply": "raw"})  # fmt: skip
+            compose(i)
+        earth(6), earth(7), compose(6), compose(7)
+        return frames, left_out
+
+    full, none = run(Session(r, skip_hidden=False))
+    behind, left_out = run(Session(r, hide_margin=1))
+    assert none == 0 and all(np.array_equal(a, b) for a, b in zip(full, behind, strict=True))
+    if device == "cuda" and r.backend == "warp":
+        assert left_out >= 5  # (after a frame with a target, at scale 1)
+
+
 def test_a_file_the_server_cannot_write_is_an_error_at_close(tmp_path):
     server = start(tmp_path)
     blocked = tmp_path / "not-a-folder"

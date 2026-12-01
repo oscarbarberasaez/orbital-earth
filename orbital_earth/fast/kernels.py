@@ -1771,10 +1771,20 @@ def moon_flag(geo: Geo, inv_k: wp.mat33d, step: int, cols: int, sun: wp.vec3d, m
 @wp.kernel
 def radiance(geo: Geo, sun_light: Light, moon_light: Light, moon: wp.array(dtype=int),
              air: Air, surf: Surface, cl: Clouds, pt: Patch, flags: wp.array(dtype=int),
-             jitter: wp.array(dtype=float), out: wp.array(dtype=wp.vec3)):  # fmt: skip
+             jitter: wp.array(dtype=float), pick: wp.array(dtype=wp.uint8), pick_mode: int,
+             out: wp.array(dtype=wp.vec3)):  # fmt: skip
     """EarthRenderer.render (or .environment) of one output pixel: the mean of its sub-rays,
-    each the sum of the Sun's pass and, if moon[0], the Moon's."""
+    each the sum of the Sun's pass and, if moon[0], the Moon's. `pick_mode` 1: the pixels
+    `pick` marks are left out (0: a target hides them); 2: only those are rendered, the others
+    left as they are (the ones of them needed after all)."""
     tid = wp.tid()
+    if pick_mode != 0:
+        picked = pick[tid] != wp.uint8(0)
+        if pick_mode == 1 and picked:
+            out[tid] = wp.vec3(0.0)
+            return
+        if pick_mode == 2 and not picked:
+            return
     two = moon[0]
     n = 1
     if geo.mode == 0:
