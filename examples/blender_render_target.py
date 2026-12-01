@@ -65,10 +65,10 @@ its reflections from a probe; drawn as the viewport draws it, off screen: the sa
 render, ~3 x faster at 1080p; its render, through an EXR, with --eevee-render).
 
 --preset sets these as a whole (each still overridden by its own option). Measured at 1920 x
-1080 over the tiled Earth, the median step (the satellite's PSNR against Cycles at 32 samples,
-in sunlight, low Sun and eclipse): production, the defaults, ~0.34 s (43, 39, 56 dB); iterate,
-EEVEE drawn off screen at 8 samples in the target's box, ~70 ms (34, 26, 43 dB), the Earth's
-server then the slower of the two.
+1080 over the tiled Earth, Jason-3 along 90 steps in sunlight, the median step (the satellite's
+PSNR against Cycles at 128 samples, in sunlight and eclipse): production, the defaults, ~0.27 s;
+iterate, EEVEE drawn off screen at 4 samples in the target's box, ~35 ms (29, 37 dB), the
+Earth's server then the slower of the two (its slow steps the step's 90th percentile, ~70 ms).
 
     blender -b --python examples/blender_render_target.py -- --output runs/blender-demo \
         --globe ~/earth/globe-2026-09-22 --server-python ~/venv/bin/python --compose
@@ -522,6 +522,7 @@ if args.engine == "cycles":
 # pool allocated: 0.1-1 s; one per size kept filled the GPU's memory), and only the border is
 # read back.
 VIEW = {"on": False}
+LEVEL = {"scale": 1.0, "map": 1.0}  # EEVEE's lights scaled (light_scale, below)
 if args.engine == "eevee" and not args.eevee_render:
     try:
         import gpu
@@ -585,8 +586,10 @@ def render_pixels(path):
     """Render the scene: its RGBA (float32, H x W x 4, rows bottom first; the colour
     premultiplied, linear), Cycles' kept in memory, EEVEE's drawn off screen, else (a Cycles
     that keeps none, --eevee-render) written to `path` (a 32-bit EXR) and read back."""
-    if VIEW["on"]:
-        return draw_pixels()
+    if args.engine == "eevee":
+        rgba = draw_pixels() if VIEW["on"] else render_file(path)
+        f = LEVEL["scale"]
+        return rgba if f == 1.0 else rgba * np.float32((1 / f, 1 / f, 1 / f, 1.0))
     if KEPT["on"]:
         KEPT.pop("rgba", None)
         bpy.ops.render.render(write_still=False)
@@ -594,6 +597,11 @@ def render_pixels(path):
             return KEPT.pop("rgba")
         KEPT["on"] = False
         print("Cycles kept no result in memory: the EXR from now on", flush=True)
+    return render_file(path)
+
+
+def render_file(path):
+    """Blender's render written to `path` (a 32-bit EXR) and read back (as render_pixels)."""
     scene.render.filepath = str(path)
     bpy.ops.render.render(write_still=True)
     image = bpy.data.images.load(str(path))
@@ -831,6 +839,35 @@ class MapsAhead:
         return paths
 
 
+# EEVEE keeps its light probes and many buffers in half floats: radiances under ~6e-5 of the
+# lamp's units are lost, and the Earth's light from its night side (~1e-7: the target's only light
+# in the umbra) with them (the target black in eclipse: 0 in every pixel, measured). With EEVEE
+# the lights (the sun lamp and the world) are scaled by a power of two that brings the brighter of
+# them to ~1 and its pixels divided by it (LEVEL, render_pixels): the same image (to the float's
+# rounding) where the lights are bright, the earthshine where they are not.
+
+
+def light_scale(peak):
+    """The lights' scale for EEVEE (1 for Cycles): a power of two, 1/(the brighter of the sun
+    lamp's `peak` and the world map's largest radiance), at least 1."""
+    level = max(peak, LEVEL["map"])
+    if args.engine != "eevee" or level <= 0:
+        return 1.0
+    return 2.0 ** min(40, max(0, math.floor(-math.log2(level))))
+
+
+def refresh_world():
+    """EEVEE's viewport after a change of the world: its world probe redone in a draw of 16
+    samples or more (the first draw after a new world is wrong, measured: bright specks over the
+    box; the second too after a draw of 4 samples)."""
+    if VIEW["on"]:
+        world.update_tag()
+        samples = scene.eevee.taa_samples
+        scene.eevee.taa_samples = max(16, samples)
+        draw_pixels()
+        scene.eevee.taa_samples = samples
+
+
 def set_map(path):
     """The world's image of the Earth's light holds the map at `path`: its floats as the server
     sent them (MapsAhead's raw maps), else read by Blender's own loader, and copied into the
@@ -866,14 +903,8 @@ def set_map(path):
     image.pixels.foreach_set(pixels)
     image.update()
     image.update_tag()
-    if VIEW["on"]:  # EEVEE's viewport: its world probe redone in a draw of 16 samples or more
-        # (the first draw after a new world is wrong, measured: bright specks over the box; the
-        # second too after a draw of 4 samples)
-        world.update_tag()
-        samples = scene.eevee.taa_samples
-        scene.eevee.taa_samples = max(16, samples)
-        draw_pixels()
-        scene.eevee.taa_samples = samples
+    LEVEL["map"] = float(pixels.reshape(-1, 4)[:, :3].max())
+    refresh_world()
     shown_map = str(path)
 
 
@@ -1012,7 +1043,6 @@ for step in steps:
     # the Earth's shadow: the sun lamp dimmed and reddened in the penumbra, off in the umbra
     shine = sunlight_approx(stage.origin, stage.axes @ stage.sun(when))
     peak = float(shine.max())
-    sun_data.energy = args.sun_strength * peak
     sun_data.color = tuple(float(c) for c in shine / peak) if peak > 0 else (1.0, 1.0, 1.0)
     map_path = None
     if earth_light:  # the Earth's light for this step's state
@@ -1021,6 +1051,14 @@ for step in steps:
             tm = time.perf_counter()
             set_map(map_path)
             times["new_map"] = 1e3 * (time.perf_counter() - tm)
+    scale = light_scale(peak)
+    if scale != LEVEL["scale"]:  # (EEVEE: entering or leaving the umbra, a new map's level)
+        tm = time.perf_counter()
+        LEVEL["scale"] = scale
+        background.inputs["Strength"].default_value = scale
+        refresh_world()
+        times["new_scale"] = 1e3 * (time.perf_counter() - tm)
+    sun_data.energy = args.sun_strength * peak * scale
     root.matrix_world = Matrix(step.target_pose.tolist()) @ Matrix.Scale(root.scale[0], 4)
     camera.matrix_world = Matrix(step.world_from_camera.tolist())
     box = target_box(args.width, args.height) if args.render_box else None
