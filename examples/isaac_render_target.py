@@ -83,8 +83,10 @@ parser.add_argument("--spp", type=int, default=32,
 parser.add_argument("--capture-steps", choices=("auto", "1", "2"), default="auto",
                     help="Replicator updates per capture: 1 when the frame they give is the "
                     "step's own, 2 when it can still be the step before; auto (default): 1 if "
-                    "the stale-frame test at the start (the target moved, one update, its "
-                    "alpha's box against the settled one) finds the frame current, else 2")
+                    "--subframes is 4 or more and the stale-frame test at the start (the "
+                    "target moved, one update, its alpha's box against the settled one) finds "
+                    "the frame current, else 2 (at 1 subframe, DLSS's frame lagged one update "
+                    "on some steps after a test that passed)")
 parser.add_argument("--globe", help="orbital-earth's global product, as the server sees it: "
                     "the Earth's light made in the loop (without it, no earthshine)")
 parser.add_argument("--tiles", help="a tiled product, as the server sees it (for --compose)")
@@ -563,6 +565,13 @@ if earth_light:
         print(f"earthshine on a panel facing {name} (gain {check_gain:.3g}): predicted "
               f"{predicted.round(8)}, measured {measured.round(8)}, ratio {ratio.round(3)}",
               flush=True)  # fmt: skip
+    # RTX's dome sometimes lights at about half for a whole run (Isaac Sim 6.1: 4 runs in 20,
+    # the calibration ~17 % low and the check 0.37-0.62); within ~3 % otherwise
+    worst = max((abs(r - 1) for c in earthshine_check.values() for r in c["ratio"]), default=0)
+    earthshine_check["ok"] = bool(worst <= 0.1)
+    if not earthshine_check["ok"]:
+        print(f"WARNING: the earthshine check is off by {100 * worst:.0f} %: RTX lit the dome "
+              "wrongly in this process, its earthshine is wrong (run it again)", flush=True)
 hdr_cal.detach([rp_cal])
 rp_cal.destroy()
 
@@ -581,7 +590,12 @@ if unset:
     print(f"WARNING: settings that did not hold: {unset}", flush=True)
 capture(hdr, 2)
 stale, stale_trials = stale_frame_test(first)
-capture_steps = 1 if (stale if args.capture_steps == "auto" else args.capture_steps == "1") else 2
+# auto: one update only where no lagging frame was ever seen (Isaac Sim 6.1, 1080p: none in 4,
+# 8 and 16 subframes over the probes and runs; at 1 subframe with DLSS, 3 of 21 steps of a run
+# lagged although the test had passed)
+one = (stale is True and args.subframes >= 4 if args.capture_steps == "auto"
+       else args.capture_steps == "1")  # fmt: skip
+capture_steps = 1 if one else 2
 print(f"stale-frame test: one update gives "
       f"{ {True: 'the current frame', False: 'the frame before', None: 'no answer'}[stale]} "
       f"(box errors {[t['error_px'] for t in stale_trials]} px, moves "
