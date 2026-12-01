@@ -360,7 +360,8 @@ materials. Isaac's Kit takes over Python's standard streams: the example reads t
 writes its answers on the process's own, so `--steps -` works as with the others.
 
 **Two presets.** `--preset iterate` is for iterating: 2 subframes of 4 samples, the server's
-realtime Earth and, with `--compose`, `--drop-raw`. `--preset production` is for the images
+realtime Earth at its full scale (`--compose-scale 1`: at half of it the limb comes out in
+steps that change from frame to frame) and, with `--compose`, `--drop-raw`. `--preset production` is for the images
 you keep: 16 subframes of 1 sample, the exact Earth and the raw frames on disk. Options given
 explicitly win over the preset. At 1080p with the Earth composed (`--compose-scale 1`, the
 tiled product behind), on a 30 fps sequence (90 steps around a satellite turning 10°/s, 15 m

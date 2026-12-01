@@ -49,7 +49,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 # --preset: measured at 1080p on an RTX 5080 against 64 subframes with DLAA (docs/assets.md)
-PRESETS = {"iterate": {"subframes": 2, "spp": 4, "earth_quality": "realtime"},
+PRESETS = {"iterate": {"subframes": 2, "spp": 4, "earth_quality": "realtime",
+                       "compose_scale": 1.0},
            "production": {"subframes": 16, "spp": 1, "earth_quality": "exact"}}
 
 parser = argparse.ArgumentParser(description=__doc__,
