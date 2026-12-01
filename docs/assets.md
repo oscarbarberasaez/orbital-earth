@@ -247,6 +247,13 @@ images; two runs of the same setting differ by 69–78 dB):
 The step with the `.npy` waits for its writing (33 MB at 1080p, ~12 ms; 80–120 ms measured when
 other processes wrote to the same disk): `--drop-raw` for speed.
 
+The table is with the global product alone behind the target. With the tiled product (`--tiles`,
+the Earth at full resolution) the server's Earth is heavier: it shares the GPU with Cycles and
+loads the blocks that come into view over a sequence's first ~10 steps, so the step is longer
+(measured back to back: Cycles 32 with OptiX 0.15 → 0.18 s, its render 0.12 → 0.13 s;
+`--render-box` with OptiX 0.08 → 0.12 s, its render 0.05 → 0.06 s; waits of 40–100 ms for the
+Earth on some of the first steps, none in the median).
+
 - **Samples.** The denoiser cleans what the samples leave: fewer samples, smoother thin edges
   and textures (solar cells' grids). Below 32 the render shortens little (the scene's sync, the
   denoiser, the EXR stay: ~0.08 s with OptiX's).
