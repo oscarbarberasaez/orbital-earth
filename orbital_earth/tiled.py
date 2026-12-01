@@ -13,6 +13,7 @@ centred on it and at most `max_px` texels on a side (the patch's memory: ~34 byt
 `EarthRenderer` builds a new patch only when the needed part leaves the current one.
 """
 
+import functools
 import json
 import math
 import threading
@@ -25,6 +26,7 @@ import torch
 import torch.nn.functional as F
 
 from ._core import srgb_decode_table
+from .constants import EARTH_RADIUS
 from .patch import patch_from_arrays
 
 VEIL_RING_BLOCKS = 2  # blocks around a patch whose cirrus orients its veil (_veil_wide)
@@ -127,6 +129,15 @@ class TiledLayer:
                     for r in range(r0, r1 + 1)]  # fmt: skip
             out[name] = np.concatenate(rows, axis=0)
         return out
+
+    def blocks_on(self, r0, r1, c0, c1, device):
+        """The blocks of rows r0..r1 and columns c0..c1 (as `assemble`), read now, as a map
+        whose maps are joined on `device` when asked for, one at a time (`_Joined`)."""
+        keys = [(r, c % self.cols) for r in range(r0, r1 + 1) for c in range(c0, c1 + 1)]
+        blocks = dict(zip(keys, self.pool.map(self._read, keys), strict=True))
+        names = set.intersection(*(set(b) for b in blocks.values()))
+        grid = [[blocks[(r, c % self.cols)] for c in range(c0, c1 + 1)] for r in range(r0, r1 + 1)]
+        return _Joined(grid, names, self.block_px, device)
 
     def _veil_read(self, key):
         """("coarse", the block's cached coarse cirrus sheet) or ("arrays", the maps it is made
@@ -238,18 +249,23 @@ class TiledLayer:
         lat = (lat_max - rows * self.deg).cpu().numpy()
         lon = (lon_min + cols * self.deg).cpu().numpy()
         dlat, dlon = self._offsets(lat, lon, device)
-        h, w = arrays["own"].shape[:2]
+        h, w = arrays.shape if isinstance(arrays, _Joined) else arrays["own"].shape[:2]
         # source texel coordinates in `arrays`, normalised for grid_sample (texel centres)
         src_r = torch.as_tensor(rows, dtype=torch.float32)[:, None] - dlat / self.deg
         src_c = torch.as_tensor(cols, dtype=torch.float32)[None, :] + dlon / self.deg
         grid = torch.stack([(src_c / w) * 2 - 1, (src_r / h) * 2 - 1], dim=-1)[None]
         lut = torch.tensor(srgb_decode_table(), device=device)
         out = {}
-        for name, value in arrays.items():
+        for name in list(arrays.keys()):
             if name in ("surface", "terrain"):  # the ground does not move
-                out[name] = value[r0:r1, c0:c1]
+                if isinstance(arrays, _Joined):
+                    out[name] = arrays.region(name, r0, r1, c0, c1)
+                else:
+                    out[name] = arrays[name][r0:r1, c0:c1]
                 continue
-            t = torch.as_tensor(np.ascontiguousarray(value), device=device)
+            value = arrays[name]
+            t = torch.as_tensor(np.ascontiguousarray(value) if isinstance(value, np.ndarray)
+                                else value, device=device)  # fmt: skip
             channels = []
             # one channel at a time (a source of ~60 Mpx: its RGB at once as int64 indices and
             # float32 took ~2.5 GB while the current patch was held)
@@ -302,7 +318,7 @@ class TiledLayer:
             gc = math.ceil(m_lon / self.block_deg)
             sr0, sr1 = max(0, r0 - gr), min(self.rows - 1, r1 + gr)
             sc0, sc1 = c0 - gc, c1 + gc
-            source = self.assemble(sr0, sr1, sc0, sc1)
+            source = self.blocks_on(sr0, sr1, sc0, sc1, device)
             box = (90.0 - (sr1 + 1) * self.block_deg, 90.0 - sr0 * self.block_deg,
                    -180.0 + sc0 * self.block_deg)  # fmt: skip
             b = self.block_px
@@ -323,36 +339,93 @@ class TiledLayer:
         return patch
 
 
+class _Joined:
+    """The maps of a grid of blocks (rows of block dicts), each joined into one tensor on the
+    device when asked for (no copy kept: one map at a time in memory)."""
+
+    def __init__(self, grid, names, block_px, device):
+        self.grid, self.names, self.b, self.device = grid, names, block_px, device
+        self.shape = (len(grid) * block_px, len(grid[0]) * block_px)
+
+    def keys(self):
+        return sorted(self.names)
+
+    def __getitem__(self, name):
+        return self.region(name, 0, self.shape[0], 0, self.shape[1])
+
+    def region(self, name, r0, r1, c0, c1):
+        """Rows r0..r1 and columns c0..c1 (texels, exclusive ends) of a map."""
+        b = self.b
+        first = self.grid[0][0][name]
+        out = torch.empty((r1 - r0, c1 - c0) + first.shape[2:],
+                          dtype=torch.from_numpy(first[:1, :1]).dtype, device=self.device)  # fmt: skip
+        for i, row in enumerate(self.grid):
+            y0, y1 = max(r0, i * b), min(r1, (i + 1) * b)
+            if y0 >= y1:
+                continue
+            for j, block in enumerate(row):
+                x0, x1 = max(c0, j * b), min(c1, (j + 1) * b)
+                if x0 >= x1:
+                    continue
+                part = block[name][y0 - i * b : y1 - i * b, x0 - j * b : x1 - j * b]
+                out[y0 - r0 : y1 - r0, x0 - c0 : x1 - c0].copy_(torch.from_numpy(
+                    np.ascontiguousarray(part)), non_blocking=False)  # fmt: skip
+        return out
+
+
+@functools.lru_cache(maxsize=8)
+def _sample_rays(camera_k, width, height, samples):
+    """needed_box's sample grid of pixels as rays of the camera's optical frame, unnormalised
+    (N, 3), float64."""
+    u = np.linspace(0.5, width - 0.5, samples)
+    v = np.linspace(0.5, height - 0.5, max(2, samples * height // max(width, 1)))
+    vv, uu = np.meshgrid(v, u, indexing="ij")
+    pixels = np.stack([uu.reshape(-1), vv.reshape(-1), np.ones(uu.size)], axis=1)
+    rays = pixels @ np.linalg.inv(np.asarray(camera_k, np.float64)).T
+    rays.setflags(write=False)
+    return rays
+
+
 def needed_box(view, camera_k, width, height, globe_texel_m, max_deg, samples=48):
     """The box (lat_min, lat_max, lon_min, lon_max; deg, longitudes possibly past 180) a view
     needs at full resolution: around the ground its pixels see with a footprint finer than
     `globe_texel_m`, at most `max_deg` on a side (the finest footprints kept first), or None
-    when no pixel needs it. `view`: the renderer's view dict; `camera_k`: its intrinsics."""
-    from ._core import geodetic, pixel_rays, ray_sphere
+    when no pixel needs it. `view`: the renderer's view dict (its tensors on any device: read
+    on the host); `camera_k`: its intrinsics."""
+    from ._core import SHAPE
 
-    dev = view["origin"].device
-    u = torch.linspace(0.5, width - 0.5, samples, dtype=torch.float64, device=dev)
-    v = torch.linspace(0.5, height - 0.5, max(2, samples * height // max(width, 1)),
-                       dtype=torch.float64, device=dev)  # fmt: skip
-    vv, uu = torch.meshgrid(v, u, indexing="ij")
-    k = torch.as_tensor(camera_k, dtype=torch.float64, device=dev)
-    rays = pixel_rays(view["frame_from_optical"], k, uu.reshape(-1), vv.reshape(-1))
-    hit, d = ray_sphere(view["origin"], rays)
-    if not bool(hit.any()):
+    def host(x):
+        return x.detach().cpu().numpy().astype(np.float64) if torch.is_tensor(x) else (
+            np.asarray(x, np.float64))  # fmt: skip
+
+    k = host(camera_k)
+    rays = _sample_rays(tuple(map(tuple, k)), int(width), int(height), int(samples))
+    rays = rays @ host(view["frame_from_optical"]).T
+    rays /= np.sqrt((rays * rays).sum(axis=1))[:, None]
+    origin = host(view["origin"]).reshape(3)
+    b = rays @ origin
+    disc = b * b - (origin @ origin - EARTH_RADIUS**2)
+    d = -b - np.sqrt(np.maximum(disc, 0.0))
+    hit = (disc > 0) & (d > 0)
+    if not hit.any():
         return None
-    p = view["origin"] + d[:, None] * rays
-    normal = p / torch.linalg.norm(p, dim=1, keepdim=True)
-    cosine = torch.clamp(-(rays * normal).sum(dim=1), min=0.05)
-    footprint = d / float(k[0, 0]) / torch.sqrt(cosine)  # m per pixel on the ground
+    p = origin + d[:, None] * rays
+    normal = p / np.sqrt((p * p).sum(axis=1))[:, None]
+    cosine = np.maximum(-(rays * normal).sum(axis=1), 0.05)
+    footprint = d / float(k[0, 0]) / np.sqrt(cosine)  # m per pixel on the ground
     fine = hit & (footprint < globe_texel_m)
-    if not bool(fine.any()):
+    if not fine.any():
         return None
-    fixed = (p[fine] @ view["turn"].T).to(torch.float64)
-    r = torch.linalg.norm(fixed, dim=1)
-    lat = torch.rad2deg(geodetic(torch.arcsin(torch.clamp(fixed[:, 2] / r, -1, 1))))
-    lon = torch.rad2deg(torch.atan2(fixed[:, 1], fixed[:, 0]))
-    order = torch.argsort(footprint[fine])
-    lat, lon = lat[order].cpu().numpy(), lon[order].cpu().numpy()
+    fixed = p[fine] @ host(view["turn"]).T
+    r = np.sqrt((fixed * fixed).sum(axis=1))
+    lat = np.arcsin(np.clip(fixed[:, 2] / r, -1, 1))
+    stretch = SHAPE["stretch"]
+    if stretch != 1.0:  # (_core.geodetic)
+        lat = np.clip(np.arctan2(stretch * np.sin(lat), np.cos(lat)), -np.pi / 2, np.pi / 2)
+    lat = np.rad2deg(lat)
+    lon = np.rad2deg(np.arctan2(fixed[:, 1], fixed[:, 0]))
+    order = np.argsort(footprint[fine], kind="stable")
+    lat, lon = lat[order], lon[order]
     # longitudes unwrapped around the finest point; then the finest points that fit the size
     lon = lon[0] + ((lon - lon[0] + 180.0) % 360.0 - 180.0)
     keep = (np.abs(lat - lat[0]) <= max_deg / 2) & (np.abs(lon - lon[0]) <= max_deg / 2)

@@ -200,3 +200,36 @@ def test_the_frame_does_not_depend_on_the_patch_box(tmp_path, backend):
     scale = float(a.max())
     assert scale > 0
     assert float((a - b).abs().max()) < 1e-4 * scale
+
+
+@needs_warp
+def test_the_veil_kernels_match_their_torch_code():
+    # the cirrus veil's streaks (patch._lic) and fibres (patch.filaments) as Warp kernels: the
+    # same maths as the PyTorch code, up to rounding (the noises are read at global texel
+    # coordinates of thousands: their float32 rounding moves a few fibres a little)
+    from orbital_earth import patch
+
+    gen = torch.Generator(device="cuda").manual_seed(3)
+    rows, cols = 300, 400
+    ang = torch.rand((rows, cols), generator=gen, device="cuda") * 6 - 3
+    ang = torch.nn.functional.avg_pool2d(ang[None, None], 31, 1, 15)[0, 0] * 20
+    sheet = torch.rand((rows, cols), generator=gen, device="cuda")
+    weights = sheet - 0.3
+    atm = Atmosphere({"multiple_scattering": False}, "cuda")
+    out = {}
+    try:
+        for fast in (False, True):
+            patch.WARP_VEIL = fast
+            lic = patch._lic([sheet.clone()], rows, cols, 2, 40, ang, torch.device("cuda"))
+            fib = patch.filaments(atm, ang, rows, cols, weights=weights, origin=(5000, 20000))
+            out[fast] = lic, fib
+    finally:
+        patch.WARP_VEIL = True
+    (lic0, fib0), (lic1, fib1) = out[False], out[True]
+    assert lic1.shape == lic0.shape and fib1.shape == fib0.shape
+    assert float((lic1 - lic0).abs().mean()) < 1e-5
+    assert float(((lic1 - lic0).abs() > 1e-3).float().mean()) < 1e-3
+    assert float(fib0.max()) > 0.5 and bool((fib0[weights <= 0] == 0).all())
+    assert bool((fib1[weights <= 0] == 0).all())
+    assert float((fib1 - fib0).abs().mean()) < 2e-3 * float(fib0.mean())  # (measured 5e-4)
+    assert float((fib1 - fib0).abs().max()) < 0.02  # (measured 3e-3)

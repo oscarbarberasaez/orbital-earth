@@ -337,14 +337,30 @@ class EarthRenderer:
         self.focus_rad = values  # its host copy (clouds.highest_top)
         self.patch.focus.copy_(torch.tensor(values, dtype=torch.float64), non_blocking=True)
 
-    def _tiled_patch(self, view, camera):
+    def _held_box(self):
+        """The ground the current patch holds: its box and its margin of blocks."""
+        if self.patch is None or self.tiled_box is None:
+            return None
+        m = TILED_MARGIN_BLOCKS * self.tiled.block_deg
+        b = self.tiled_box
+        return max(-90.0, b[0] - m), min(90.0, b[1] + m), b[2] - m, b[3] + m
+
+    def _tiled_patch(self, view, camera, wait=True):
         """Assemble the full-resolution patch the view needs when it is not the current one;
-        a prefetched one (`prefetch`) that holds it is taken instead, at once."""
+        a prefetched one (`prefetch`) that holds it is taken instead, at once. Without `wait`,
+        while the current patch's margin still holds the view, a prefetch on its way is not
+        waited for (the margin is drawn meanwhile: the same ground at full resolution) and one
+        is started if none is."""
+        self._margin_swap = not wait  # (what the auto prefetch aims at)
         need = self._tiled_need(view, camera)
         if need is None or self._covers(self.tiled_box, need):
             self._set_focus(need)
             return
         pending = self.tiled_pending
+        ready = pending is not None and pending[1].done() and self._covers(pending[0], need)
+        if not wait and not ready and self._covers(self._held_box(), need):
+            self._set_focus(need)  # (the auto prefetch asks for the next patch)
+            return
         if pending is not None and self._covers(pending[0], need):
             patch = self._handed_over(pending[1].result())  # assembled meanwhile (or now)
             drop_cuda_graphs()  # they hold the patch given up
@@ -384,22 +400,27 @@ class EarthRenderer:
             self._prefetch_box(need)
 
     def _need_of(self, camera, when, sun=None):
-        """The box a view needs when the current patch does not hold it, else None."""
+        """The box a view needs when the current patch does not hold it, else None: when it
+        leaves the patch's box, or, for a renderer drawing the margin meanwhile (one that does
+        not wait, see _tiled_patch), the ground the patch holds."""
         if self.tiled is None:
             return None
         need = self._tiled_need(self.view(camera, as_utc(when), sun), camera)
-        if need is None or self._covers(self.tiled_box, need):
+        drawn = self._held_box() if getattr(self, "_margin_swap", False) else self.tiled_box
+        if need is None or self._covers(drawn, need):
             return None
         return need
 
-    def _prefetch_box(self, need):
-        box = self._tiled_box_for(need)
+    def _prefetch_box(self, need, later=()):
+        box = self._tiled_box_ahead(need, later)
         if box == self.tiled_box:  # the best for it is the current one (see _tiled_patch)
             return
         if self.tiled_pending is not None:
             if self._covers(self.tiled_pending[0], need) or self.tiled_pending[0] == box:
                 return  # already on its way
-            self._handed_over(self.tiled_pending[1].result())  # one at a time
+            if not self.tiled_pending[1].done():
+                return  # one at a time: asked again later (not waited for here)
+            self._handed_over(self.tiled_pending[1].result())  # done, not taken: dropped
             self.tiled_pending = None
         if self.tiled_worker is None:
             from concurrent.futures import ThreadPoolExecutor
@@ -407,9 +428,11 @@ class EarthRenderer:
             self.tiled_worker = ThreadPoolExecutor(1)
         stream = None
         if self.device.type == "cuda":
-            # its own stream: the frames rendered meanwhile do not queue behind its kernels
+            # its own stream: the frames rendered meanwhile do not queue behind its kernels;
+            # of high priority, its many small kernels go before a frame's long ones (a frame
+            # is late by them, not the frame that needs the patch)
             if getattr(self, "_tiled_stream", None) is None:
-                self._tiled_stream = torch.cuda.Stream(self.device)
+                self._tiled_stream = torch.cuda.Stream(self.device, priority=-1)
             stream = self._tiled_stream
             stream.wait_stream(torch.cuda.current_stream(self.device))
 
@@ -427,6 +450,32 @@ class EarthRenderer:
             return patch, done
 
         self.tiled_pending = (box, self.tiled_worker.submit(assemble))
+
+    def _tiled_box_ahead(self, need, later=()):
+        """The box for `need` (`_tiled_box_for`) or, given the needs of later views in order
+        (`later`), the box of whole blocks holding `need` that holds the most of them in a
+        row (the patch lasts longest; centred on `need` if no other holds more)."""
+        best = self._tiled_box_for(need)
+        if not later:
+            return best
+
+        def run(box):
+            k = 0
+            while k < len(later) and self._covers(box, later[k]):
+                k += 1
+            return k
+
+        best_run = run(best)
+        d = self.tiled.block_deg
+        for dr in (-2, -1, 0, 1, 2):
+            for dc in (-2, -1, 0, 1, 2):
+                box = (best[0] + dr * d, best[1] + dr * d, best[2] + dc * d, best[3] + dc * d)
+                if box[0] < -90.0 or box[1] > 90.0 or not self._covers(box, need):
+                    continue
+                k = run(box)
+                if k > best_run:
+                    best, best_run = box, k
+        return best
 
     def _handed_over(self, result):
         """A patch assembled on the prefetch's stream, usable on the current one: the current
@@ -448,11 +497,12 @@ class EarthRenderer:
             mark(tuple(patch))
         return patch
 
-    def _auto_prefetch(self, camera, when, sun):
+    def _auto_prefetch(self, camera, when, sun, enabled=None):
         """The prefetch of `render` (see `prefetch`): every quarter of the lead, the view the
         camera's motion leads to; if its need leaves the current patch, the first instant it
-        does (bisected) is prefetched."""
-        if self.tiled is None or not self.auto_prefetch:
+        does (bisected) is prefetched, in the box that holds the needs after it longest.
+        `enabled`: instead of `auto_prefetch`."""
+        if self.tiled is None or not (self.auto_prefetch if enabled is None else enabled):
             return
         now = time.perf_counter()
         seen = self._seen
@@ -471,6 +521,10 @@ class EarthRenderer:
         horizon = min(rate * lead_s, AUTO_PREFETCH_MAX_S)
         if getattr(self, "_auto_next", None) is not None and t2 < self._auto_next:
             return
+        if self.tiled_pending is not None and not self.tiled_pending[1].done():
+            # one patch assembled at a time: nothing to start; looked at again once it is
+            # (its views, ~20 needs, would take the frame's thread from the assembly's)
+            return
         self._auto_next = t2 + timedelta(seconds=horizon / 4)
         p1, r1 = c1.in_ecef(t1)
         p2, r2 = c2.in_ecef(t2)
@@ -481,11 +535,11 @@ class EarthRenderer:
                          c2.height)  # fmt: skip
             return cam, t2 + timedelta(seconds=s)
 
-        need = self._need_of(*ahead(horizon), sun)
+        need = self._need_of(*ahead(horizon), sun)  # (where the renderer will swap patches)
         pending = self.tiled_pending
         if need is None or (pending is not None and self._covers(pending[0], need)):
             return
-        lo, hi = 0.0, horizon  # the first instant whose need leaves the patch, to ~1/16
+        lo, hi = 0.0, horizon  # the first instant whose need leaves it, to ~1/16
         for _ in range(4):
             mid = 0.5 * (lo + hi)
             n = self._need_of(*ahead(mid), sun)
@@ -493,7 +547,14 @@ class EarthRenderer:
                 lo = mid
             else:
                 hi, need = mid, n
-        self._prefetch_box(need)
+        later = []  # the needs after it, every eighth of the lead over one and a half
+        for k in range(1, 13):
+            cam, t = ahead(hi + k * horizon / 8)
+            n = self._tiled_need(self.view(cam, as_utc(t), sun), cam)
+            if n is None:
+                break
+            later.append(n)
+        self._prefetch_box(need, later)
 
     @classmethod
     def from_parts(cls, globe, patch, atmosphere, camera_model=None, shape="wgs84",

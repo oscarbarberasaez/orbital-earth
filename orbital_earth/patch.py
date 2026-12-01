@@ -352,6 +352,24 @@ def _value_noise(lattice, size, uu, vv):
     return out.reshape(uu.shape)
 
 
+# the veil's streaks and fibres (_lic, filaments) on CUDA with NVIDIA Warp installed:
+# orbital_earth.fast.veil, the same maths in one GPU thread per texel (False: PyTorch's code)
+WARP_VEIL = True
+
+
+def _fast_veil(dev):
+    """orbital_earth.fast.veil when it can run on `dev`, else None."""
+    if not WARP_VEIL or torch.device(dev).type != "cuda":
+        return None
+    import importlib.util
+
+    if importlib.util.find_spec("warp") is None:
+        return None
+    from .fast import veil
+
+    return veil
+
+
 def _lic(src, rows, cols, level, half_len, angle, dev):
     """Curved line-integral convolution at 1/`level` resolution, upsampled, of the map handed
     over in the list `src` (freed once sampled) along the streak directions `angle`; half_len
@@ -371,32 +389,36 @@ def _lic(src, rows, cols, level, half_len, angle, dev):
         return F.grid_sample(field, grid, mode="bilinear", padding_mode="border",
                              align_corners=True)[0]  # fmt: skip
 
-    out = torch.empty((h, w), device=dev)
-    step = max(1, (1 << 22) // w)
-    for r0 in range(0, h, step):  # each texel follows its own streamline
-        r1 = min(h, r0 + step)
-        yy = torch.arange(r0, r1, device=dev, dtype=torch.float32)[:, None]
-        yy = yy.expand(r1 - r0, w)
-        xx = torch.arange(w, device=dev, dtype=torch.float32)[None, :].expand(r1 - r0, w)
-        total = noise[0, 0, r0:r1].clone()
-        weight = torch.ones_like(total)
-        for direction in (1.0, -1.0):
-            px, py = xx.clone(), yy.clone()
-            d0 = 0.5 * torch.atan2(sample(vec, px, py)[1], sample(vec, px, py)[0])
-            vx, vy = torch.cos(d0) * direction, torch.sin(d0) * direction
-            for k in range(1, steps + 1):
-                px = px + vx
-                py = py + vy
-                dd = sample(vec, px, py)
-                a2 = 0.5 * torch.atan2(dd[1], dd[0])
-                nx, ny = torch.cos(a2), torch.sin(a2)
-                flip = torch.sign(nx * vx + ny * vy)  # axial field: keep going forwards
-                flip = torch.where(flip == 0, torch.ones_like(flip), flip)
-                vx, vy = nx * flip, ny * flip
-                wk = 0.5 * (1 + math.cos(math.pi * k / (steps + 1)))  # Hann
-                total += wk * sample(noise, px, py)[0]
-                weight += wk
-        out[r0:r1] = total / weight
+    fast = _fast_veil(dev)
+    if fast is not None:  # one GPU thread per texel (the same steps, up to rounding)
+        out = fast.lic(vec[0], noise[0, 0], steps)
+    else:
+        out = torch.empty((h, w), device=dev)
+        step = max(1, (1 << 22) // w)
+        for r0 in range(0, h, step):  # each texel follows its own streamline
+            r1 = min(h, r0 + step)
+            yy = torch.arange(r0, r1, device=dev, dtype=torch.float32)[:, None]
+            yy = yy.expand(r1 - r0, w)
+            xx = torch.arange(w, device=dev, dtype=torch.float32)[None, :].expand(r1 - r0, w)
+            total = noise[0, 0, r0:r1].clone()
+            weight = torch.ones_like(total)
+            for direction in (1.0, -1.0):
+                px, py = xx.clone(), yy.clone()
+                d0 = 0.5 * torch.atan2(sample(vec, px, py)[1], sample(vec, px, py)[0])
+                vx, vy = torch.cos(d0) * direction, torch.sin(d0) * direction
+                for k in range(1, steps + 1):
+                    px = px + vx
+                    py = py + vy
+                    dd = sample(vec, px, py)
+                    a2 = 0.5 * torch.atan2(dd[1], dd[0])
+                    nx, ny = torch.cos(a2), torch.sin(a2)
+                    flip = torch.sign(nx * vx + ny * vy)  # axial field: keep going forwards
+                    flip = torch.where(flip == 0, torch.ones_like(flip), flip)
+                    vx, vy = nx * flip, ny * flip
+                    wk = 0.5 * (1 + math.cos(math.pi * k / (steps + 1)))  # Hann
+                    total += wk * sample(noise, px, py)[0]
+                    weight += wk
+            out[r0:r1] = total / weight
     del vec, noise
     if level > 1:
         out = F.interpolate(out[None, None], size=(rows, cols), mode="bilinear",
@@ -425,6 +447,11 @@ def filaments(atm, ang, rows, cols, weights=None, origin=(0, 0), directions=8):
     warp_lat, ws = lattice()
     octaves = [((16.0, 0.5), lattice()), ((7.0, 0.8), lattice()), ((3.0, 1.0), lattice())]
     pres_lat, ps = lattice()
+    fast = _fast_veil(dev)
+    if fast is not None:  # one GPU thread per texel (the same reads, up to rounding)
+        lattices = [x[0, 0] for x in (warp_lat, *(o[1][0] for o in octaves), pres_lat)]
+        return fast.filaments(ang, weights, lattices, origin, directions, atm.veil_warp,
+                              atm.veil_aspect)  # fmt: skip
     width = math.pi / directions
     out = torch.zeros((rows, cols), device=dev)
     step = max(1, (1 << 22) // cols)

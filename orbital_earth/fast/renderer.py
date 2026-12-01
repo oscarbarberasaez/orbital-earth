@@ -109,6 +109,9 @@ class FastRenderer:
         self.options = RealtimeOptions.of(realtime)
         self._tables = {}  # (light slot, kind) -> the table's tensor
         self.early_exit = float(early_exit)
+        # wrapping a renderer (not its warp backend): render prefetches its tiled patches
+        # by itself (EarthRenderer.prefetch), as the warp backend does
+        self.auto_prefetch = True
         self.device = f"cuda:{renderer.device.index}"
         self._keep = []  # the tensors the structs point to
         dev = renderer.device
@@ -637,8 +640,13 @@ class FastRenderer:
             return out if as_tensor else out.cpu().numpy()
         when = as_utc(when)
         if r.tiled is not None:  # the patch this view needs (the renderer's own logic)
-            r._auto_prefetch(camera, when, sun)
-            r._tiled_patch(r.view(camera, when, sun), camera)
+            # (its own when this wraps a renderer: `auto_prefetch`, on by default)
+            own = getattr(r, "_fast", None) is self
+            auto = r.auto_prefetch if own else self.auto_prefetch
+            r._auto_prefetch(camera, when, sun, auto)
+            # (prefetching: the patch on its way is not waited for while the current one's
+            # margin holds the view)
+            r._tiled_patch(r.view(camera, when, sun), camera, wait=not auto)
         self._sync_patch()
         moon = night and sun is None  # and where needs_moon would: decided on the device
         ss = int(supersample)
