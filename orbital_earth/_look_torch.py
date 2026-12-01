@@ -254,7 +254,31 @@ def camera_look(radiance, white, exposure=1.0, toe=L.TOE, balance=L.WHITE_BALANC
     """look.camera_look on a tensor. The glare's blurs (Gaussians of 2 to 180 px, out to 7
     sigma) as products of spectra of the reflect-padded image: look._blur's convolutions up to
     the rounding of float32 FFTs (a solar disc's core apart, see below); around them, two
-    fused passes over the image (compiled where Triton is installed)."""
+    fused passes over the image (compiled where Triton is installed).
+
+    On CUDA, the first frame of a size also runs the glare's other branches once (the wings of
+    a solar disc, and its core under a dark exposure) on a scratch frame: their compilation and
+    FFT plans (~0.5-1 s each) are taken there, not by the frame of a sequence that first shows
+    a pixel past the glare's knee (the Sun coming into view, or a lit pixel under an eclipse's
+    exposure)."""
+    if radiance.is_cuda:
+        _warm(tuple(radiance.shape), radiance.dtype, radiance.device, bool(toe))
+    return _camera_look(radiance, white, exposure, toe, balance, blur)
+
+
+@functools.lru_cache(maxsize=16)
+def _warm(shape, dtype, device, toe):
+    """camera_look's glare branches run once at a frame's shape (see camera_look)."""
+    rad = torch.zeros(shape, dtype=dtype, device=device)
+    h, w = shape[:2]
+    toe = L.TOE if toe else 0.0
+    for peak in (5.0 * L.GLARE_KNEE, 100.0 * _FFT_RANGE):  # the wings; the core besides
+        rad[h // 2, w // 2] = peak
+        _camera_look(rad, 1.0, 1.0, toe, L.WHITE_BALANCE, 0.0)
+    return True
+
+
+def _camera_look(radiance, white, exposure, toe, balance, blur):
     device = radiance.device
     rad = radiance
     p = _params(white, exposure, balance, toe, device)
