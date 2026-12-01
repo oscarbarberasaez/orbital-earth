@@ -235,7 +235,9 @@ The warp backend has two tiers, `quality=`:
 
 From the command line, `orbital-earth render` and `orbital-earth serve` take `--backend
 auto|torch|warp` (default `auto`) and `--quality exact|realtime` (default `exact`);
-`orbital-earth environment` and `environments` take `--backend`. The engines' examples start
+`orbital-earth environment` and `environments` take `--backend`. From Python,
+`EarthServer.start(..., quality="realtime")` (and `EarthServer.wsl_command`) start the server
+with that quality; without it, the server's default. The engines' examples start
 `orbital-earth serve` with these defaults: on the warp backend where it can run.
 
 ### GPU memory and speed

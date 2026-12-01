@@ -30,6 +30,11 @@ import numpy as np
 __all__ = ["EarthServer", "EarthLightLoop", "EngineSession"]
 
 
+def _check_quality(quality):
+    if quality not in (None, "exact", "realtime"):
+        raise ValueError(f"quality: exact or realtime, not {quality!r}")
+
+
 class EarthServer:
     """`orbital-earth serve` started as a subprocess (`command`: a list, or a command line).
     Requests go out in order and their answers come back in order; a request can be sent ahead
@@ -57,17 +62,22 @@ class EarthServer:
             raise ValueError(f"unknown transport {transport!r} (pipe, tcp or auto)")
 
     @classmethod
-    def start(cls, globe, python="python3", tiles=None, vram=None, wsl=None, transport=None):
+    def start(cls, globe, python="python3", tiles=None, vram=None, wsl=None, transport=None,
+              quality=None):  # fmt: skip
         """Serve `globe` (and `tiles`: paths as the server sees them) with `python`: through WSL
         on Windows (`wsl` default True there), else a local subprocess. `transport` (default:
-        "auto" through WSL, else "pipe"): see the class."""
+        "auto" through WSL, else "pipe"): see the class. `quality`: the warp backend's
+        estimator, "exact" (the server's default) or "realtime"."""
+        _check_quality(quality)
         wsl = os.name == "nt" if wsl is None else wsl
         transport = transport or ("auto" if wsl else "pipe")
         if wsl:
-            return cls(cls.wsl_command(python, globe, tiles=tiles, vram=vram), transport)
+            return cls(cls.wsl_command(python, globe, tiles=tiles, vram=vram, quality=quality),
+                       transport)  # fmt: skip
         command = [python, "-m", "orbital_earth", "serve", "--globe", str(globe)]
         command += ["--tiles", str(tiles)] if tiles else []
         command += ["--vram", str(vram)] if vram else []
+        command += ["--quality", quality] if quality else []
         return cls(command, transport)
 
     def _connect_tcp(self, timeout=1.5):
@@ -107,10 +117,11 @@ class EarthServer:
             print("orbital-earth serve: no TCP connection; through the pipe", file=sys.stderr)
 
     @staticmethod
-    def wsl_command(python, globe, repo=None, tiles=None, vram=None):
+    def wsl_command(python, globe, repo=None, tiles=None, vram=None, quality=None):
         """The command line that serves from WSL, for an engine on Windows: `python` the WSL
         Python with orbital-earth's requirements, `globe` (and `tiles`) WSL paths, `repo` this
-        repository (default: where this module is, as WSL sees it)."""
+        repository (default: where this module is, as WSL sees it), `quality` as in start."""
+        _check_quality(quality)
         if repo is None:
             repo = Path(__file__).resolve().parents[1]
             drive, rest = str(repo)[0].lower(), str(repo)[2:].replace("\\", "/")
@@ -120,6 +131,8 @@ class EarthServer:
             serve += f" --tiles {tiles}"
         if vram:
             serve += f" --vram {vram}"
+        if quality:
+            serve += f" --quality {quality}"
         return ["wsl", "bash", "-lc", f"cd {repo} && {serve}"]
 
     # the protocol: a JSON line, then `payload` bytes if it says so; answers the same way

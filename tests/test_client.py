@@ -230,3 +230,18 @@ def test_a_map_is_prepared_in_a_thread_as_soon_as_its_answer_arrives(tmp_path):
         # the second: in the worker, with the map's floats when asked for and sent
         assert log[1][:3] == ("env00001.hdr", 1.0 if raw else None, False)
         assert t0 <= log[1][3]
+
+
+def test_the_server_quality_is_passed_to_its_command_line_or_left_at_its_default():
+    import pytest
+
+    from orbital_earth.client import EarthServer
+
+    plain = EarthServer.wsl_command("py", "/g", repo="/r", tiles="/t")
+    assert plain[-1] == "cd /r && PYTHONPATH=/r py -m orbital_earth serve --globe /g --tiles /t"
+    fast = EarthServer.wsl_command("py", "/g", repo="/r", quality="realtime")
+    assert fast[-1].endswith("serve --globe /g --quality realtime")
+    with pytest.raises(ValueError):
+        EarthServer.wsl_command("py", "/g", repo="/r", quality="fast")
+    with pytest.raises(ValueError):
+        EarthServer.start("/g", quality="fast")
