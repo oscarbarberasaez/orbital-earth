@@ -21,8 +21,9 @@ Its parts:
   International Space Station photographs.
 
 The renderer works in absolute radiometric units tied to the light of your scene, so the Earth
-and the rendered object share one exposure. It renders a 1080p view in ~0.26 s on an RTX 5080
-(a 256 × 256 one in ~0.04 s), within a GPU memory budget you choose.
+and the rendered object share one exposure. On an RTX 5080 it renders a 1080p view in
+~0.25 s with PyTorch, and in ~30 ms with its optional NVIDIA Warp kernel (a video at ~20 fps),
+within a GPU memory budget you choose.
 
 [![A whole low orbit in one minute](docs/images/orbit_poster.jpg)](docs/media/orbit_1min_1080p60.mp4)
 
@@ -79,6 +80,11 @@ a budget (see GPU memory and speed): ~6 GB at full quality for the global produc
 The `data` extra (scipy, sgp4) is only needed to build the products (seam merging). With
 Triton installed (Linux) the long elementwise chains are compiled into fused kernels;
 otherwise they run eagerly (`ORBITAL_EARTH_COMPILE=0|1` forces it).
+
+The `fast` extra (NVIDIA Warp, `warp-lang`) adds the warp backend, a single GPU kernel per
+frame on an NVIDIA GPU (see Backends and quality tiers):
+
+    uv pip install -e ".[fast]"      # or: python -m pip install warp-lang
 
 ## Quick start with a ready-made product
 
@@ -175,6 +181,15 @@ lights: [docs/model.md](docs/model.md#camera-look)).
     # 30 s at the real speed (7.66 km/s), 4K
     python examples/render_orbit.py ... --width 3840 --height 2160 --frames 1800 --fps 60 --step-s 0.0166667 --offset-s 680 --scale 0.5
 
+Its options: `--renderer exact` (default: the PyTorch renderer) or `fast` (the warp kernel,
+`orbital_earth.fast`; with `--quality exact` or `realtime`); `--images jpg|png|none` (the
+frames saved one by one, so that an interrupted run resumes; `none`: only the video);
+`--video stream|end|none` (`stream`: encoded by ffmpeg in segments while the next frames
+render; `end`: from the saved images once they are all there); `--encoder libx264` (default)
+or NVIDIA's `h264_nvenc` / `hevc_nvenc`, much lighter on the CPU. On the tiled product the fast
+renderer assembles the next full-resolution patch in a thread while it draws the current one,
+so a patch change does not stop the video.
+
 `examples/orbit_target_video.py` films the same real-speed shot with a satellite in front of the
 camera: the target flies that orbit nadir-pointing, the camera flies around it (70 deg) while
 closing in from 12 to 5 m, Blender renders it with the Earth composed in the loop, and ffmpeg
@@ -183,6 +198,46 @@ and the provenance in its docstring):
 
     python examples/orbit_target_video.py --output runs/orbit-target --asset my_sat.blend --asset-rotation -90 0 -90 --globe ~/earth/globe --tiles ~/earth/tiles --server-python ~/venv/bin/python --video videos/orbit-target.mp4
 
+### Backends and quality tiers
+
+`EarthRenderer(..., backend=...)` chooses what computes `render` and `environment`:
+
+- `"torch"` (the default): PyTorch, on the CPU or a GPU. The validated reference.
+- `"warp"`: one NVIDIA Warp kernel per frame on a CUDA GPU (`orbital_earth.fast`, the `fast`
+  extra). Each pixel is one GPU thread that follows its ray through every stage in registers
+  (the ground hit, the texture reads, the cloud and air marches, the composition, the night
+  terms) with the same equations, instead of passes over arrays of millions of rays.
+- `"auto"`: `"warp"` where it can run (Warp installed, a CUDA device, the renderer's settings
+  supported), else `"torch"`. `renderer.backend` says which was taken.
+
+```python
+renderer = EarthRenderer(globe, tiles=tiles, backend="warp", quality="realtime")
+```
+
+The warp backend has two tiers, `quality=`:
+
+- `"exact"` (the default): PyTorch's estimator. Only the random offsets of the cloud march's
+  samples differ (a hash of each sub-pixel instead of PyTorch's draws): the noise pattern
+  changes, not its statistics. With `jitter="exact"` it takes PyTorch's draws and gives the same
+  image up to rounding (relative p99 < 1e-3).
+- `"realtime"`: for video at ~30 fps. The cloud march is still the exact one. The air's single
+  scattering along each ray (its transmittance and in-scattering, whether the ray ends on the
+  ground, in space, on the clouds' shell or on the cirrus veil) is read bilinearly from a table
+  of the exact march made for each frame, over the range of impact parameters and azimuths
+  about the nadir the frame sees (256 x 64 per end), and the night's airglow from a table of
+  1024 impact parameters (it depends on nothing else). Both apply to a camera above the air.
+  Compared with the PyTorch renderer on 25 stills and clips (day, night, terminator, limb, a
+  moving camera), it passes the strictest tier of that comparison, set from what separates two
+  runs of the PyTorch renderer with different random draws: mean ΔE00 ≤ 0.3, PSNR ≥ 42 dB, 95 %
+  of the pixels within 2 levels of 8 bits, and limits on flicker and on one-frame jumps (each
+  relaxed where those two runs differ more). `orbital_earth.fast.RealtimeOptions` holds its
+  settings.
+
+From the command line, `orbital-earth render` and `orbital-earth serve` take `--backend
+auto|torch|warp` (default `auto`) and `--quality exact|realtime` (default `exact`);
+`orbital-earth environment` and `environments` take `--backend`. The engines' examples start
+`orbital-earth serve` with these defaults: on the warp backend where it can run.
+
 ### GPU memory and speed
 
 `EarthRenderer(..., vram_gb=4)` keeps the renderer within 4 GB of GPU memory (`--vram 4` in the
@@ -190,27 +245,53 @@ CLI); without it the budget is what is free on the device. Within the budget it 
 this order, 16-bit textures; 8-bit sRGB textures (luminance within 0.5 %); the global layer at
 1/2 or 1/4 of its resolution (it blurs; a patch keeps its own); then as many rays per call as
 the rest allows, which is faster. `renderer.memory_plan` shows the choice;
-`texture_bits=8|16` and `globe_reduce=1|2|4` fix it. Measured on an RTX 5080 with the
-15360 x 7680 global product and a 51 Mpx patch, 1920 x 1080 views
-(`examples/benchmark.py`):
+`texture_bits=8|16` and `globe_reduce=1|2|4` fix it. The plans it takes with the PyTorch
+backend, the 15360 x 7680 global product and a 51 Mpx patch, 1920 x 1080 views (measured
+with `examples/benchmark.py` on an RTX 5080):
 
-| budget | plan (texture bits, global layer, rays per call) | peak GPU memory | day view | night view | earthshine map 2048 x 1024 |
+| budget | plan (texture bits, global layer, rays per call) | peak GPU memory |
+|---|---|---|
+| free (14.6 GB) | 16, full, 4 M | 5.9 GB |
+| 6 GB | 8, full, 1.25 M (and 1.2 GB for the CUDA graphs) | 4.4 GB |
+| 4 GB | 8, full, 0.4 M | 3.4 GB |
+| 3 GB | 8, 1/2, 0.65 M | 2.5 GB |
+| 2.5 GB | 8, 1/4, 0.45 M | 2.0 GB |
+
+Speed, measured with `examples/benchmark.py` on an NVIDIA GeForce RTX 5080 (16 GB, WSL2 on
+Windows 11, PyTorch 2.9 with Triton, Warp 1.19), the 15360 x 7680 global product and the tiled
+product, the free budget; the steady time of a view, its full-resolution patch already
+assembled (`--tiles <tiles> --backend torch|warp --quality exact|realtime`):
+
+| backend | nadir | oblique | limb | night | earthshine map 2048 x 1024 |
 |---|---|---|---|---|---|
-| free (14.6 GB) | 16, full, 4 M | 5.9 GB | 0.26 s | 0.67 s | 0.54 s |
-| 6 GB | 8, full, 1.25 M (and 1.2 GB for the CUDA graphs) | 4.4 GB | 0.31 s | 0.76 s | 0.54 s |
-| 4 GB | 8, full, 0.4 M | 3.4 GB | 0.54 s | 1.25 s | 0.97 s |
-| 3 GB | 8, 1/2, 0.65 M | 2.5 GB | 0.42 s | 0.94 s | 0.80 s |
-| 2.5 GB | 8, 1/4, 0.45 M | 2.0 GB | 0.45 s | 1.08 s | 0.83 s |
+| PyTorch | 242 ms | 256 ms | 198 ms | 516 ms | 450 ms |
+| warp, exact | 31 ms | 34 ms | 23 ms | 50 ms | 27 ms |
+| warp, realtime | 25 ms | 28 ms | 19 ms | 35 ms | 27 ms |
 
-Smaller images cost less, down to a floor of fixed work: a moving 256 x 256 camera on the tiled
-product renders in ~0.04 s a frame (25 fps), 512 x 512 in ~0.07 s, with the CUDA graphs (on by
-default from a 6 GB budget). `render(..., scale=0.5)` renders a 1080p view in ~0.10 s.
+The views are 1920 x 1080 from 420 km over Hawaii: a 50 mm lens straight down (nadir) and
+towards the islands (oblique), a 24 mm lens along the horizon (limb), the oblique view at
+local midnight (night: city lights, airglow, the Moon). At 512 x 512 a view takes 58–116 ms
+with PyTorch, 6–9 ms with warp exact and 6–7 ms with warp realtime (nadir, oblique, night).
 
-Loading the products takes ~7 s. With Triton (Linux) the first view of a process also compiles
-the kernels: ~15-20 s once PyTorch's cache is warm, ~45 s the first time on a machine.
-Without it (`ORBITAL_EARTH_COMPILE=0`, or Windows without Triton) a day view takes ~2.5 s
-and there is no compilation. Before these optimisations a day view took 9 s, a night view
-18 s and loading 59 s, at 6.4 GB.
+Loading the global and tiled products takes 3.9 s (PyTorch) and 5.0 s (warp). The first view
+of a process also assembles its patch and, with PyTorch and Triton, compiles the fused
+kernels: 22 s with PyTorch, 2.9 s with warp, whose kernel is compiled once per machine and
+then cached on disk. The peak of PyTorch's allocator over these views was 5.3 GB with
+PyTorch and 3.8 GB with warp. Without Triton (`ORBITAL_EARTH_COMPILE=0`, or Windows without
+Triton) the PyTorch backend runs eagerly: slower, with no compilation.
+
+A video, `examples/render_orbit.py` at 1920 x 1080 on the tiled product: 300 frames a 3.1 s
+step apart, from the day over North America through the dusk to the night over the Atlantic,
+9 to 24 patches assembled on the way, end to end (render, exposure, copy back, the JPEGs saved):
+
+| renderer | frames per second | median frame | p95 | worst frame |
+|---|---|---|---|---|
+| PyTorch (`--renderer exact`) | 1.9 | 496 ms | 897 ms | 1.50 s |
+| warp, exact (`--renderer fast`) | 18.7 | 46 ms | 69 ms | 0.70 s |
+| warp, realtime (`--renderer fast --quality realtime`) | 23.6 | 33 ms | 62 ms | 0.45 s |
+
+The worst frames of the fast renderer wait for a patch whose assembly in its thread has not
+finished when the view leaves the current one.
 
 The look uses a daylight white balance by default, so sunlit clouds stay white.
 `CameraModel(white_balance="auto")` (`--white-balance auto` in the CLI) balances each image
@@ -240,9 +321,11 @@ ephemeris, eclipsed by the Earth through the air, and the Earth's light made for
 instant by `orbital-earth serve`, a server the engine starts (through WSL on Windows) and
 which works while the engine renders; with `--compose` it also renders the Earth behind every
 frame, sent to it through the pipe, its rays at half the resolution by default (the
-recommended `--compose-scale 0.5`). A step with the Earth composed takes 0.3–0.5 s at 720p and
-0.4–0.8 s at 1080p in the three engines on an RTX 5080 (docs/assets.md, §5). Without `--steps`, a scripted orbit
-with a tumbling target and an approaching camera stands in for a simulation:
+recommended `--compose-scale 0.5`). On an RTX 5080, with the server on the warp backend, a
+MuJoCo step with the Earth composed takes 0.034 s at 720p and 0.065 s at 1080p; with the
+PyTorch server the three engines took 0.3–0.5 s at 720p and 0.4–0.8 s at 1080p
+(docs/assets.md, §5). Without `--steps`, a scripted orbit with a tumbling target and an
+approaching camera stands in for a simulation:
 
 ```
 python examples/mujoco_render_target.py --output runs/mujoco --globe ~/earth/globe-2026-09-22 \

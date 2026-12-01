@@ -330,12 +330,25 @@ a second, RTX 5080 (median; the steps where a new map arrives take 0.1–0.4 s m
 | | 720p | 720p, Earth composed | 1080p | 1080p, Earth composed |
 |---|---|---|---|---|
 | Blender (Cycles, 32 samples) | 0.17 s | 0.30 s | 0.37 s | 0.42 s |
-| MuJoCo | 0.29 s | 0.40 s | 0.66 s | 0.83 s |
+| MuJoCo (warp server) | 0.028 s | 0.034 s | 0.058 s | 0.065 s |
 | Isaac Sim (16 subframes) | 0.24 s | 0.35 s | 0.29 s | 0.54 s |
 
 Blender denoises with OpenImageDenoise on the GPU and keeps its scene between frames
-(persistent data): on the CPU the denoiser alone took ~3 s a frame. MuJoCo's steps that receive
-a new map refit its seven lights (~0.35 s on the CPU).
+(persistent data): on the CPU the denoiser alone took ~3 s a frame.
+
+MuJoCo's row is with `orbital-earth serve` on the warp backend (exact; what it takes by
+default where Warp and a CUDA GPU are there) and MuJoCo 4.0.1 rendering 2 x 2 pixels a pixel
+(`--supersample 2`), over 63 steps of the closed loop (`examples/closed_loop.py`, steps that
+receive a new map included). Its lights are refitted to each new map in a worker thread while
+the step's Earth is composed: those steps take ~0.04 s more without the Earth composed and
+none measurable with it. The 90th percentiles at 1080p: 0.063 s alone, 0.073 s with the Earth
+composed. At 1080p with the Earth composed:
+
+| | `--supersample 2` | `--supersample 1` |
+|---|---|---|
+| before the warp backend (PyTorch server, the example's earlier version) | 0.85 s (p90 0.88 s) | 0.34 s (p90 0.35 s) |
+| now (warp server) | 0.065 s (p90 0.073 s) | 0.040 s (p90 0.046 s) |
+| now, `--environment-raw` (the maps' floats in the server's answer) | 0.068 s (p90 0.073 s) | |
 
 Isaac's row is with two updates a capture. With one (the default when the stale-frame test
 passes) a 1080p step with the Earth composed at `--compose-scale 1` takes 0.17 s at 16
