@@ -149,6 +149,41 @@ def test_the_files_are_all_written_when_the_server_quits(tmp_path):
     assert len({o.read_bytes() for o in outs}) == 1
 
 
+def test_an_environment_map_in_the_answer_and_its_files_written_behind_it(tmp_path):
+    from orbital_earth.stage import read_hdr
+
+    server = start(tmp_path)
+    try:
+        before = tmp_path / "env" / "a.hdr"
+        assert server.environment(STAGE, WHEN, 16, before) == str(before)
+        assert before.exists() and before.with_suffix(".json").exists()  # before the answer
+        behind = tmp_path / "env" / "b.hdr"
+        got = []
+        pending = server.environment_async(STAGE, WHEN, 16, behind, raw=True)
+        pending.on_ready(lambda path, env: got.append((path, env)))
+        assert pending.result() == str(behind)
+        server.flush()
+        (path, env), = got
+        assert path == str(behind) and env.shape == (8, 16, 3) and env.dtype == np.float32
+        assert env.max() > 0
+        # the same map, in its file (RGBE: 8 bits of mantissa) and in the first one's
+        assert behind.read_bytes() == before.read_bytes()
+        meta = [json.loads(p.with_suffix(".json").read_text(encoding="utf-8"))
+                for p in (before, behind)]  # fmt: skip
+        assert meta[0] == meta[1] and meta[0]["width"] == 16
+        stored = read_hdr(behind)
+        assert np.all(np.abs(stored - env) <= env.max(axis=-1, keepdims=True) / 128 + 1e-30)
+        assert not list(behind.parent.glob("*.part*"))
+        # the map alone, no file
+        answer = server.request(op="environment", position_ecef=np.asarray(STAGE.origin).tolist(),
+                                axes=np.asarray(STAGE.axes).tolist(), utc=WHEN, width=16,
+                                reply="raw")  # fmt: skip
+        assert answer["out"] is None
+        assert np.array_equal(server.environment_map(answer), env)
+    finally:
+        server.close()
+
+
 def test_tcp_carries_the_same_frames_as_the_pipe(tmp_path):
     pipe = start(tmp_path)
     try:

@@ -8,7 +8,10 @@ Requests ("op"):
 
 - "environment": the Earth's light at a point (position_ecef, utc, axes: 3 x 3 columns,
   width, out: an .hdr path, its .json beside it): `EarthRenderer.environment`. Answer:
-  {"out", "k_rgb"}.
+  {"out", "k_rgb"}, the files written before it. With "reply": "raw" (protocol 2) the answer
+  also carries the map's bytes (float32, "shape" (H, W, 3), rows top first, in the server's
+  units) and its files ("out": optional then) are written in a worker thread after it, as
+  "compose"'s.
 - "compose": the Earth for an engine's camera (camera: world_from_camera, K, width, height,
   world_to_ecef; utc), its rays at `scale` of the resolution (0.5: the fastest) and
   `supersample` x `supersample` a pixel (1; for a video: scale 1, supersample 2), behind the
@@ -111,6 +114,22 @@ def write_png(path, rgb):
     part = path.with_name(path.name + ".part")
     part.write_bytes(png.tobytes())
     os.replace(part, path)
+
+
+def write_environment(path, env, meta):
+    """An environment map as .hdr at `path` and its `meta` as .json beside it, each written
+    under a temporary name and renamed (the .json last)."""
+    from .render import write_hdr
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(path.name + ".part" + path.suffix)  # (OpenCV: the format's suffix)
+    write_hdr(part, env)
+    os.replace(part, path)
+    meta_path = path.with_suffix(".json")
+    part = meta_path.with_name(meta_path.name + ".part")
+    part.write_text(json.dumps(meta) + "\n", encoding="utf-8")
+    os.replace(part, meta_path)
 
 
 class Files:
@@ -290,7 +309,7 @@ class Session:
                 self.reply({"ok": True})
                 return False
             if op == "environment":
-                self.reply(self.environment(req))
+                self.reply(*self.environment(req))
             elif op == "compose":
                 self.reply(*self.compose(req, payload))
             elif op == "earth":
@@ -312,20 +331,30 @@ class Session:
     # --- the requests --------------------------------------------------------------------------
 
     def environment(self, req):
-        from .render import write_hdr
-
+        """The answer and its bytes (None without "raw")."""
+        mode = req.get("reply", "none")
+        if mode not in ("none", "raw"):
+            raise ValueError(f"unknown reply {mode!r} for an environment (raw or none)")
+        if mode == "none" and not req.get("out"):
+            raise ValueError("an environment needs an 'out' or reply 'raw'")
         env = self.renderer.environment(np.asarray(req["position_ecef"], np.float64), req["utc"],
                                         axes=np.asarray(req["axes"], np.float64),
                                         width=int(req.get("width", 512)))  # fmt: skip
-        out = Path(local_path(req["out"]))
-        out.parent.mkdir(parents=True, exist_ok=True)
-        meta = {"k_rgb": self.k_default.tolist(), "utc": req["utc"],
-                "position_ecef": req["position_ecef"], "axes": req["axes"],
-                "width": int(req.get("width", 512)),
-                "layout": "orbital_earth.frames.latlong_directions"}  # fmt: skip
-        out.with_suffix(".json").write_text(json.dumps(meta) + "\n", encoding="utf-8")
-        write_hdr(out, env)
-        return {"out": req["out"], "k_rgb": self.k_default.tolist()}
+        env = np.ascontiguousarray(env, np.float32)
+        answer = {"out": req.get("out"), "k_rgb": self.k_default.tolist()}
+        if req.get("out"):
+            meta = {"k_rgb": self.k_default.tolist(), "utc": req["utc"],
+                    "position_ecef": req["position_ecef"], "axes": req["axes"],
+                    "width": int(req.get("width", 512)),
+                    "layout": "orbital_earth.frames.latlong_directions"}  # fmt: skip
+            out = local_path(req["out"])
+            if mode == "raw":  # (the map is not changed after: the thread reads it as it is)
+                self.files.submit(write_environment, out, env, meta)
+            else:
+                write_environment(out, env, meta)
+        if mode == "raw":
+            return {**answer, "shape": list(env.shape), "dtype": "float32"}, env
+        return answer, None
 
     @staticmethod
     def camera(req):

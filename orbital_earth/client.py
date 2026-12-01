@@ -340,7 +340,7 @@ class EarthServer:
 
     def flush(self):
         """Wait for the files the server still writes (`compose` with `reply` "raw" or
-        "none"); an error if some could not be written."""
+        "none", `environment_async` with `raw`); an error if some could not be written."""
         if self.protocol >= 2:
             self.request(op="flush")
         if self.write_errors:
