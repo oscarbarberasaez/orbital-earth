@@ -367,8 +367,13 @@ class _Joined:
         """Rows r0..r1 and columns c0..c1 (texels, exclusive ends) of a map."""
         b = self.b
         first = self.grid[0][0][name]
-        out = torch.empty((r1 - r0, c1 - c0) + first.shape[2:],
-                          dtype=torch.from_numpy(first[:1, :1]).dtype, device=self.device)  # fmt: skip
+        cuda = torch.device(self.device).type == "cuda"
+        # joined on the host in pinned memory, then one copy (not one a block from pageable
+        # memory); the copy is queued on the current stream and the buffer kept until it is
+        # done (PyTorch's pinned allocator)
+        host = torch.empty((r1 - r0, c1 - c0) + first.shape[2:],
+                           dtype=torch.from_numpy(first[:1, :1]).dtype, pin_memory=cuda)  # fmt: skip
+        joined = host.numpy()
         for i, row in enumerate(self.grid):
             y0, y1 = max(r0, i * b), min(r1, (i + 1) * b)
             if y0 >= y1:
@@ -377,10 +382,9 @@ class _Joined:
                 x0, x1 = max(c0, j * b), min(c1, (j + 1) * b)
                 if x0 >= x1:
                     continue
-                part = block[name][y0 - i * b : y1 - i * b, x0 - j * b : x1 - j * b]
-                out[y0 - r0 : y1 - r0, x0 - c0 : x1 - c0].copy_(torch.from_numpy(
-                    np.ascontiguousarray(part)), non_blocking=False)  # fmt: skip
-        return out
+                joined[y0 - r0 : y1 - r0, x0 - c0 : x1 - c0] = block[name][
+                    y0 - i * b : y1 - i * b, x0 - j * b : x1 - j * b]  # fmt: skip
+        return host.to(self.device, non_blocking=cuda)
 
 
 @functools.lru_cache(maxsize=8)
