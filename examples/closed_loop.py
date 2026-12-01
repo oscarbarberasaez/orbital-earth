@@ -9,8 +9,9 @@ control.
             --globe ~/earth/globe --server-python ~/venv/bin/python --compose
 
 Everything after `--` is the engine's command line (any of the three examples, with
-`--steps -`; with `--drop-raw` also `--timing`, whose target box stands in for the frame); the engine is run as a subprocess (orbital_earth.client.EngineSession) and fed
-one step at a time, each built from the answer to the previous one.
+`--steps -`; with `--drop-raw` also `--timing`, whose target box stands in for the frame);
+the engine is run as a subprocess (orbital_earth.client.EngineSession) and fed one step at a
+time, each built from the answer to the previous one.
 """
 
 import argparse
