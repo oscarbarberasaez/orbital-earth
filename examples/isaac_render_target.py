@@ -89,6 +89,12 @@ parser.add_argument("--capture-steps", choices=("auto", "1", "2"), default="auto
                     "projected for its step and the one before) and one more update taken when "
                     "it lags (at 1 subframe, DLSS's frame lagged on some steps after a test "
                     "that passed)")
+parser.add_argument("--capture", choices=("direct", "replicator"), default="direct",
+                    help="how a step's frame is rendered: direct (default): --subframes app "
+                    "updates and the few more by which the annotator's frame trails its render "
+                    "(measured at the start: 2 with Isaac's zero-delay settings, set then), every "
+                    "frame checked (as --capture-steps 1); replicator: Replicator's orchestrator "
+                    "steps (--subframes + 3 updates, --capture-steps)")
 parser.add_argument("--globe", help="orbital-earth's global product, as the server sees it: "
                     "the Earth's light made in the loop (without it, no earthshine)")
 parser.add_argument("--tiles", help="a tiled product, as the server sees it (for --compose)")
@@ -137,6 +143,8 @@ parser.add_argument("--max-gain", type=float, default=1e8,
 args = parser.parse_args()
 if args.compose and not args.globe:
     parser.error("--compose needs --globe")
+if args.renderer == "pathtracing":  # its accumulation is Replicator's (only that one measured)
+    args.capture = "replicator"
 if args.drop_raw and not args.compose:
     parser.error("--drop-raw keeps only the composed images: it needs --compose")
 # the steps' stream and the answers, on the process's own standard input and output (Kit takes
@@ -153,12 +161,18 @@ _replies = io.TextIOWrapper(os.fdopen(os.dup(1), "wb"), encoding="utf-8", line_b
 from isaacsim import SimulationApp  # noqa: E402
 
 # headless, the app's own viewport not rendering: its camera's frame, at the app's size, cost
-# ~1.5-2 ms an update at 1080p (an RTX 5080) and nothing reads it
+# ~1.5-2 ms an update at 1080p (an RTX 5080) and nothing reads it. With --capture direct, Isaac's
+# zero-delay settings (its app isaacsim.exp.base.zero_delay: an update waits for its render): a
+# render reaches the annotator 2 updates later, against 3
 app = SimulationApp({"headless": True, "width": args.width, "height": args.height,
-                     "disable_viewport_updates": True})  # fmt: skip
+                     "disable_viewport_updates": True,
+                     "extra_args": ["--/app/hydraEngine/waitIdle=true",
+                                    "--/app/updateOrder/checkForHydraRenderComplete=1000"]
+                     if args.capture == "direct" else []})  # fmt: skip
 
 import carb  # noqa: E402
 import cv2  # noqa: E402
+import omni.kit.app  # noqa: E402
 import omni.replicator.core as rep  # noqa: E402
 import omni.usd  # noqa: E402
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdShade  # noqa: E402
@@ -260,6 +274,21 @@ def capture(annotator, steps=None):
     raise RuntimeError("the HdrColor annotator returned no data")
 
 
+latency = 3  # --capture direct: updates by which the annotator's frame trails its render
+
+
+def take(annotator, updates=None):
+    """A step's capture: with --capture direct `updates` app updates (default: --subframes, and
+    `latency` more for the last subframe's render to reach the annotator), else `capture`."""
+    if args.capture == "replicator":
+        return capture(annotator, None if updates is None else 1)
+    kit = omni.kit.app.get_app()
+    for _ in range(args.subframes + latency if updates is None else updates):
+        kit.update()
+    data = read(annotator)
+    return data if data is not None else capture(annotator)
+
+
 def frame_box(rgba):
     """covered_box of a frame as `read` gives it (on the GPU: found there, ~1 ms at 1080p
     against ~3.5 on the CPU)."""
@@ -310,6 +339,41 @@ def stale_frame_test(first, trials=3):
             current = False
         before = settled
     return current, trials_out
+
+
+def frame_latency(first, trials=3, most=6):
+    """How many app updates after a render its frame reaches the annotator: the target moved
+    sideways by a tenth of its distance and back, `trials` times each way, the frame read after
+    each single update; the first update whose box is nearer (by 3 x) the settled frame's than
+    the box before the move is the one after the first render of the move, `latency` updates
+    later. Returns (the largest over the trials, the updates each needed); None when the test
+    cannot tell (the target out of the frame, moving less than 1/40 of it, or no update of
+    `most` giving the new frame)."""
+    cam = first.world_from_camera
+    pose_a = np.asarray(first.target_pose, float)
+    pose_b = pose_a.copy()
+    pose_b[:3, 3] += cam[:3, 0] * 0.1 * np.linalg.norm(pose_a[:3, 3] - cam[:3, 3])
+    set_transform(main_cam.GetPrim(), cam)
+    set_transform(target.GetPrim(), pose_a)
+    before = frame_box(capture(hdr, 2))
+    kit = omni.kit.app.get_app()
+    needed, found = [], True
+    for i in range(2 * trials):
+        set_transform(target.GetPrim(), pose_b if i % 2 == 0 else pose_a)
+        boxes = []
+        for _ in range(most):
+            kit.update()
+            boxes.append(frame_box(read(hdr)))
+        settled = frame_box(capture(hdr, 2))
+        if settled == (0, 0, 0, 0) or np.abs(np.subtract(settled, before)).max() < args.width / 40:
+            found = False
+        new = [3 * np.abs(np.subtract(b, settled)).max() < np.abs(np.subtract(b, before)).max()
+               for b in boxes]  # fmt: skip
+        needed.append(new.index(True) + 1 if any(new) else None)
+        before = settled
+    if not found or None in needed:
+        return None, needed
+    return max(needed) - 1, needed
 
 
 def transparent(render_product):
@@ -659,13 +723,21 @@ unset = render_settings()
 if unset:
     print(f"WARNING: settings that did not hold: {unset}", flush=True)
 capture(hdr, 2)
-stale, stale_trials = stale_frame_test(first)
-# auto: one update when the test finds the frame current (Isaac Sim 6.1, 1080p: no lagging
-# frame seen at 4, 8 and 16 subframes over the probes and runs; at 1 subframe with DLSS, 3 of
-# 21 steps of a run lagged although the test had passed: the check of every frame below)
-one = (stale is True if args.capture_steps == "auto"
-       else args.capture_steps == "1")  # fmt: skip
-capture_steps = 1 if one else 2
+stale, stale_trials, latency_needed = None, [], None
+if args.capture == "direct":
+    # the latency measured (Isaac Sim 6.1, 1080p, zero-delay settings: 2 in every trial seen);
+    # 3, the default app's, when the test cannot tell. Each frame is checked below as well
+    measured, latency_needed = frame_latency(first)
+    latency = 3 if measured is None else measured
+    capture_steps = 1
+else:
+    stale, stale_trials = stale_frame_test(first)
+    # auto: one update when the test finds the frame current (Isaac Sim 6.1, 1080p: no lagging
+    # frame seen at 4, 8 and 16 subframes over the probes and runs; at 1 subframe with DLSS, 3
+    # of 21 steps of a run lagged although the test had passed: the check of every frame below)
+    one = (stale is True if args.capture_steps == "auto"
+           else args.capture_steps == "1")  # fmt: skip
+    capture_steps = 1 if one else 2
 # with one update each frame is checked as well: the target's bounds projected for its step and
 # for the step before give how far its box should have moved since the last frame; a box that
 # stayed nearer the last frame's than where that move puts it lagged, and one more update is
@@ -709,11 +781,16 @@ def lagging(box, step, last):
     return bool(stayed < moved)
 
 
-print(f"stale-frame test: one update gives "
-      f"{ {True: 'the current frame', False: 'the frame before', None: 'no answer'}[stale]} "
-      f"(box errors {[t['error_px'] for t in stale_trials]} px, moves "
-      f"{[t['moved_px'] for t in stale_trials]} px): {capture_steps} update(s) a capture",
-      flush=True)  # fmt: skip
+if args.capture == "direct":
+    print(f"frame latency: a render reaches the annotator {latency} updates later (updates to "
+          f"the new frame {latency_needed}): {args.subframes + latency} updates a capture",
+          flush=True)  # fmt: skip
+else:
+    print(f"stale-frame test: one update gives "
+          f"{ {True: 'the current frame', False: 'the frame before', None: 'no answer'}[stale]} "
+          f"(box errors {[t['error_px'] for t in stale_trials]} px, moves "
+          f"{[t['moved_px'] for t in stale_trials]} px): {capture_steps} update(s) a capture",
+          flush=True)  # fmt: skip
 if stale is False and capture_steps == 1:
     print("WARNING: --capture-steps 1 with a frame that lags one update", flush=True)
 writer = RunWriter(args.output, args.width, args.height, K, stage0, engine="isaac-sim-rtx",
@@ -726,6 +803,8 @@ writer = RunWriter(args.output, args.width, args.height, K, stage0, engine="isaa
                                          "switches": dome_switches},
                           "hdr": "HdrColor: linear RGB and alpha (zero-alpha background)",
                           "capture": {"subframes": args.subframes, "updates": capture_steps,
+                                      "path": args.capture, "latency": latency,
+                                      "latency_trials": latency_needed,
                                       "renderer": args.renderer, "aa": args.aa,
                                       "dlss_mode": args.dlss_mode, "read": args.read,
                                       "settings": {k: settings.get(k)
@@ -770,12 +849,12 @@ for step in steps:
     set_transform(target.GetPrim(), step.target_pose)
     set_transform(main_cam.GetPrim(), step.world_from_camera)
     t1 = time.perf_counter()
-    rgba = capture(hdr)
+    rgba = take(hdr)
     box = frame_box(rgba)
     retakes = 0
     lags = capture_steps == 1 and lagging(box, step, shown)
     while lags and retakes < 2:
-        rgba = capture(hdr, 1)  # the frame lagged: one more update
+        rgba = take(hdr, 1)  # the frame lagged: one more update
         box = frame_box(rgba)
         retakes += 1
         lags = lagging(box, step, shown)
@@ -794,7 +873,8 @@ for step in steps:
         frame=stage, target_quaternion_wxyz=step.raw["target"].get("quaternion_wxyz"),
         sunlight_rgb=shine.round(6).tolist(), gain=gain, earthshine_peak=earth_peak,
         earthshine=str(map_path) if map_path else None,
-        updates=capture_steps + retakes)  # fmt: skip
+        updates=(args.subframes + latency if args.capture == "direct" else capture_steps)
+        + retakes)  # fmt: skip
     answer = {"name": step.name,
               "rgba": None if args.drop_raw else str(args.output / f"{step.name}.npy"),
               "k_rgb": k_rgb.tolist(), "gain": gain, "sunlight_rgb": shine.round(6).tolist()}
