@@ -429,10 +429,21 @@ if args.engine == "cycles":
 # its render done, the result's combined pass is copied out (Blender keeps no render result
 # readable in background mode, and the compositor's Viewer stays empty there). The EXR's values
 # to the bit, without writing and reading it (measured: ~10 ms a 1080p box, ~30 the frame).
+# And the passes Cycles hands Blender without its copy of the frame before denoising (unused here;
+# copying it out cost ~35 ms a 1080p frame at 32 samples, ~23 at 128; the denoised frame the same,
+# measured).
 KEPT = {"on": False}
 if args.engine == "cycles":
     try:
         import cycles
+        import cycles.engine
+
+        _passes = cycles.engine.list_render_passes
+
+        def _passes_but_noisy(scene, view_layer):
+            return (p for p in _passes(scene, view_layer) if not p[0].startswith("Noisy "))
+
+        cycles.engine.list_render_passes = _passes_but_noisy
 
         _cycles_render = cycles.CyclesRender.render
 
