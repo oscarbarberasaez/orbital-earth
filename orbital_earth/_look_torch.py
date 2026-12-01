@@ -386,6 +386,13 @@ def meter(radiance, alpha=None, mode="average", balance=L.WHITE_BALANCE):
     return _spare_colour(rgb if background is None else rgb[background], white, balance)
 
 
+def target_peak(radiance, alpha):
+    """look.target_peak on a tensor."""
+    rgb = radiance.to(torch.float32).reshape(-1, 3)
+    target = (rgb @ _luma(rgb.device))[torch.as_tensor(alpha, device=rgb.device).reshape(-1) > 0.5]
+    return _quantile(target, 0.99) if target.numel() >= L.MIN_TARGET_PX else 0.0
+
+
 def _meter_by_selection(rgb, luminance, background, mode, balance):
     """look.meter by selecting the pixels and sorting each set (the "highlights" mode)."""
     target = luminance[:0]

@@ -12,6 +12,9 @@
 - `earth_white`: the metering, never darker than `METER_CAP` times the sunlit-Earth exposure
   `sun_white` (a white proportional to the Sun's cosine at the ground seen), so that a sunlit
   overcast stays white; under a Sun within a few degrees of the horizon the metering alone.
+  At night (the Sun below the horizon of the ground seen) never brighter than the city lights'
+  `NIGHT_WHITE`, nor than the target's highlights at `TARGET_LEVEL`: a target in eclipse, lit
+  only by the night Earth, is not burnt to white.
 - `AutoExposure`: the metered white followed in log2 (EV) with a first-order lag and a rate
   limit, for sequences rendered live; `plan_exposure`: the whites of a whole sequence
   planned from every frame's metering (no lag), for sequences rendered offline.
@@ -54,7 +57,8 @@ TARGET_LEVEL = 0.8  # the target's highlights before the curve when there is no 
 # the night's white per unit luminance of k_rgb: the city lights at the Black Marble's
 # saturation (render.NIGHT_LIGHTS_RADIANCE, ~12 nW cm-2 sr-1), as a night photograph from
 # orbit exposes for the cities (against an ISS photograph of Europe at night: no city burnt,
-# the airglow a faint line); the moonlit ground is then dim, and anything lit by the Sun burns
+# the airglow a faint line); the moonlit ground is then dim. A target in the image raises it
+# further, to its highlights at TARGET_LEVEL (earth_white)
 NIGHT_WHITE = 9e-7
 MIN_LIT_FRACTION = 0.05
 MIN_TARGET_PX = 20
@@ -215,9 +219,29 @@ def earth_white(radiance, sun_cosine, alpha=None, mode="average", k_luminance=1.
     """White of an image of the Earth: the metering, never darker than METER_CAP times the
     sunlit-Earth exposure, which is that exposure when there is nothing to meter on; and never
     brighter than the night's (NIGHT_WHITE): a night scene, even moonlit, is exposed for its
-    city lights, not opened up until it looks like day."""
-    return max(_earth_white(radiance, sun_cosine, alpha, mode, k_luminance, balance),
-               NIGHT_WHITE * k_luminance)  # fmt: skip
+    city lights, not opened up until it looks like day.
+
+    At night (`sun_cosine` <= 0) with a target (`alpha`), never brighter than the target's
+    99th percentile at TARGET_LEVEL either: a target in eclipse is lit only by the night Earth
+    (its city lights, the Moon on it), far dimmer than the moonlit background the metering
+    counts as lit, and would be burnt to white at the night's exposure. The camera exposes for
+    the target, as for a target over space; the night Earth behind it goes darker. A sunlit
+    Earth is never changed by it."""
+    white = max(_earth_white(radiance, sun_cosine, alpha, mode, k_luminance, balance),
+                NIGHT_WHITE * k_luminance)  # fmt: skip
+    if alpha is not None and float(sun_cosine) <= 0:
+        white = max(white, target_peak(radiance, alpha) / TARGET_LEVEL)
+    return white
+
+
+def target_peak(radiance, alpha):
+    """The 99th percentile of the target's luminance (`alpha` > 0.5); 0 if the target covers
+    fewer than MIN_TARGET_PX pixels."""
+    if (t := _torch(radiance)) is not None:
+        return t.target_peak(radiance, alpha)
+    luminance = np.asarray(radiance, np.float32).reshape(-1, 3) @ LUMA
+    target = luminance[np.asarray(alpha).reshape(-1) > 0.5]
+    return float(np.percentile(target, 99)) if target.size >= MIN_TARGET_PX else 0.0
 
 
 def _earth_white(radiance, sun_cosine, alpha, mode, k_luminance, balance):

@@ -15,6 +15,7 @@ from orbital_earth.look import (
     MID_GREY,
     MIN_LIT_FRACTION,
     MIN_TARGET_PX,
+    NIGHT_WHITE,
     TARGET_LEVEL,
     TOE,
     WHITE_BALANCE,
@@ -90,6 +91,52 @@ def test_the_exposure_scales_with_the_luminance_of_k_rgb():
 def test_earth_white_leaves_a_low_sun_scene_to_the_metering():
     hazy = scene(0.9)  # a low Sun: mostly the air's light
     assert math.isclose(earth_white(hazy, 0.1), meter(hazy), rel_tol=1e-6)
+
+
+def eclipse(target_level=8.5e-6, size=100):
+    """A target in the Earth's shadow over a moonlit night: the lit background's median sets
+    the night's floor, the target lit only by the night Earth many times brighter than it."""
+    image = np.full((size, size, 3), 1.5e-7, np.float32)  # the moonlit ground
+    image[: size // 4] = 0.0  # space
+    image[40:60, 40:60] = target_level
+    alpha = np.zeros((size, size), np.float32)
+    alpha[40:60, 40:60] = 1.0
+    return image, alpha
+
+
+def test_at_night_a_target_in_eclipse_is_exposed_for_its_highlights():
+    image, alpha = eclipse()
+    assert meter(image, alpha) < NIGHT_WHITE  # the metering alone: under the night's floor
+    assert earth_white(image, -0.6) == NIGHT_WHITE  # without a target: the city lights
+    assert earth_white(image, -0.6, alpha) == pytest.approx(8.5e-6 / TARGET_LEVEL, rel=1e-6)
+    # a faint target keeps the city lights' exposure; so does a target of a few pixels
+    dim, alpha_dim = eclipse(target_level=1e-7)
+    assert earth_white(dim, -0.6, alpha_dim) == NIGHT_WHITE
+    small = np.zeros_like(alpha)
+    small[50:52, 50:52] = 1.0
+    assert earth_white(image, -0.6, small) == NIGHT_WHITE
+
+
+def test_the_night_target_rule_leaves_a_sunlit_or_low_sun_ground_unchanged():
+    from orbital_earth.look import _earth_white
+
+    image, alpha = eclipse()
+    for sun_cosine in (1e-3, 0.1, 0.2, 0.6):  # the ground under any Sun above the horizon
+        old = max(_earth_white(image, sun_cosine, alpha, "average", 1.0, WHITE_BALANCE),
+                  NIGHT_WHITE)  # fmt: skip
+        assert earth_white(image, sun_cosine, alpha) == old
+
+
+def test_the_night_target_rule_on_tensors_matches_numpy():
+    import torch
+
+    image, alpha = eclipse()
+    rng = np.random.default_rng(2)
+    image[40:60, 40:60] *= rng.random((20, 20, 3)).astype(np.float32) + 0.5
+    white = earth_white(image, -0.6, alpha)
+    assert white > NIGHT_WHITE
+    tensor = earth_white(torch.from_numpy(image), -0.6, torch.from_numpy(alpha))
+    assert tensor == pytest.approx(white, rel=1e-6)
 
 
 def test_the_solar_disc_glare_is_round_and_leaves_the_frame_dark_away_from_it():

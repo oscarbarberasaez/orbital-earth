@@ -225,6 +225,15 @@ saturated value): it never opens up further, so a moonlit night stays dark, as a
 photograph from orbit does, instead of being brought up to the brightness of a day. A longer
 exposure is `to_srgb(..., exposure=k)`.
 
+With a target in the image (`alpha`), the night's exposure also closes until the target's 99th
+percentile is at 0.8 of the white (`look.TARGET_LEVEL`, as over space). A satellite in the
+Earth's shadow is lit only by the night Earth, yet in a Blender frame over a moonlit night its
+highlights were 9.5 times the city lights' white and it rendered as a white block. Exposed for
+it, its faces keep their colour and the night Earth behind it goes ~3.6 stops darker. The rule
+applies only when the Sun is below the horizon of the ground under the image's centre (its
+cosine <= 0), so a sunlit or low-Sun ground keeps its white bit for bit. A target too faint to
+raise the white (a silhouette against the night Earth) keeps the city lights' exposure.
+
 Against an ISS photograph of north-western Europe at night (iss070e075895, measured on its
 published JPEG decoded as sRGB): with this exposure no city burns (0 % of the lit pixels at the
 clip; the photograph 0.6 %) and the airglow is a faint line, as in the photograph. The lit
@@ -295,7 +304,9 @@ The automatic exposure (`look.earth_white`) works as follows:
 - it meters the median of the lit background to mid-grey;
 - it is capped at 1.45 times a white proportional to the Sun's cosine at the ground, so a
   sunlit overcast stays white;
-- it is spared for a wide band of saturated colour (twilight).
+- it is spared for a wide band of saturated colour (twilight);
+- at night it never opens beyond the city lights' white (`look.NIGHT_WHITE`), nor beyond the
+  target's 99th percentile at 0.8 of the white.
 
 The white balance is by default "daylight", so sunlit clouds come out neutral white.
 `CameraModel(white_balance="auto")` balances each image instead, as a camera's automatic white
