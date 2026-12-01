@@ -152,7 +152,10 @@ _replies = io.TextIOWrapper(os.fdopen(os.dup(1), "wb"), encoding="utf-8", line_b
 
 from isaacsim import SimulationApp  # noqa: E402
 
-app = SimulationApp({"headless": True, "width": args.width, "height": args.height})
+# headless, the app's own viewport not rendering: its camera's frame, at the app's size, cost
+# ~1.5-2 ms an update at 1080p (an RTX 5080) and nothing reads it
+app = SimulationApp({"headless": True, "width": args.width, "height": args.height,
+                     "disable_viewport_updates": True})  # fmt: skip
 
 import carb  # noqa: E402
 import cv2  # noqa: E402
