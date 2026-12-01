@@ -621,13 +621,22 @@ for child in root.children_recursive:
 class MapsAhead:
     """EarthLightLoop's `start` (the maps made while Blender renders) whose maps can be taken as
     soon as their answer is in: `ready()` after a step's composition (the server answers in
-    order: the maps asked for before it are made)."""
+    order: the maps asked for before it are made). With `raw` the answer carries the map's
+    floats (kept in `floats` by path until set_map takes them): the server writes its file
+    behind the answer instead of in the request (12-25 ms of the step that asks for it)."""
 
     def __init__(self, start):
-        self.start, self.open = start, []
+        self.start, self.open, self.floats = start, [], {}
 
-    def __call__(self, frame, utc, width, out):
-        pending = self.start(frame, utc, width, out)
+    def __call__(self, frame, utc, width, out, raw=False):
+        pending = self.start(frame, utc, width, out, raw=raw)
+        if raw and hasattr(pending, "on_ready"):
+
+            def keep(path, radiance):  # (called as its answer is read: in order)
+                if radiance is not None:
+                    self.floats[str(Path(path))] = radiance
+
+            pending.on_ready(keep)
 
         class Pending:
             path = None
@@ -649,16 +658,28 @@ class MapsAhead:
 
 
 def set_map(path):
-    """The world's image of the Earth's light holds the map at `path`: read by Blender's own
-    loader and copied into the image in place (the world's shader untouched; the pixels, and
-    the lighting, those of loading the file as the image)."""
+    """The world's image of the Earth's light holds the map at `path`: its floats as the server
+    sent them (MapsAhead's raw maps), else read by Blender's own loader, and copied into the
+    image in place (the world's shader untouched; the pixels, and the lighting, those of loading
+    the file as the image, up to the file's 8-bit mantissas: ~0.4 %)."""
     global shown_map
-    loaded = bpy.data.images.load(str(path))
-    w, h = loaded.size
-    pixels = np.empty(w * h * 4, np.float32)
-    loaded.pixels.foreach_get(pixels)
+    radiance = maps.floats.pop(str(Path(path)), None) if maps is not None else None
+    loaded = None
+    if radiance is not None:  # (H, W, 3), rows top first
+        h, w = radiance.shape[:2]
+        pixels = np.ones((h, w, 4), np.float32)
+        pixels[..., :3] = radiance[::-1]
+        pixels = pixels.ravel()
+    else:
+        loaded = bpy.data.images.load(str(path))
+        w, h = loaded.size
+        pixels = np.empty(w * h * 4, np.float32)
+        loaded.pixels.foreach_get(pixels)
     image = env.image
     if image is None or tuple(image.size) != (w, h):
+        if loaded is None:
+            loaded = bpy.data.images.load(str(path))  # (its settings; the file written by now:
+            # the first map is made in its request)
         old, image = image, bpy.data.images.new("Earthshine", w, h, alpha=True,
                                                 float_buffer=True)  # fmt: skip
         image.colorspace_settings.name = loaded.colorspace_settings.name
@@ -666,7 +687,8 @@ def set_map(path):
         env.image = image
         if old is not None:
             bpy.data.images.remove(old)
-    bpy.data.images.remove(loaded)
+    if loaded is not None:
+        bpy.data.images.remove(loaded)
     image.pixels.foreach_set(pixels)
     image.update()
     image.update_tag()
@@ -681,7 +703,7 @@ if args.globe:
     maps = MapsAhead(server.environment_async)
     earth_light = EarthLightLoop(server.environment, args.output / "earthshine",
                                  args.environment_every, args.environment_width,
-                                 start=maps)  # fmt: skip
+                                 start=maps, raw=True)  # fmt: skip
     earth_light.count = len(list(earth_light.folder.glob("env*.hdr")))  # (resumed: new names)
     first_map, _ = earth_light.at(first)
     env = world.node_tree.nodes.new("ShaderNodeTexEnvironment")
