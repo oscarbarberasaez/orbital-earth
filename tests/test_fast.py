@@ -141,35 +141,35 @@ def _with_tiles(r, folder):
 
 
 @needs_warp
-def test_the_realtime_march_skips_only_empty_spans(tmp_path):
-    # quality "realtime" trims the spans of each ray the bounds pyramids show empty: the same
-    # image as marching every span (skip 0), on the global layer and through a tiled patch;
-    # the same image from call to call (no jitter); near the exact quality's
+def test_the_realtime_air_tables_converge_to_the_march():
+    # quality "realtime" reads the air's marches and the airglow from tables of the exact march
+    # made per frame: the same image from call to call, near the exact quality's and nearer
+    # with finer tables; with the camera inside the air (no tables) the exact quality's image
     from orbital_earth.fast import RealtimeOptions
 
-    for tiled in (False, True):
-        r = _renderer("cuda", backend="warp", quality="realtime")
-        cam = _views()["oblique"]
-        if tiled:
-            r = _with_tiles(r, _tiled_product(tmp_path))
-            r._tiled_need = lambda view, camera: (10.0, 12.0, 10.0, 12.0)
-            r.patch, r.tiled_box = r._assemble((9.0, 18.0, 9.0, 18.0)), (9.0, 18.0, 9.0, 18.0)
-            cam = Camera.over(11.0, -2.0, 420e3, 11.0, 12.0, 64, 40, 50.0)
-        fast = r._fast
-        for skip in (1, 2):
-            fast.options = RealtimeOptions(skip=skip)
-            fast.quality = "realtime"
-            a = r.render(cam, WHEN, sun=SUN, as_tensor=True).double()
-            assert torch.equal(a, r.render(cam, WHEN, sun=SUN, as_tensor=True).double())
-            fast.options = RealtimeOptions(skip=0)
-            fast.quality = "realtime"
-            full = r.render(cam, WHEN, sun=SUN, as_tensor=True).double()
-            scale = float(full.max())
+    r = _renderer("cuda", backend="warp")
+    fast = r._fast
+    for name, cam in _views(64, 48).items():
+        for sun in (SUN, (-0.8, -0.6, 0.0)):  # day, and night (the airglow)
+            fast.quality = "exact"
+            exact = r.render(cam, WHEN, sun=sun, as_tensor=True).double()
+            scale = float(exact.max())
             assert scale > 0
-            assert float((a - full).abs().max()) < 1e-6 * scale, (tiled, skip)
-        fast.quality = "exact"
-        exact = r.render(cam, WHEN, sun=SUN, as_tensor=True).double()
-        assert float((a - exact).abs().mean()) < 2e-2 * scale, tiled
+            errors = []
+            for u, phi in ((16, 8), (256, 64)):
+                fast.options = RealtimeOptions(air_u=u, air_phi=phi, glow_u=4 * u)
+                fast.quality = "realtime"
+                a = r.render(cam, WHEN, sun=sun, as_tensor=True).double()
+                assert torch.equal(a, r.render(cam, WHEN, sun=sun, as_tensor=True).double())
+                errors.append(float((a - exact).abs().mean()) / scale)
+            assert errors[1] < 1e-3, (name, sun, errors)
+            assert errors[1] < errors[0] or errors[0] < 1e-5, (name, sun, errors)
+    low = Camera.over(10.0, -10.0, 60e3, 25.0, 15.0, 40, 30, 40.0)  # below the air's top
+    fast.options = RealtimeOptions()
+    fast.quality = "exact"
+    exact = r.render(low, WHEN, sun=SUN, as_tensor=True)
+    fast.quality = "realtime"
+    assert torch.equal(exact, r.render(low, WHEN, sun=SUN, as_tensor=True))
 
 
 @pytest.mark.parametrize("backend", ["torch", "warp", "realtime"])

@@ -5,55 +5,37 @@ night: whether the Moon's pass is drawn and the gate of the night lights), no ho
 synchronisation of its own."""
 
 import math
-import weakref
 from dataclasses import dataclass, fields
 
 import numpy as np
 import torch
-import torch.nn.functional as F
 
 from ..constants import EARTH_RADIUS
 
 MOON_GRID = 64  # EarthRenderer.needs_moon's step (pixels)
-GLOBAL_CELL_M = 10000.0  # the global layer's finest bounds (its tops' texels: ~10 km)
-PATCH_CELL_M = 2000.0  # a patch's (~the coarse spans)
-NOISE_REACH = 0.12  # the noise's reach on a cloud's heights (0.1 n, |n| <= 1), in thicknesses
+AIR_ENDS = 4  # the ends of the air tables' marches (kernels.air_read)
+AIR_PARTS = 6
+BORDER = 128  # rays per side of the image whose impact parameters bound the tables'
 
 
 @dataclass
 class RealtimeOptions:
-    """The settings of quality "realtime" (quality settings, not a stable interface).
+    """The settings of quality "realtime" (quality settings, not a stable interface): the exact
+    cloud march, with the air's marches read from tables made per frame and light.
 
-    The cloud march is hierarchical: the ray's path through the clouds' shell is cut into
-    2^k coarse spans of about `coarse_m` (`min_spans` to `max_spans`); the spans are tested
-    against min/max pyramids of the cloud maps (the heights the clouds and their noise can
-    reach, the coverage) from each end of the ray, and the path from its first to its last
-    span that can hold a cloud is marched, `fine_steps` steps of the exact march's step a
-    span, each covering the stretch before its sample (no jitter). Where the tiled patch has
-    no share, a span takes fewer fine steps, ceil(horizontal / fine_dh_m + vertical /
-    fine_dv_m) of its extent, at most `fine_steps` (`fine_dh_m` 0: always `fine_steps`).
-    `skip`: 1 (default) as said; 2 also skips the empty spans between the first and the last
-    (fewer steps, but slower on a GPU: the rays of a warp, whose empty spans differ, no longer
-    step together); 0 marches the whole path (the same image as 1 and 2: the check that the
-    bounds never miss a cloud). The path starts at the shell of the highest cloud (no
-    pre-passes: the end tests trim it).
+    From a camera above the air, a ray's air march depends on the ray through its impact
+    parameter and its azimuth about the nadir, and on where it ends (the ground, space, the
+    clouds' shell, the cirrus veil). `air_table`: the two air marches of each ray and the veil's
+    read bilinearly from a table of the exact march at `air_u` impact parameters by `air_phi`
+    azimuths over the range the frame sees, per end (the phase functions and the albedo applied
+    per ray). `glow_table`: the night airglow read from a table of `glow_u` impact parameters
+    (it depends on nothing else). Both apply to `render` with the camera above the air."""
 
-    `air_steps`: a ray that reaches the clouds marches its air once, `air_steps` steps above
-    the clouds' shell and `air_steps` below it, instead of twice (to the shell and to its end,
-    the atmosphere's `steps` each); 0 the two marches.
-
-    `jitter`: each fine step's sample dithered by the ray's jitter (the renderer's `jitter`, as
-    the exact march), else at the step's end."""
-
-    coarse_m: float = 2000.0
-    fine_steps: int = 4
-    fine_dh_m: float = 500.0
-    fine_dv_m: float = 250.0
-    min_spans: int = 8
-    max_spans: int = 256
-    skip: int = 1
-    air_steps: int = 0
-    jitter: bool = False
+    air_table: bool = True
+    air_u: int = 256
+    air_phi: int = 64
+    glow_table: bool = True
+    glow_u: int = 1024
 
     @classmethod
     def of(cls, value):
@@ -68,58 +50,17 @@ class RealtimeOptions:
         return cls(**value)
 
 
-def bound_pyramid(high, low=None, first=0):
-    """Bounds of a grid read bilinearly (`kernels.Bounds`): per cell the largest of `high` and
-    the smallest of `low` (default `high`) a bilinear read can take in it. Level 0 is each
-    texel's 3 x 3 neighbourhood (a read at rows/columns in [i, i + 1) uses texels i and i + 1;
-    columns wrap, as grid_bilinear's), then 2 x 2 maxima up to one cell; the levels below
-    `first` are not kept. Returns the cells (N, 2) float32, the levels (offset, rows, columns,
-    cell) int32 and the grid's (rows, columns)."""
-    # (one grid: in its own precision, the maxima exact)
-    x = high[None, None] if low is None else torch.stack([high.float(), -low.float()])[None]
-    height, width = x.shape[-2:]
-    x = torch.cat([x[..., -1:], x, x[..., :1]], dim=-1)
-    x = F.pad(x, (0, 0, 1, 1), mode="replicate")
-    x = F.max_pool2d(x, 3, stride=1)
-
-    def halve(x):
-        h, w = x.shape[-2:]
-        if h % 2 or w % 2:
-            x = F.pad(x, (0, w % 2, 0, h % 2), value=-math.inf)
-        return F.max_pool2d(x, 2)
-
-    for _ in range(first):
-        x = halve(x)
-    parts, levels, offset, cell = [], [], 0, 1 << first
-    while True:
-        h, w = x.shape[-2:]
-        top = x[0, 0].reshape(-1).float()
-        bottom = top if low is None else -x[0, 1].reshape(-1)
-        parts.append(torch.stack([top, bottom], dim=-1))
-        levels.append((offset, h, w, cell))
-        offset += h * w
-        if h == 1 and w == 1:
-            break
-        x = halve(x)
-        cell *= 2
-    return (torch.cat(parts).contiguous(),
-            torch.tensor(levels, dtype=torch.int32, device=high.device), (height, width))
-
-
-def cloud_bounds(top, thick, coverage, first_z, first_cover):
-    """The two pyramids of a layer's clouds: the heights (top + NOISE_REACH thick and
-    top - (1 + NOISE_REACH) thick, the thickness at most its largest where its grid is not the
-    tops') and the coverage."""
-    if thick.shape != top.shape:
-        thick = torch.full_like(top, float(thick.max()))
-    top, thick = top.float(), thick.float()
-    z = bound_pyramid(top + NOISE_REACH * thick, top - (1 + NOISE_REACH) * thick, first_z)
-    return z, bound_pyramid(coverage, None, first_cover)
-
-
-def _first_level(texel_m, cell_m):
-    """The first level kept: cells of ~`cell_m` (the nearest power of two of texels)."""
-    return max(0, round(math.log2(max(cell_m / texel_m, 1.0))))
+def _axis(ax, lo, hi, n, cap):
+    """An Axis of `n` nodes from `lo` to `hi` (kernels.Axis): half of them on each side of
+    u = 0 (the limb) when the range holds it."""
+    lo, hi = max(lo, -EARTH_RADIUS), min(hi, cap)
+    hi = max(hi, lo + 1.0)
+    ax.lo, ax.hi, ax.n = float(lo), float(hi), int(n)
+    if lo < 0.0 < hi:
+        ax.mid, ax.n_lo = 0.0, (n - 1) // 2
+    else:
+        ax.mid, ax.n_lo = float(hi), n - 1
+    return ax
 
 
 def _warp():
@@ -166,9 +107,7 @@ class FastRenderer:
             raise ValueError('jitter: "hash" or "exact"')
         self.jitter_mode = jitter
         self.options = RealtimeOptions.of(realtime)
-        self._global_bounds = None  # the global layer's pyramids (built on first need)
-        self.rt_stats = None  # a float32 tensor of 4: the realtime march's counts (diagnostic)
-        self._patch_bounds = {}  # id(patch.top) -> (weakref, pyramids)
+        self._tables = {}  # (light slot, kind) -> the table's tensor
         self.early_exit = float(early_exit)
         self.device = f"cuda:{renderer.device.index}"
         self._keep = []  # the tensors the structs point to
@@ -180,12 +119,10 @@ class FastRenderer:
         self._lut = self._array(self._decode_table(dev))
         self.air = self._air(renderer.atmosphere)
         self.surface = self._surface(renderer.globe)
-        self._no_bounds = self._bounds(None)
         self.clouds = self._clouds(renderer.globe, renderer.atmosphere)
         self.quality = quality
         self._lights_on = False
         self._patch_of = None  # the renderer's patch the struct was built from
-        self._bounds_key = None  # (its id, realtime) of the bounds in its struct
         self._patch_keep = []
         self.patch = self._no_patch()
         self._jitter = {}
@@ -194,6 +131,9 @@ class FastRenderer:
         self._moon = torch.zeros(1, dtype=torch.int32, device=dev)  # the Moon's pass, or not
         self._moon_wp = wp.from_torch(self._moon)
         self._streams = {}
+        self._vec_stub = self._array(torch.zeros((AIR_PARTS * 4, 3), dtype=torch.float32,
+                                                 device=dev), dtype=wp.vec3)  # fmt: skip
+        self._axis_stub = _axis(self.k.Axis(), 0.0, 1.0, 2, 1.0)
         hooks = getattr(renderer, "patch_hooks", None)
         if hooks is not None:
             hooks.append(self._prepare)
@@ -208,48 +148,6 @@ class FastRenderer:
         if value not in ("exact", "realtime"):
             raise ValueError('quality: "exact" or "realtime"')
         self._quality = value
-        self._set_realtime()
-
-    def _set_realtime(self):
-        """The cloud march's settings of the quality (the global layer's bounds built on the
-        first frame of quality "realtime")."""
-        c, o = self.clouds, self.options
-        c.realtime = int(self._quality == "realtime")
-        c.rt_coarse, c.rt_fine = float(o.coarse_m), int(o.fine_steps)
-        c.rt_min_spans, c.rt_max_spans = int(o.min_spans), int(o.max_spans)
-        c.rt_dh, c.rt_dv = float(o.fine_dh_m), float(max(o.fine_dv_m, 1e-3))
-        c.rt_skip = int(o.skip)
-        c.rt_air = int(o.air_steps)
-        c.rt_jitter = int(bool(o.jitter))
-        c.rt_count = int(self.rt_stats is not None)
-        if self.rt_stats is not None:
-            c.rt_stats = self.wp.from_torch(self.rt_stats)
-        else:
-            c.rt_stats = self._array(torch.zeros(4, device=self.renderer.device))
-        if c.realtime and self._global_bounds is None:
-            g = self.renderer.globe
-            texel = math.pi * EARTH_RADIUS
-            z, cover = cloud_bounds(g.top, g.thick, g.coverage,
-                                    _first_level(texel / g.top.shape[0], GLOBAL_CELL_M),
-                                    _first_level(texel / g.coverage.shape[0], GLOBAL_CELL_M))
-            self._global_bounds = (self._bounds(z), self._bounds(cover))
-        if c.realtime:
-            c.zb, c.cb = self._global_bounds
-        else:
-            c.zb = c.cb = self._no_bounds
-
-    def _bounds(self, pyramid, keep=None):
-        """The Bounds of a pyramid (`bound_pyramid`), or a stub (None)."""
-        b = self.k.Bounds()
-        if pyramid is None:
-            dev = self.renderer.device
-            pyramid = (torch.zeros((1, 2), dtype=torch.float32, device=dev),
-                       torch.tensor([[0, 1, 1, 1]], dtype=torch.int32, device=dev), (1, 1))
-        cells, levels, (b.height, b.width) = pyramid
-        b.data = self._array(cells, dtype=self.wp.vec2, keep=keep)
-        b.levels = self._array(levels, keep=keep)
-        b.count = int(levels.shape[0])
-        return b
 
     # --- parameters ----------------------------------------------------------------------------
 
@@ -405,7 +303,6 @@ class FastRenderer:
         p.colour = self.surface.ground
         p.has_clear = p.has_terrain = p.has_veil = p.has_fade = 0
         p.focus = self._array(torch.zeros(4, dtype=torch.float64, device=self.renderer.device))
-        p.zb = p.cb = self._no_bounds
         return p
 
     def _sync_patch(self):
@@ -471,44 +368,8 @@ class FastRenderer:
                                   keep=keep)  # fmt: skip
         focus = getattr(self.renderer, "focus_rad", None) if p.has_fade else None
         self._top_shell(self.clouds, highest_top(globe, patch, focus))
-        p.zb = p.cb = self._no_bounds
         self.patch = p
         self._patch_of = patch
-        self._bounds_key = None
-
-    def _patch_pyramids(self, patch):
-        """The patch's bounds pyramids (cloud_bounds), made once per patch."""
-        key = id(patch.top)
-        held = self._patch_bounds.get(key)
-        if held is not None and held[0]() is patch.top:
-            return held[1]
-        lat0, lat1 = float(patch.lat0), float(patch.lat1)
-        texel = (lat1 - lat0) * EARTH_RADIUS / patch.top.shape[0]
-        first = _first_level(texel, PATCH_CELL_M)
-        pyramids = cloud_bounds(patch.top, patch.thick, patch.cover, first, first)
-        self._patch_bounds = {k: v for k, v in self._patch_bounds.items()
-                              if v[0]() is not None}  # fmt: skip
-        self._patch_bounds[key] = (weakref.ref(patch.top), pyramids)
-        return pyramids
-
-    def _attach_bounds(self):
-        """The current patch's bounds in its struct with quality "realtime" (made now if its
-        assembly did not make them)."""
-        patch = self._patch_of
-        key = (id(patch), self.clouds.realtime)
-        if patch is None or self._bounds_key == key:
-            return
-        if self.clouds.realtime:
-            z, cover = self._patch_pyramids(patch)
-            current = torch.cuda.current_stream(self.renderer.device)
-            for pyramid in (z, cover):  # perhaps made on the prefetch's stream
-                for t in pyramid[:2]:
-                    t.record_stream(current)
-            self.patch.zb = self._bounds(z, keep=self._patch_keep)
-            self.patch.cb = self._bounds(cover, keep=self._patch_keep)
-        else:
-            self.patch.zb = self.patch.cb = self._no_bounds
-        self._bounds_key = key
 
     def _prepare(self, patch):
         """The renderer's hook on each tiled patch it assembles (in the prefetch's thread and
@@ -518,8 +379,6 @@ class FastRenderer:
             from ..clouds import patch_top_tiles
 
             patch_top_tiles(patch)
-            if self.clouds.realtime:
-                self._patch_pyramids(patch)
 
     # --- a frame ---------------------------------------------------------------------------------
 
@@ -545,6 +404,11 @@ class FastRenderer:
         lt.lights = lt.glow0 = lt.glow1 = wp.vec3(0.0, 0.0, 0.0)
         lt.glow_h0 = lt.glow_w0 = lt.glow_h1 = lt.glow_w1 = 1.0
         lt.floor = AIRGLOW_FLOOR * max(float(x) for x in k_rgb)
+        lt.has_tab = lt.has_glow_tab = lt.glow_away = 0
+        lt.tab = lt.glow_tab = self._vec_stub
+        lt.axis = lt.glow_axis = self._axis_stub
+        lt.n_phi, lt.phi_lo, lt.phi_hi = 2, 0.0, 1.0
+        lt.e1, lt.e2 = wp.vec3d(1.0, 0.0, 0.0), wp.vec3d(0.0, 1.0, 0.0)
         if night:
             lum = self.renderer.camera_model.k_luminance
             lt.lights = wp.vec3(*(NIGHT_LIGHTS_RADIANCE * lum * c for c in NIGHT_LIGHTS_COLOUR))
@@ -611,6 +475,98 @@ class FastRenderer:
             table = torch.cat(parts)
             self._jitter = {key: table}  # one frame size at a time
         return table
+
+    def _ray_ranges(self, position, rotation, k, width, height):
+        """The range of u (kernels.Axis) and of the azimuth about the nadir (unfolded:
+        directions about n, e1 and e2 set per light) of the rays of a frame, from rays along
+        the image's border (and the nadir's if the image holds it); None if the camera is not
+        above the air."""
+        atm = self.renderer.atmosphere
+        rho = float(np.linalg.norm(position))
+        top = EARTH_RADIUS + atm.top
+        if rho <= top + 1.0:
+            return None
+        n = -position / rho
+        t = np.linspace(0.0, 1.0, BORDER)
+        w, h = float(width), float(height)
+        x = np.concatenate([t * w, t * w, np.zeros(BORDER), np.full(BORDER, w)])
+        y = np.concatenate([np.zeros(BORDER), np.full(BORDER, h), t * h, t * h])
+        m = rotation @ np.linalg.inv(k)
+        rays = (m @ np.stack([x, y, np.ones_like(x)])).T
+        rays /= np.linalg.norm(rays, axis=1, keepdims=True)
+        local = np.linalg.solve(m, n)  # the nadir in the pixel grid
+        nadir = local[2] > 0 and 0 <= local[0] / local[2] <= w and 0 <= local[1] / local[2] <= h
+        cos_t = rays @ n
+        p = rho * np.sqrt(np.clip(1.0 - cos_t**2, 0.0, 1.0))
+        u = np.where(p < EARTH_RADIUS, -np.sqrt(np.clip(EARTH_RADIUS**2 - p**2, 0.0, None)),
+                     np.sqrt(np.clip(p**2 - EARTH_RADIUS**2, 0.0, None)))  # fmt: skip
+        away = cos_t <= 0.0
+        cap_air = math.sqrt(top**2 - EARTH_RADIUS**2)
+        cap_glow = math.sqrt(rho**2 - EARTH_RADIUS**2)
+        u_air = np.where(away | (p >= top), cap_air, u)
+        u_glow = np.where(away, cap_glow, u)
+        lo = -EARTH_RADIUS if nadir else float(min(u_air.min(), u_glow.min()))
+        return {"rays": rays, "n": n, "nadir": nadir, "lo": lo, "rho": rho,
+                "air_hi": float(u_air.max()), "glow_hi": float(u_glow.max()),
+                "cap_air": cap_air, "cap_glow": cap_glow}  # fmt: skip
+
+    def _table(self, key, rows):
+        t = self._tables.get(key)
+        if t is None or t.shape[0] != rows:
+            t = torch.empty((rows, 3), dtype=torch.float32, device=self.renderer.device)
+            self._tables[key] = t
+        return t
+
+    def _air_tables(self, slot, lt, position, ranges):
+        """The light's air table and (with its airglow) its airglow table, made on the
+        device now (kernels.air_table, glow_table)."""
+        from ..render import AIRGLOW_LAYERS
+
+        wp, k, o = self.wp, self.k, self.options
+        n = ranges["n"]
+        sun = np.array([lt.sun[0], lt.sun[1], lt.sun[2]], np.float64)
+        e1 = sun - (sun @ n) * n
+        if np.linalg.norm(e1) < 1e-9:  # the light at the nadir or the zenith: any azimuth
+            e1 = np.cross(n, [1.0, 0.0, 0.0] if abs(n[0]) < 0.9 else [0.0, 1.0, 0.0])
+        e1 /= np.linalg.norm(e1)
+        e2 = np.cross(n, e1)
+        lt.e1, lt.e2 = wp.vec3d(*e1), wp.vec3d(*e2)
+        origin = wp.vec3d(*position)
+        stream = self._stream()
+        span = ranges["air_hi"] - ranges["lo"]
+        margin = 0.01 * span + 1.0
+        if o.air_table:
+            rays = ranges["rays"]
+            if ranges["nadir"]:
+                phi_lo, phi_hi = 0.0, math.pi
+            else:
+                phi = np.arctan2(np.abs(rays @ e2), rays @ e1)
+                pad = 2.0 * (phi.max() - phi.min()) / max(o.air_phi - 1, 1) + 0.01
+                phi_lo, phi_hi = max(phi.min() - pad, 0.0), min(phi.max() + pad, math.pi)
+            lt.axis = _axis(k.Axis(), ranges["lo"] - margin, ranges["air_hi"] + margin,
+                            o.air_u, ranges["cap_air"])  # fmt: skip
+            lt.n_phi, lt.phi_lo, lt.phi_hi = int(o.air_phi), float(phi_lo), float(phi_hi)
+            nodes = AIR_ENDS * o.air_u * o.air_phi
+            table = self._table((slot, "air"), nodes * AIR_PARTS)
+            lt.tab = wp.from_torch(table, dtype=wp.vec3)
+            wp.launch(k.air_table, dim=nodes,
+                      inputs=[origin, lt, self.air, float(self.clouds.top_r), lt.tab],
+                      device=self.device, stream=stream)  # fmt: skip
+            lt.has_tab = 1
+        if o.glow_table and lt.n_glow > 0:
+            rho = ranges["rho"]
+            lt.glow_away = int(any(rho - EARTH_RADIUS <= h + 4.0 * w + 1.0
+                                   for _, _, h, w in AIRGLOW_LAYERS))  # fmt: skip
+            span = ranges["glow_hi"] - ranges["lo"]
+            margin = 0.01 * span + 1.0
+            lt.glow_axis = _axis(k.Axis(), ranges["lo"] - margin, ranges["glow_hi"] + margin,
+                                 o.glow_u, ranges["cap_glow"])  # fmt: skip
+            nodes = 2 * 2 * o.glow_u
+            table = self._table((slot, "glow"), nodes)
+            lt.glow_tab = wp.from_torch(table, dtype=wp.vec3)
+            wp.launch(k.glow_table, dim=nodes, inputs=[origin, lt, self.air, lt.glow_tab],
+                      device=self.device, stream=stream)  # fmt: skip
+            lt.has_glow_tab = 1
 
     def _stream(self):
         s = torch.cuda.current_stream(self.renderer.device)
@@ -684,7 +640,6 @@ class FastRenderer:
             r._auto_prefetch(camera, when, sun)
             r._tiled_patch(r.view(camera, when, sun), camera)
         self._sync_patch()
-        self._attach_bounds()
         moon = night and sun is None  # and where needs_moon would: decided on the device
         ss = int(supersample)
         first, last = (0, camera.height) if rows is None else rows
@@ -711,6 +666,13 @@ class FastRenderer:
             whole = (whole, camera.height * ss * width)
         grid = (self.wp.mat33d(*np.linalg.inv(np.asarray(camera.K, np.float64)).ravel()),
                 -(-camera.width // MOON_GRID), -(-camera.height // MOON_GRID))
+        if self._quality == "realtime":
+            ranges = self._ray_ranges(position, rotation, np.asarray(camera.K, np.float64),
+                                      camera.width, camera.height)  # fmt: skip
+            if ranges is not None:
+                self._air_tables(0, sun_light, position, ranges)
+                if moon:
+                    self._air_tables(1, moon_light, position, ranges)
         self._launch(geo, sun_light, moon_light, moon, out, (last - first) * camera.width,
                      n_sub * width, len(sizes), sizes, whole, grid)  # fmt: skip
         return out if as_tensor else out.cpu().numpy()
@@ -733,7 +695,6 @@ class FastRenderer:
         elif frame != "ecef":
             raise ValueError(f"unknown frame {frame!r}")
         self._sync_patch()
-        self._attach_bounds()
         width = int(width)
         height = width // 2
         position, _, _ = self._space(position, None, np.ones(3))

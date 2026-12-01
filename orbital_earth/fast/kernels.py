@@ -79,6 +79,19 @@ class Geo:
 
 
 @wp.struct
+class Axis:
+    """The nodes of a table over the impact parameter p of the rays from the camera, by
+    u = -sqrt(R^2 - p^2) (rays that meet the ground) or sqrt(p^2 - R^2) (the others): `n_lo`
+    intervals from `lo` to `mid` and the rest of `n` nodes from `mid` to `hi`."""
+
+    lo: float
+    mid: float
+    hi: float
+    n: int
+    n_lo: int
+
+
+@wp.struct
 class Light:
     """A lighting pass of `EarthRenderer._passes`: the Sun (or the Moon) and the night's
     emissions drawn with it."""
@@ -96,6 +109,20 @@ class Light:
     glow_h1: wp.float64
     glow_w1: wp.float64
     floor: float  # the airglow is added below this radiance
+    # quality "realtime": the air's marches from a table (air_table, air_read), if has_tab
+    has_tab: int
+    tab: wp.array(dtype=wp.vec3)  # (4 ends, n_u, n_phi, 6 parts)
+    axis: Axis  # its impact parameters
+    n_phi: int
+    phi_lo: float
+    phi_hi: float
+    e1: wp.vec3d  # the Sun's direction across the nadir, and the normal of their plane
+    e2: wp.vec3d
+    # the airglow's layers from a table (glow_table, glow_read), if has_glow_tab
+    has_glow_tab: int
+    glow_tab: wp.array(dtype=wp.vec3)  # (2 layers, 2 ends, n nodes)
+    glow_axis: Axis
+    glow_away: int  # a ray away from the Earth has airglow (the camera within a layer)
 
 
 @wp.struct
@@ -151,18 +178,6 @@ class Surface:
 
 
 @wp.struct
-class Bounds:
-    """Bounds of a grid as a pyramid (`renderer.bound_pyramid`): per cell of each level the
-    largest and the smallest value a bilinear read of the grid can take in it."""
-
-    data: wp.array(dtype=wp.vec2)  # (max, min) per cell, the levels one after the other
-    levels: wp.array2d(dtype=int)  # per level: offset, rows, columns, cell (texels a side)
-    count: int
-    height: int  # the grid's rows and columns
-    width: int
-
-
-@wp.struct
 class Clouds:
     """The global layer's volume clouds (`globe.Globe`) and the march's settings."""
 
@@ -196,21 +211,6 @@ class Clouds:
     rayleigh_g: float  # the green Rayleigh coefficient and the aerosol's (share_below)
     mie_scattering: float
     early_exit: float  # stop marching below this transmittance (0: never, the exact march)
-    # quality "realtime" (RealtimeOptions): the hierarchical march
-    realtime: int
-    rt_coarse: float  # the coarse spans' length (m)
-    rt_min_spans: int
-    rt_max_spans: int
-    rt_fine: int  # fine steps per occupied span (within the patch's share)
-    rt_dh: float  # outside it, fewer: ceil(horizontal / rt_dh + vertical / rt_dv) (0: rt_fine)
-    rt_dv: float
-    rt_skip: int  # skip the spans the bounds show empty (0: march them all, the same image)
-    rt_air: int  # the air's steps above the cloud shell and below it (0: air_march twice)
-    rt_jitter: int  # the fine steps' samples dithered by the ray's jitter (0: at their ends)
-    zb: Bounds  # top + 0.12 thick, top - 1.12 thick (the noise's reach) on the tops' grid
-    cb: Bounds  # the coverage
-    rt_count: int  # add the march's counts to rt_stats (a diagnostic)
-    rt_stats: wp.array(dtype=float)  # rays marched, spans, spans occupied, fine steps
 
 
 @wp.struct
@@ -246,8 +246,6 @@ class Patch:
     fade: float
     feather: float
     focus: wp.array(dtype=wp.float64)  # (lat0, lat1, lon0, span), set per view
-    zb: Bounds  # as Clouds' (quality "realtime")
-    cb: Bounds
 
 
 # --- reads ------------------------------------------------------------------------------------
@@ -558,55 +556,6 @@ def air_march(air: Air, ray: wp.vec3d, origin: wp.vec3d, sun: wp.vec3d, end: wp.
 
 
 @wp.func
-def air_split(air: Air, ray: wp.vec3d, origin: wp.vec3d, sun: wp.vec3d, split: wp.float64,
-              end: wp.float64, albedo: wp.vec3, n: int):  # fmt: skip
-    """air_march to `split` and to `end` in one march: `n` steps from the top of the air to
-    `split` and `n` from there to `end` (the light below added through the transmittance above:
-    the same sums as two marches, the part above taken once). Returns the light and the
-    transmittance to `split`, the light, the transmittance and the beam's transmittance to
-    `end`."""
-    b = wp.dot(ray, origin)
-    c = wp.dot(origin, origin)
-    rs = wp.dot(ray, sun)
-    os_ = wp.dot(origin, sun)
-    top_r = R64 + air.top64
-    disc = b * b - (c - top_r * top_r)
-    root = wp.sqrt(wp.max(disc, wp.float64(0.0)))
-    start = wp.max(-b - root, wp.float64(0.0))
-    stop = wp.min(end, -b + root)
-    if not (disc > wp.float64(0.0) and stop > start):
-        stop = start
-    mid_d = wp.min(wp.max(split, start), stop)
-    mu = wp.float32(rs)
-    p_r = 3.0 / (16.0 * PI) * (1.0 + mu * mu)
-    g = air.g
-    p_m = (1.0 - g * g) / (4.0 * PI * wp.pow(1.0 + g * g - 2.0 * g * mu, 1.5))
-    q = wp.float32(c - R64 * R64)
-    b32 = wp.float32(b)
-    rs32 = wp.float32(rs)
-    os32 = wp.float32(os_)
-    light = wp.vec3(0.0)
-    trans = wp.vec3(1.0)
-    straight = wp.vec3(1.0)
-    light_top = wp.vec3(0.0)
-    trans_top = wp.vec3(1.0)
-    for part in range(2):
-        a = wp.float32(start)
-        ds = wp.float32((mid_d - start) / wp.float64(n))
-        if part == 1:
-            light_top = light
-            trans_top = trans
-            a = wp.float32(mid_d)
-            ds = wp.float32((stop - mid_d) / wp.float64(n))
-        if ds > 0.0:
-            for i in range(n):
-                d = a + (float(i) + 0.5) * ds
-                light, trans, straight = air_step(air, q, b32, os32, rs32, p_r, p_m, albedo, d,
-                                                  ds, light, trans, straight)  # fmt: skip
-    return light_top, trans_top, light, trans, straight
-
-
-@wp.func
 def light_transmittance(air: Air, point: wp.vec3d, sun: wp.vec3d):
     """Atmosphere.light_transmittance at a point below the top of the air (the table)."""
     r = wp.length(point)
@@ -687,6 +636,209 @@ def airglow(air: Air, origin: wp.vec3d, ray: wp.vec3d, end: wp.float64, zenith: 
     emission = wp.float32(wp.float64(1.0) / (width * wp.sqrt(wp.float64(2.0) * PI64)))
     total = (wp.vec3(near) + far * trans) * emission
     return wp.cw_mul(total, zenith)
+
+
+# --- quality "realtime": the air from tables made per frame -----------------------------------
+#
+# From a camera above the air, the air marches of a ray depend on the ray through its impact
+# parameter p and its azimuth phi about the nadir from the Sun's side (the march's heights on p,
+# its Sun angles on both; the mirror image across the plane of the nadir and the Sun is the same
+# march), and on where the march ends: the ground, space, the clouds' shell or the cirrus veil's
+# (each the sphere's crossing, continued by the closest approach -b beyond it). The tables hold
+# the exact march at nodes over the frame's range of the two, per end, as the parts whose sum
+# the phase functions (of the ray's own angle to the Sun) and the albedo weigh; a ray reads them
+# bilinearly. The airglow depends on p and the end only (a table of nodes over p).
+
+AIR_PARTS = wp.constant(6)  # Rayleigh, Mie, multiple (ms_albedo), its albedo slope, T, beam's T
+
+
+@wp.func
+def axis_u(ax: Axis, i: int):
+    """The u of node i."""
+    if i <= ax.n_lo:
+        return ax.lo + (ax.mid - ax.lo) * float(i) / float(wp.max(ax.n_lo, 1))
+    return ax.mid + (ax.hi - ax.mid) * float(i - ax.n_lo) / float(wp.max(ax.n - 1 - ax.n_lo, 1))
+
+
+@wp.func
+def axis_index(ax: Axis, u: float):
+    """The fractional node of a u (clamped to the axis)."""
+    f = float(0.0)
+    if u <= ax.mid:
+        f = (u - ax.lo) / wp.max(ax.mid - ax.lo, 1.0e-3) * float(ax.n_lo)
+    else:
+        f = float(ax.n_lo) + (u - ax.mid) / wp.max(ax.hi - ax.mid, 1.0e-3) * float(
+            ax.n - 1 - ax.n_lo)
+    return wp.clamp(f, 0.0, float(ax.n - 1))
+
+
+@wp.func
+def ray_u(ray: wp.vec3d, origin: wp.vec3d):
+    """The u of a ray (see Axis) and its b = ray . origin."""
+    b = wp.dot(ray, origin)
+    p2 = wp.dot(origin, origin) - b * b
+    r2 = R64 * R64
+    u = wp.float64(0.0)
+    if p2 < r2:
+        u = -wp.sqrt(r2 - p2)
+    else:
+        u = wp.sqrt(p2 - r2)
+    return u, b, p2
+
+
+@wp.func
+def node_ray(origin: wp.vec3d, e1: wp.vec3d, e2: wp.vec3d, u: float, phi: float):
+    """The ray from the camera towards the Earth of a u and an azimuth phi from e1."""
+    rho = wp.length(origin)
+    n = -origin / rho
+    uu = wp.float64(u)
+    p2 = R64 * R64 + uu * uu
+    if uu < wp.float64(0.0):
+        p2 = R64 * R64 - uu * uu
+    sin_t = wp.min(wp.sqrt(p2) / rho, wp.float64(1.0))
+    cos_t = wp.sqrt(wp.max(wp.float64(1.0) - sin_t * sin_t, wp.float64(0.0)))
+    ph = wp.float64(phi)
+    return cos_t * n + sin_t * (wp.cos(ph) * e1 + wp.sin(ph) * e2)
+
+
+@wp.func
+def sphere_end(ray: wp.vec3d, origin: wp.vec3d, radius: wp.float64):
+    """The near crossing of a sphere, or the closest approach -b if the ray misses it."""
+    b = wp.dot(ray, origin)
+    disc = b * b - (wp.dot(origin, origin) - radius * radius)
+    return -b - wp.sqrt(wp.max(disc, wp.float64(0.0)))
+
+
+@wp.func
+def air_march_parts(air: Air, ray: wp.vec3d, origin: wp.vec3d, sun: wp.vec3d,
+                    end: wp.float64):  # fmt: skip
+    """air_march's light in its parts (Rayleigh and Mie without their phase functions, the
+    multiple scattering at ms_albedo and its slope in the albedo), its transmittance and the
+    beam's."""
+    b = wp.dot(ray, origin)
+    c = wp.dot(origin, origin)
+    rs = wp.dot(ray, sun)
+    os_ = wp.dot(origin, sun)
+    top_r = R64 + air.top64
+    disc = b * b - (c - top_r * top_r)
+    root = wp.sqrt(wp.max(disc, wp.float64(0.0)))
+    start = wp.max(-b - root, wp.float64(0.0))
+    stop = wp.min(end, -b + root)
+    length = wp.float64(0.0)
+    if disc > wp.float64(0.0) and stop > start:
+        length = stop - start
+    ds = wp.float32(length / wp.float64(air.steps))
+    g = air.g
+    q = wp.float32(c - R64 * R64)
+    b32 = wp.float32(b)
+    rs32 = wp.float32(rs)
+    os32 = wp.float32(os_)
+    start32 = wp.float32(start)
+    l_ray = wp.vec3(0.0)
+    l_mie = wp.vec3(0.0)
+    l_ms = wp.vec3(0.0)
+    l_msg = wp.vec3(0.0)
+    trans = wp.vec3(1.0)
+    straight = wp.vec3(1.0)
+    for i in range(air.steps):
+        d = start32 + (float(i) + 0.5) * ds
+        above = q + d * (2.0 * b32 + d)
+        r = wp.sqrt(above + R * R)
+        h = above / (r + R)
+        cos_sun = (os32 + d * rs32) / r
+        sunlight = sun_table(air.sun_table, air, h, cos_sun)
+        hc = wp.max(h, 0.0)
+        ray_d = wp.exp(-hc / air.h_rayleigh)
+        mie = mie_density(hc, air)
+        ozone = wp.max(1.0 - wp.abs(hc - 25000.0) / 15000.0, 0.0)
+        ext = ray_d * air.rayleigh + mie * air.ext + ozone * air.ozone
+        sigma = ext - mie * air.sca * g
+        step = wp.vec3(wp.exp(-sigma[0] * ds), wp.exp(-sigma[1] * ds), wp.exp(-sigma[2] * ds))
+        straight = wp.cw_mul(straight, wp.vec3(wp.exp(-ext[0] * ds), wp.exp(-ext[1] * ds),
+                                               wp.exp(-ext[2] * ds)))  # fmt: skip
+        mid = wp.cw_mul(trans, wp.vec3(wp.sqrt(step[0]), wp.sqrt(step[1]), wp.sqrt(step[2])))
+        lit = wp.cw_mul(mid, sunlight) * ds
+        l_ray = l_ray + wp.cw_mul(ray_d * air.rayleigh, lit)
+        l_mie = l_mie + wp.cw_mul(mie * air.sca, lit)
+        if air.multiple != 0:
+            ms_sca = wp.cw_mul(ray_d * air.rayleigh + mie * air.sca * (1.0 - g), mid) * ds
+            l_ms = l_ms + wp.cw_mul(ms_sca, lut_read(air.ms_lut, air, h, cos_sun))
+            l_msg = l_msg + wp.cw_mul(ms_sca, lut_read(air.ms_lut_ground, air, h, cos_sun))
+        trans = wp.cw_mul(trans, step)
+    return l_ray, l_mie, l_ms, l_msg, trans, straight
+
+
+@wp.func
+def tab_bilinear(tab: wp.array(dtype=wp.vec3), a: int, row: int, w00: float, w01: float,
+                 w10: float, w11: float):  # fmt: skip
+    """A part of a table's bilinear read (its four nodes from `a`, a row `row` apart)."""
+    return (tab[a] * w00 + tab[a + AIR_PARTS] * w01 + tab[a + row] * w10
+            + tab[a + row + AIR_PARTS] * w11)  # fmt: skip
+
+
+@wp.func
+def air_read(lt: Light, air: Air, ray: wp.vec3d, origin: wp.vec3d, end_kind: int,
+             albedo: wp.vec3):  # fmt: skip
+    """air_march from the light's table (`end_kind`: 0 the ground, 1 space, 2 the clouds'
+    shell, 3 the veil): the in-scattered light, the transmittance and the beam's."""
+    u64, b, p2 = ray_u(ray, origin)
+    top = R64 + air.top64
+    if b >= wp.float64(0.0) or p2 >= top * top:  # no air on the ray
+        return wp.vec3(0.0), wp.vec3(1.0), wp.vec3(1.0)
+    fu = axis_index(lt.axis, wp.float32(u64))
+    x = wp.dot(ray, lt.e1)
+    y = wp.abs(wp.dot(ray, lt.e2))
+    phi = wp.float32(wp.atan2(y, x))
+    fp = wp.clamp((phi - lt.phi_lo) / wp.max(lt.phi_hi - lt.phi_lo, 1.0e-6)
+                  * float(lt.n_phi - 1), 0.0, float(lt.n_phi - 1))  # fmt: skip
+    i0 = wp.min(int(wp.floor(fu)), lt.axis.n - 2)
+    j0 = wp.min(int(wp.floor(fp)), lt.n_phi - 2)
+    wu = fu - float(i0)
+    wf = fp - float(j0)
+    w00 = (1.0 - wu) * (1.0 - wf)
+    w01 = (1.0 - wu) * wf
+    w10 = wu * (1.0 - wf)
+    w11 = wu * wf
+    base = ((end_kind * lt.axis.n + i0) * lt.n_phi + j0) * AIR_PARTS
+    row = lt.n_phi * AIR_PARTS
+    l_ray = tab_bilinear(lt.tab, base, row, w00, w01, w10, w11)
+    l_mie = tab_bilinear(lt.tab, base + 1, row, w00, w01, w10, w11)
+    l_ms = tab_bilinear(lt.tab, base + 2, row, w00, w01, w10, w11)
+    l_msg = tab_bilinear(lt.tab, base + 3, row, w00, w01, w10, w11)
+    trans = tab_bilinear(lt.tab, base + 4, row, w00, w01, w10, w11)
+    straight = tab_bilinear(lt.tab, base + 5, row, w00, w01, w10, w11)
+    mu = wp.float32(wp.dot(ray, lt.sun))
+    p_r = 3.0 / (16.0 * PI) * (1.0 + mu * mu)
+    g = air.g
+    p_m = (1.0 - g * g) / (4.0 * PI * wp.pow(1.0 + g * g - 2.0 * g * mu, 1.5))
+    light = l_ray * p_r + l_mie * p_m + l_ms + wp.cw_mul(albedo - wp.vec3(air.ms_albedo), l_msg)
+    return light, trans, straight
+
+
+@wp.func
+def glow_read(lt: Light, air: Air, ray: wp.vec3d, origin: wp.vec3d, end: wp.float64,
+              to_ground: int):  # fmt: skip
+    """The airglow's layers of the light (shade's) from its table, 0 for a ray away from the
+    Earth (the layers are below the camera) or the exact airglow if not."""
+    u64, b, p2 = ray_u(ray, origin)
+    if b >= wp.float64(0.0):
+        if lt.glow_away == 0:
+            return wp.vec3(0.0)
+        glow = airglow(air, origin, ray, end, lt.glow0, lt.glow_h0, lt.glow_w0)
+        if lt.n_glow > 1:
+            glow = glow + airglow(air, origin, ray, end, lt.glow1, lt.glow_h1, lt.glow_w1)
+        return glow
+    ax = lt.glow_axis
+    f = axis_index(ax, wp.float32(u64))
+    i0 = wp.min(int(wp.floor(f)), ax.n - 2)
+    w = f - float(i0)
+    end_kind = 1 - to_ground
+    a = (0 * 2 + end_kind) * ax.n + i0
+    glow = wp.cw_mul(lt.glow_tab[a] * (1.0 - w) + lt.glow_tab[a + 1] * w, lt.glow0)
+    if lt.n_glow > 1:
+        a1 = (1 * 2 + end_kind) * ax.n + i0
+        glow = glow + wp.cw_mul(lt.glow_tab[a1] * (1.0 - w) + lt.glow_tab[a1 + 1] * w, lt.glow1)
+    return glow
 
 
 # --- the surface ------------------------------------------------------------------------------
@@ -845,7 +997,13 @@ def veil(geo: Geo, lt: Light, air: Air, pt: Patch, ray: wp.vec3d, final: wp.vec3
         return final
     t_sun = light_transmittance(air, point, lt.sun)
     light = wp.cw_mul(lt.k_rgb, mu0 * t_sun)
-    lin, t_above, s_above = air_march(air, ray, origin, lt.sun, d, albedo)
+    lin = wp.vec3(0.0)
+    t_above = wp.vec3(1.0)
+    s_above = wp.vec3(1.0)
+    if lt.has_tab != 0:
+        lin, t_above, s_above = air_read(lt, air, ray, origin, 3, albedo)
+    else:
+        lin, t_above, s_above = air_march(air, ray, origin, lt.sun, d, albedo)
     above = wp.cw_mul(lin, PI * lt.k_rgb)
     out = wp.vec3(0.0)
     rp = wp.float64(refl)
@@ -1161,281 +1319,7 @@ def march_step(geo: Geo, l1: Light, l2: Light, two: int, cl: Clouds, pt: Patch, 
     if not has_entered and after < 0.9:
         now_entered = True
         where = d
-        if cl.realtime != 0 and tau_seg > 0.0:
-            # where in the step the transmittance crossed 0.9 (exponential within it): the
-            # entry of a long step not quantised to its sample
-            where = d - dsi + dsi * wp.clamp(wp.log(trans / 0.9) / tau_seg, 0.0, 1.0)
     return out1, out2, after, now_entered, where
-
-
-# --- quality "realtime": the hierarchical cloud march ------------------------------------------
-
-
-@wp.func
-def bounds_query(bd: Bounds, ra: float, rb: float, ca: float, cb: float):
-    """The largest and the smallest value a bilinear read of `bd`'s grid takes at rows in
-    [ra, rb] and columns in [ca, cb] (grid_bilinear's coordinates, the columns unwrapped):
-    one or two cells a side of the finest level whose cells span the range."""
-    top = float(-1.0e30)
-    low = float(1.0e30)
-    ia = int(wp.floor(wp.clamp(ra, 0.0, float(bd.height - 1))))
-    ib = int(wp.floor(wp.clamp(rb, 0.0, float(bd.height - 1))))
-    ja = int(wp.floor(ca))
-    jb = int(wp.floor(cb))
-    if jb - ja >= bd.width - 1:  # every column
-        ja = 0
-        jb = bd.width - 1
-    else:
-        jw = wrap(ja, bd.width)
-        jb = jw + (jb - ja)
-        ja = jw
-    extent = wp.max(ib - ia, jb - ja) + 1
-    level = int(0)
-    for k in range(bd.count):
-        level = k
-        if bd.levels[k, 3] >= extent:
-            break
-    offset = bd.levels[level, 0]
-    cols = bd.levels[level, 2]
-    cell = bd.levels[level, 3]
-    jb1 = wp.min(jb, bd.width - 1)
-    for r in range(ia / cell, ib / cell + 1):
-        row = offset + r * cols
-        for c in range(ja / cell, jb1 / cell + 1):
-            v = bd.data[row + c]
-            top = wp.max(top, v[0])
-            low = wp.min(low, v[1])
-        if jb >= bd.width:  # past the seam: from column 0
-            for c in range(0, (jb - bd.width) / cell + 1):
-                v = bd.data[row + c]
-                top = wp.max(top, v[0])
-                low = wp.min(low, v[1])
-    return top, low
-
-
-@wp.func
-def span_cap(geo: Geo, a: wp.vec3, b: wp.vec3):
-    """The cap of the sphere that holds the radial projection of the segment a-b (rendering
-    space): its geodetic latitudes' range, its centre's longitude and the longitudes'
-    half-width (-1: all), with margins over float32's rounding."""
-    m = wp.normalize(0.5 * (a + b))
-    chord = wp.max(wp.length(m - wp.normalize(a)), wp.length(m - wp.normalize(b)))
-    rho = 2.0 * wp.asin(wp.min(0.5 * chord, 1.0)) * 1.001 + 2.0e-6
-    fixed = geo.turn32 @ m
-    psi = wp.asin(wp.clamp(fixed[2] / wp.length(fixed), -1.0, 1.0))
-    lon = wp.atan2(fixed[1], fixed[0])
-    lat_lo = geodetic(wp.max(psi - rho, -PI / 2.0), geo.stretch)
-    lat_hi = geodetic(wp.min(psi + rho, PI / 2.0), geo.stretch)
-    half = float(-1.0)
-    s = wp.sin(rho)
-    c = wp.cos(psi)
-    if psi + rho < PI / 2.0 and psi - rho > -PI / 2.0 and s < c:
-        half = wp.asin(s / c) * 1.001 + 2.0e-6
-    return lat_lo, lat_hi, lon, half
-
-
-@wp.func
-def grid_rows(height: int, lat_lo: float, lat_hi: float):
-    return ((0.5 - lat_hi / PI) * float(height) - 0.5, (0.5 - lat_lo / PI) * float(height) - 0.5)
-
-
-@wp.func
-def span_test(geo: Geo, cl: Clouds, pt: Patch, a: wp.vec3, b: wp.vec3, d_a: float, z_lo: float,
-              z_hi: float):  # fmt: skip
-    """Whether the medium can be non-zero on the span a-b of a ray (`d_a` the distance to a,
-    [z_lo, z_hi] the heights its steps reach): the bounds of the global layer and, where the
-    patch can have a share, the patch's, with the noise's reach on the heights (never a cloud
-    missed); and whether the patch can have a share in it (the fine steps' rule)."""
-    lat_lo, lat_hi, lon, half = span_cap(geo, a, b)
-    ra, rb = grid_rows(cl.zb.height, lat_lo, lat_hi)
-    ca = float(0.0)
-    cb = float(cl.zb.width)
-    if half >= 0.0:
-        ca = ((lon - half) / (2.0 * PI) + 0.5) * float(cl.zb.width) - 0.5
-        cb = ((lon + half) / (2.0 * PI) + 0.5) * float(cl.zb.width) - 0.5
-    top, base = bounds_query(cl.zb, ra, rb, ca, cb)
-    ra, rb = grid_rows(cl.cb.height, lat_lo, lat_hi)
-    ca = float(0.0)
-    cb = float(cl.cb.width)
-    if half >= 0.0:
-        ca = ((lon - half) / (2.0 * PI) + 0.5) * float(cl.cb.width) - 0.5
-        cb = ((lon + half) / (2.0 * PI) + 0.5) * float(cl.cb.width) - 0.5
-    cover, unused = bounds_query(cl.cb, ra, rb, ca, cb)
-    hit = cover * (1.0 + cl.amplitude) > cl.edge
-    share = bool(False)
-    if pt.on != 0:
-        share = True
-        la = wp.max(lat_lo, pt.lat0)
-        lb = wp.min(lat_hi, pt.lat1)
-        if la > lb:
-            share = False
-        if pt.has_fade != 0:
-            if d_a / wp.float32(geo.k00) >= 2.0 * pt.fade * 1.001:  # faded out
-                share = False
-            feather = pt.feather * 1.001
-            if lat_hi < wp.float32(pt.focus[0]) - feather:
-                share = False
-            if lat_lo > wp.float32(pt.focus[1]) + feather:
-                share = False
-            if half >= 0.0 and half < 1.0:
-                widest = wp.max(wp.abs(lat_lo), wp.abs(lat_hi))
-                widen = feather / wp.max(wp.cos(wp.min(widest, PI / 2.0)), 1.0e-4)
-                if widen < 1.0:
-                    dfoc = remainder(lon - wp.float32(pt.focus[2]) + PI, 2.0 * PI) - PI
-                    if dfoc + half < -widen or dfoc - half > wp.float32(pt.focus[3]) + widen:
-                        share = False
-        dlo = float(0.0)
-        dhi = pt.span
-        if half >= 0.0:
-            dc = remainder(lon - pt.lon0, 2.0 * PI)
-            if dc > PI + 0.5 * pt.span:
-                dc = dc - 2.0 * PI
-            dlo = wp.max(dc - half, 0.0)
-            dhi = wp.min(dc + half, pt.span)
-        if dlo > dhi:
-            share = False
-        if share:
-            ra = (0.5 - (lb - pt.mid) * pt.scale / PI) * float(pt.zb.height) - 0.5
-            rb = (0.5 - (la - pt.mid) * pt.scale / PI) * float(pt.zb.height) - 0.5
-            ca = dlo / pt.span * float(pt.zb.width) - 0.5
-            cb = dhi / pt.span * float(pt.zb.width) - 0.5
-            top_p, base_p = bounds_query(pt.zb, ra, rb, ca, cb)
-            cover_p, unused_p = bounds_query(pt.cb, ra, rb, ca, cb)
-            hit = hit or cover_p > 0.0
-            # the blend of the two layers' heights stays within their hull
-            top = wp.max(top, top_p)
-            base = wp.min(base, base_p)
-    occupied = hit and z_hi >= base * cl.height_scale and z_lo <= top * cl.height_scale
-    return occupied, share
-
-
-@wp.func
-def height_at(origin: wp.vec3, ray: wp.vec3, b: float, q: float, d: float):
-    point = origin + d * ray
-    return (q + d * (2.0 * b + d)) / (wp.length(point) + R)
-
-
-@wp.func
-def span_occupied(geo: Geo, cl: Clouds, pt: Patch, origin: wp.vec3, ray: wp.vec3, b: float,
-                  q: float, d_a: float, d_b: float):  # fmt: skip
-    """span_test of the span [d_a, d_b] of a ray, its heights from its ends and the ray's
-    lowest point if inside, with margins: a step's start height is linear in its length
-    (below the curved path's by at most span^2 / 2R), and float32's rounding."""
-    z_a = height_at(origin, ray, b, q, d_a)
-    z_b = height_at(origin, ray, b, q, d_b)
-    z_lo = wp.min(z_a, z_b)
-    z_hi = wp.max(z_a, z_b)
-    if -b > d_a and -b < d_b:
-        z_lo = wp.min(z_lo, height_at(origin, ray, b, q, -b))
-    span = d_b - d_a
-    z_lo = z_lo - span * span / (2.0 * R) - 2.0
-    z_hi = z_hi + 2.0
-    occupied, share = span_test(geo, cl, pt, origin + d_a * ray, origin + d_b * ray, d_a,
-                                z_lo, z_hi)  # fmt: skip
-    return occupied
-
-
-@wp.func
-def fine_steps(geo: Geo, cl: Clouds, pt: Patch, origin: wp.vec3, ray: wp.vec3, b: float,
-               q: float, d_a: float, d_b: float):  # fmt: skip
-    """The fine steps of a span: rt_fine where the patch has a share at its middle (at the
-    footprint of its start: never less than its own), elsewhere ceil(horizontal / rt_dh +
-    vertical / rt_dv) of its extent, 1 to rt_fine."""
-    k = cl.rt_fine
-    if cl.rt_dh > 0.0:
-        share = bool(False)
-        if pt.on != 0:
-            lat, lon = lat_lon(geo.turn32 @ (origin + (0.5 * (d_a + d_b)) * ray), geo.stretch)
-            inside, lat_p, lon_p = patch_coords(pt, lat, lon)
-            share = patch_weight(pt, inside, lat, lon, d_a / wp.float32(geo.k00)) > 0.0
-        if not share:
-            span = d_b - d_a
-            vertical = wp.abs(height_at(origin, ray, b, q, d_b) - height_at(origin, ray, b, q,
-                                                                             d_a))  # fmt: skip
-            horizontal = wp.sqrt(wp.max(span * span - vertical * vertical, 0.0))
-            k = wp.clamp(int(wp.ceil(horizontal / cl.rt_dh + vertical / cl.rt_dv)), 1,
-                         cl.rt_fine)  # fmt: skip
-    return k
-
-
-@wp.func
-def cloud_march_rt(geo: Geo, l1: Light, l2: Light, two: int, cl: Clouds, pt: Patch,
-                   ray64: wp.vec3d, start64: wp.float64, stop64: wp.float64,
-                   jit: float):  # fmt: skip
-    """The hierarchical march of quality "realtime": the path cut into 2^k coarse spans of
-    ~rt_coarse, tested against the bounds pyramids from each end of the ray to its first and
-    its last span able to hold a cloud; the spans between them marched with fine steps of
-    clouds._step, each step covering the stretch before its sample (no stretch uncovered, no
-    jitter: the same image for the same view). The spans outside them would change nothing
-    (no medium). Between them every span is marched (rt_skip 1: the rays of a warp, whose
-    empty spans differ, step together; on a GPU faster than skipping them) or only those the
-    bounds show able to hold a cloud (rt_skip 2); rt_skip 0 marches the whole path. Returns
-    as cloud_march."""
-    ray = wp.vec3(ray64)
-    origin = wp.vec3(geo.origin)
-    b = wp.float32(wp.dot(ray64, geo.origin))
-    q = wp.float32(wp.dot(geo.origin, geo.origin) - R64 * R64)
-    start = wp.float32(start64)
-    length = wp.float32(stop64 - start64)
-    n = cl.rt_min_spans
-    while n < cl.rt_max_spans and length >= float(n) * 1.41421356 * cl.rt_coarse:
-        n = n * 2
-    span = length / float(n)
-    light1 = wp.vec3(0.0)
-    light2 = wp.vec3(0.0)
-    trans = float(1.0)
-    entered = float(0.0)
-    has_entered = bool(False)
-    first = int(0)
-    last = n - 1
-    tests = int(0)
-    if cl.rt_skip != 0:
-        first = n
-        for i in range(n):
-            tests = tests + 1
-            if span_occupied(geo, cl, pt, origin, ray, b, q, start + float(i) * span,
-                             start + float(i + 1) * span):  # fmt: skip
-                first = i
-                break
-        last = first
-        j = n - 1
-        while j > first:
-            tests = tests + 1
-            if span_occupied(geo, cl, pt, origin, ray, b, q, start + float(j) * span,
-                             start + float(j + 1) * span):  # fmt: skip
-                last = j
-                break
-            j = j - 1
-        if first == n:
-            last = -1
-    at = float(1.0)  # where in its step a sample is
-    if cl.rt_jitter != 0:
-        at = jit
-    fine = int(0)
-    hits = int(0)
-    for i in range(first, last + 1):
-        d_a = start + float(i) * span
-        d_b = start + float(i + 1) * span
-        go = True
-        if cl.rt_skip == 2 and i > first and i < last:
-            tests = tests + 1
-            go = span_occupied(geo, cl, pt, origin, ray, b, q, d_a, d_b)
-        if go:
-            k = fine_steps(geo, cl, pt, origin, ray, b, q, d_a, d_b)
-            ds = span / float(k)
-            fine = fine + k
-            hits = hits + 1
-            for j in range(k):
-                d = d_a + (float(j) + at) * ds
-                light1, light2, trans, has_entered, entered = march_step(
-                    geo, l1, l2, two, cl, pt, ray, origin, b, q, d, ds, light1, light2, trans,
-                    has_entered, entered)  # fmt: skip
-    if cl.rt_count != 0:
-        wp.atomic_add(cl.rt_stats, 0, 1.0)
-        wp.atomic_add(cl.rt_stats, 1, float(tests))
-        wp.atomic_add(cl.rt_stats, 2, float(hits))
-        wp.atomic_add(cl.rt_stats, 3, float(fine))
-    return light1, light2, trans, has_entered, entered
 
 
 @wp.func
@@ -1540,6 +1424,9 @@ def shade(geo: Geo, lt: Light, air: Air, surf: Surface, cl: Clouds, pt: Patch, r
     call), the clouds, the air, the solar disc, the airglow and the cirrus veil."""
     origin = geo.origin
     k_rgb = lt.k_rgb
+    sky = int(1)  # the end of the ray in the air tables: space (1) or the ground (0)
+    if ground:
+        sky = 0
     lit = wp.vec3(0.0)
     albedo = wp.vec3(air.ms_albedo)
     end = wp.float64(1.0e12)
@@ -1558,7 +1445,13 @@ def shade(geo: Geo, lt: Light, air: Air, surf: Surface, cl: Clouds, pt: Patch, r
     if not reach:
         # the ray never reaches the clouds: as done() (the reference's done(d0) gives the same
         # up to rounding: in_top + (in_full - in_top))
-        in_air, t_air, s_air = air_march(air, ray, origin, lt.sun, end, albedo)
+        in_air = wp.vec3(0.0)
+        t_air = wp.vec3(1.0)
+        s_air = wp.vec3(1.0)
+        if lt.has_tab != 0:
+            in_air, t_air, s_air = air_read(lt, air, ray, origin, sky, albedo)
+        else:
+            in_air, t_air, s_air = air_march(air, ray, origin, lt.sun, end, albedo)
         final = wp.cw_mul(lit, t_air)
         if not ground and lt.disc != 0:
             if disc_on(air, ray, lt.sun):
@@ -1593,9 +1486,15 @@ def shade(geo: Geo, lt: Light, air: Air, surf: Surface, cl: Clouds, pt: Patch, r
         if cl.shadows != 0 and ground:
             cloud_shade, air_shade = ground_shadow(geo, lt, cl, pt, air, ray, d_ground)
         # done(d0): the air to the end, the air to the shell, the cloud between
-        if cl.realtime != 0 and cl.rt_air > 0:
-            in_top, t_top, in_full, t_full, straight = air_split(
-                air, ray, origin, lt.sun, wp.min(d0, end), end, albedo, cl.rt_air)  # fmt: skip
+        in_full = wp.vec3(0.0)
+        t_full = wp.vec3(1.0)
+        straight = wp.vec3(1.0)
+        in_top = wp.vec3(0.0)
+        t_top = wp.vec3(1.0)
+        s_top = wp.vec3(1.0)
+        if lt.has_tab != 0:
+            in_full, t_full, straight = air_read(lt, air, ray, origin, sky, albedo)
+            in_top, t_top, s_top = air_read(lt, air, ray, origin, 2, albedo)
         else:
             in_full, t_full, straight = air_march(air, ray, origin, lt.sun, end, albedo)
             in_top, t_top, s_top = air_march(air, ray, origin, lt.sun, wp.min(d0, end), albedo)
@@ -1610,9 +1509,13 @@ def shade(geo: Geo, lt: Light, air: Air, surf: Surface, cl: Clouds, pt: Patch, r
             final = final + wp.cw_mul(seen * t_full, emission)
     # the airglow only where the rest is faint enough for it to count
     if lt.n_glow > 0 and wp.max(wp.max(final[0], final[1]), final[2]) < lt.floor:
-        glow = airglow(air, origin, ray, end, lt.glow0, lt.glow_h0, lt.glow_w0)
-        if lt.n_glow > 1:
-            glow = glow + airglow(air, origin, ray, end, lt.glow1, lt.glow_h1, lt.glow_w1)
+        glow = wp.vec3(0.0)
+        if lt.has_glow_tab != 0:
+            glow = glow_read(lt, air, ray, origin, end, 1 - sky)
+        else:
+            glow = airglow(air, origin, ray, end, lt.glow0, lt.glow_h0, lt.glow_w0)
+            if lt.n_glow > 1:
+                glow = glow + airglow(air, origin, ray, end, lt.glow1, lt.glow_h1, lt.glow_w1)
         final = final + glow
     if pt.on != 0 and pt.has_veil != 0:
         final = veil(geo, lt, air, pt, ray, final, albedo)
@@ -1647,10 +1550,7 @@ def trace(geo: Geo, l1: Light, l2: Light, two: int, air: Air, surf: Surface, cl:
         d1 = -b + root_t
         if ground:
             d1 = d_ground
-        if cl.realtime != 0:  # (its bounds trim the path: no pre-passes)
-            light1, light2, trans, has_entered, entered = cloud_march_rt(
-                geo, l1, l2, two, cl, pt, ray, d0, d1, jit)  # fmt: skip
-        elif occupied(geo, cl, pt, ray, d0, d1):
+        if occupied(geo, cl, pt, ray, d0, d1):
             start, stop = shell(geo, cl, pt, ray, d0, d1)
             ds = wp.float32((stop - start) / wp.float64(cl.steps))
             light1, light2, trans, has_entered, entered = cloud_march(
@@ -1794,3 +1694,52 @@ def radiance(geo: Geo, sun_light: Light, moon_light: Light, moon: wp.array(dtype
     if n > 1:
         total = total / float(n)
     out[tid] = total
+
+
+@wp.kernel
+def air_table(origin: wp.vec3d, lt: Light, air: Air, shell_r: wp.float64,
+              out: wp.array(dtype=wp.vec3)):  # fmt: skip
+    """The light's air table (air_read): one thread per node (end, u, phi)."""
+    tid = wp.tid()
+    j = tid % lt.n_phi
+    i = (tid / lt.n_phi) % lt.axis.n
+    kind = tid / (lt.n_phi * lt.axis.n)
+    u = axis_u(lt.axis, i)
+    phi = lt.phi_lo + (lt.phi_hi - lt.phi_lo) * float(j) / float(lt.n_phi - 1)
+    ray = node_ray(origin, lt.e1, lt.e2, u, phi)
+    end = wp.float64(1.0e12)
+    if kind == 0:
+        end = sphere_end(ray, origin, R64)
+    elif kind == 2:
+        end = sphere_end(ray, origin, shell_r)
+    elif kind == 3:
+        end = sphere_end(ray, origin, R64 + air.veil_height)
+    l_ray, l_mie, l_ms, l_msg, trans, straight = air_march_parts(air, ray, origin, lt.sun, end)
+    base = tid * AIR_PARTS
+    out[base] = l_ray
+    out[base + 1] = l_mie
+    out[base + 2] = l_ms
+    out[base + 3] = l_msg
+    out[base + 4] = trans
+    out[base + 5] = straight
+
+
+@wp.kernel
+def glow_table(origin: wp.vec3d, lt: Light, air: Air, out: wp.array(dtype=wp.vec3)):
+    """The light's airglow table (glow_read): one thread per node (layer, end, u), the
+    layer's airglow at a zenith radiance of 1."""
+    tid = wp.tid()
+    n = lt.glow_axis.n
+    i = tid % n
+    kind = (tid / n) % 2
+    layer = tid / (2 * n)
+    ray = node_ray(origin, lt.e1, lt.e2, axis_u(lt.glow_axis, i), 0.0)
+    end = wp.float64(1.0e12)
+    if kind == 0:
+        end = sphere_end(ray, origin, R64)
+    h = lt.glow_h0
+    w = lt.glow_w0
+    if layer == 1:
+        h = lt.glow_h1
+        w = lt.glow_w1
+    out[tid] = airglow(air, origin, ray, end, wp.vec3(1.0), h, w)
