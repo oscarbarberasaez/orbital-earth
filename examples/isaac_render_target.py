@@ -64,6 +64,11 @@ parser.add_argument("--hfov-deg", type=float, default=50.0)
 parser.add_argument("--target-usd", help="a USD asset to use as the target (metres)")
 parser.add_argument("--sun-intensity", type=float, default=1000.0)
 parser.add_argument("--subframes", type=int, default=16, help="RTX subframes per capture")
+parser.add_argument("--capture-steps", choices=("auto", "1", "2"), default="auto",
+                    help="Replicator updates per capture: 1 when the frame they give is the "
+                    "step's own, 2 when it can still be the step before; auto (default): 1 if "
+                    "the stale-frame test at the start (the target moved, one update, its "
+                    "alpha's box against the settled one) finds the frame current, else 2")
 parser.add_argument("--globe", help="orbital-earth's global product, as the server sees it: "
                     "the Earth's light made in the loop (without it, no earthshine)")
 parser.add_argument("--tiles", help="a tiled product, as the server sees it (for --compose)")
@@ -166,31 +171,66 @@ def facing(z):
 
 
 def read(annotator):
-    """The annotator's current HdrColor (H, W, 4), half floats as RTX gives them."""
+    """The annotator's current HdrColor (H, W, 4), half floats as RTX gives them (None before
+    a new render product has data)."""
     data = annotator.get_data()
     data = np.asarray(data["data"] if isinstance(data, dict) else data)
+    if not data.size:
+        return None
     if data.ndim == 1 and data.dtype == np.uint8:  # a raw buffer of half floats
         data = data.view(np.float16)
     return data.reshape(args.height, args.width, -1)
 
 
-def capture(annotator):
+capture_steps = 2  # updates per capture, until the stale-frame test (below) has run
+
+
+def capture(annotator, steps=None):
     """One RTX capture of an HdrColor annotator as (H, W, 4) half floats (linear RGB, alpha;
     kept in half floats: the server takes them so, the run's .npy is written in float32 off the
-    step)."""
-    for _ in range(20):  # a new render product needs a few updates before it has data
+    step): `steps` updates of --subframes subframes (default: capture_steps; with 2, the first
+    update's frame can still be the scene before the change)."""
+    for _ in range(steps or capture_steps):
         rep.orchestrator.step(rt_subframes=args.subframes, delta_time=0.0)
-        data = annotator.get_data()
-        if isinstance(data, dict):
-            data = data["data"]
-        data = np.asarray(data)
-        if data.size:
-            break
-    else:
-        raise RuntimeError("the HdrColor annotator returned no data")
-    # one more update: the first data after a change of the scene can still be the previous one
-    rep.orchestrator.step(rt_subframes=args.subframes, delta_time=0.0)
-    return read(annotator)
+    for _ in range(20):  # a new render product needs a few updates before it has data
+        data = read(annotator)
+        if data is not None:
+            return data
+        rep.orchestrator.step(rt_subframes=args.subframes, delta_time=0.0)
+    raise RuntimeError("the HdrColor annotator returned no data")
+
+
+def stale_frame_test(first, trials=3):
+    """Whether one update gives the frame of the scene as it was just set: the target moved
+    sideways by a tenth of its distance and back, `trials` times each way; each time the box
+    its alpha covers after one update must be nearer (by 3 x) the box after two more updates
+    (the settled frame) than the box before the move (a stale frame: the reverse). Box edges
+    can jump by some pixels between updates (thin parts at grazing angles, the upscaler's
+    jitter), against a move of ~1/10 of the width. Returns (current, the trials): current None
+    when the test cannot tell (the target out of the frame, or moving less than 1/40 of it)."""
+    cam = first.world_from_camera
+    pose_a = np.asarray(first.target_pose, float)
+    pose_b = pose_a.copy()
+    pose_b[:3, 3] += cam[:3, 0] * 0.1 * np.linalg.norm(pose_a[:3, 3] - cam[:3, 3])
+    set_transform(main_cam.GetPrim(), cam)
+    set_transform(target.GetPrim(), pose_a)
+    before = covered_box(capture(hdr, 2))
+    trials_out, current = [], True
+    for i in range(2 * trials):
+        set_transform(target.GetPrim(), pose_b if i % 2 == 0 else pose_a)
+        once = covered_box(capture(hdr, 1))
+        settled = covered_box(capture(hdr, 2))
+        moved = int(np.abs(np.subtract(settled, before)).max())
+        error = int(np.abs(np.subtract(once, settled)).max())  # from the settled frame
+        stale = int(np.abs(np.subtract(once, before)).max())  # from the frame before
+        trials_out.append({"once": once, "settled": settled, "moved_px": moved,
+                           "error_px": error, "from_before_px": stale})  # fmt: skip
+        if settled == (0, 0, 0, 0) or moved < args.width / 40:
+            current = None
+        elif current is not None and 3 * error >= stale:
+            current = False
+        before = settled
+    return current, trials_out
 
 
 def transparent(render_product):
@@ -326,7 +366,7 @@ def panel_radiance(tolerance=0.01, tries=40, settle=1):
     several updates, black meanwhile)."""
     last = None
     for i in range(tries):
-        data = capture(hdr_cal)
+        data = capture(hdr_cal, 2)
         value = data[h2 - 8 : h2 + 8, w2 - 8 : w2 + 8, :3].astype(np.float64).reshape(-1, 3)
         value = value.mean(axis=0)
         agree = last is not None and np.all(np.abs(value - last) <= tolerance * np.abs(last)
@@ -415,7 +455,7 @@ if earth_light:
     # under a uniform dome twice as bright, captured until it holds
     double = textures / "dome-uniform-2.hdr"
     cv2.imwrite(str(double), np.full((64, 128, 3), 2.0, np.float32))
-    capture(hdr_cal)
+    capture(hdr_cal, 2)
     dome.GetTextureFileAttr().Set(str(double.resolve()))
     values = []
     for _ in range(30):  # single updates, the panel read after each
@@ -476,11 +516,24 @@ rp = rep.create.render_product("/World/Camera", (args.width, args.height))
 transparent(rp)
 hdr = rep.AnnotatorRegistry.get_annotator("HdrColor")
 hdr.attach([rp])
+capture(hdr, 2)  # the render product's first data
+stale, stale_trials = stale_frame_test(first)
+capture_steps = 1 if (stale if args.capture_steps == "auto" else args.capture_steps == "1") else 2
+print(f"stale-frame test: one update gives "
+      f"{ {True: 'the current frame', False: 'the frame before', None: 'no answer'}[stale]} "
+      f"(box errors {[t['error_px'] for t in stale_trials]} px, moves "
+      f"{[t['moved_px'] for t in stale_trials]} px): {capture_steps} update(s) a capture",
+      flush=True)  # fmt: skip
+if stale is False and capture_steps == 1:
+    print("WARNING: --capture-steps 1 with a frame that lags one update", flush=True)
 writer = RunWriter(args.output, args.width, args.height, K, stage0, engine="isaac-sim-rtx",
                    k_rgb=k_rgb.tolist(),
                    extra={"asset": args.target_usd or "built-in",
                           "earthshine": {"dome_per_unit": per_unit, "check": earthshine_check},
-                          "hdr": "HdrColor: linear RGB and alpha (zero-alpha background)"},
+                          "hdr": "HdrColor: linear RGB and alpha (zero-alpha background)",
+                          "capture": {"subframes": args.subframes, "updates": capture_steps,
+                                      "stale_frame_test": {"current": stale,
+                                                           "trials": stale_trials}}},
                    background=True)  # fmt: skip
 files = ThreadPoolExecutor(1)  # the frame's float32 copy and its writing, in order
 # the first step's map is the check's, already on the dome
