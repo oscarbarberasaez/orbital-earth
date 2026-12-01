@@ -228,6 +228,22 @@ def test_eevee_drawn_off_screen_is_its_render(tmp_path):
             assert (np.abs(light - 1) < 0.01).all()
 
 
+def test_presets_set_the_render_and_options_still_override(tmp_path):
+    steps = write_steps(tmp_path, 1)
+    for label, extra, engine, boxed in (
+            ("iterate", ["--preset", "iterate"], "blender-eevee", True),
+            ("iterate-cycles", ["--preset", "iterate", "--engine", "cycles", "--cpu"],
+             "blender-cycles", True),
+            ("production", ["--preset", "production", "--cpu", "--samples", 2],
+             "blender-cycles", False)):  # fmt: skip
+        log = blender("--output", tmp_path / label, "--steps", steps, "--width", W, "--height",
+                      H, "--hfov-deg", HFOV, "--timing", *extra)  # fmt: skip
+        run = json.loads((tmp_path / label / "run.json").read_text(encoding="utf-8"))
+        assert json.dumps(run).count(f'"{engine}"') >= 1, label
+        (answer,) = answers(log)
+        assert (answer["timing"]["render_box"] is not None) == boxed, label
+
+
 def test_optix_denoiser_on_the_cpu_falls_back(tmp_path):
     log = blender("--cpu", "--output", tmp_path / "run", "--steps", write_steps(tmp_path, 1),
                   "--width", W, "--height", H, "--samples", 4, "--denoiser", "optix")

@@ -63,6 +63,12 @@ traced shadows, the Earth's light unshadowed and its reflections from a probe; d
 viewport draws it, off screen: the same image as its render, ~3 x faster at 1080p; its render,
 through an EXR, with --eevee-render).
 
+--preset sets these as a whole (each still overridden by its own option). Measured at 1920 x
+1080 over the tiled Earth, the median step (the satellite's PSNR against Cycles at 32 samples,
+in sunlight, low Sun and eclipse): production, the defaults, ~0.34 s (43, 39, 56 dB); iterate,
+EEVEE drawn off screen at 8 samples in the target's box, ~70 ms (34, 26, 43 dB), the Earth's
+server then the slower of the two.
+
     blender -b --python examples/blender_render_target.py -- --output runs/blender-demo \
         --globe ~/earth/globe-2026-09-22 --server-python ~/venv/bin/python --compose
     blender -b --python examples/blender_render_target.py -- --output runs/sim --steps - ...
@@ -180,7 +186,18 @@ parser.add_argument("--eevee-render", action="store_true",
                     "slower: see above)")
 parser.add_argument("--cpu", action="store_true",
                     help="render and denoise on the CPU (the GPU left alone)")
+# the render's settings as a whole (each still overridden by its own option)
+PRESETS = {"iterate": {"engine": "eevee", "samples": 8, "render_box": True},
+           "production": {"engine": "cycles", "samples": 128, "denoiser": "oidn",
+                          "render_box": False, "render_scale": 1.0}}  # fmt: skip
+parser.add_argument("--preset", choices=PRESETS,
+                    help="iterate: fast, approximate (EEVEE drawn off screen, 8 samples, the "
+                    "target's box alone); production: the defaults (Cycles, 128 samples, "
+                    "OpenImageDenoise, the whole frame). See above")
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+preset = parser.parse_known_args(argv)[0].preset
+if preset:
+    parser.set_defaults(**PRESETS[preset])
 args = parser.parse_args(argv)
 if args.drop_raw and not args.compose:
     parser.error("--drop-raw keeps only the composed images: it needs --compose")
