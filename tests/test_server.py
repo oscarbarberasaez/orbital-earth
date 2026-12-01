@@ -125,6 +125,13 @@ def test_every_new_way_gives_the_first_protocols_frame(tmp_path, device):
         assert not list(out.parent.glob("*.part"))
         j = compose(server, target(), reply="png", profile=True)
         assert j["png"] == reference and set(j["profile"]) >= {"earth", "look", "encode"}
+        # the Earth rendered ahead: its host time and its own wait in the profile
+        earth = server.earth(POSE, K, WIDTH, HEIGHT, STAGE, WHEN, scale=1.0)
+        k = compose(server, target(), earth=earth, reply="png", profile=True)
+        assert k["earth_reused"] and k["png"] == reference
+        assert k["profile"]["earth_host"] >= 0.0
+        if device == "cuda":
+            assert k["profile"]["earth_wait"] >= 0.0 and k["profile"]["earth_gpu"] >= 0.0
     finally:
         server.close()
 

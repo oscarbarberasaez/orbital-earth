@@ -31,7 +31,12 @@ Requests ("op"):
     a worker thread after it (the file appears complete, written under a temporary name and
     renamed: "flush" waits for them);
   - "profile": true: the answer's "profile" has the time of each stage (ms; the GPU waited
-    for at each one, which costs a little).
+    for at each one, which costs a little). With an "earth" rendered ahead it also has
+    "earth_host" (that request's render call: the host's part, a tiled patch waited for or
+    assembled included), "earth_gpu" (from that call to the end of its GPU work, on the GPU's
+    clock) and "earth_wait" (how long this request waited for that GPU work still running:
+    the Earth's true wait, which the "earth" stage, waiting for all the GPU's work, a patch
+    assembled meanwhile included, does not isolate).
 
 - "earth" (protocol 2): the Earth for a camera (camera, utc, scale, supersample as "compose";
   "id": a name for it) rendered now and kept for the "compose" naming it: sent as soon as a
@@ -200,6 +205,7 @@ class _Stages:
         self.on = on
         self.cuda = on and device.type == "cuda"
         self.times, self.t = {}, time.perf_counter()
+        self.extra = {}
 
     def __call__(self, name):
         if not self.on:
@@ -211,6 +217,38 @@ class _Stages:
         t = time.perf_counter()
         self.times[name] = round(1e3 * (t - self.t), 3)
         self.t = t
+
+
+class _Marks:
+    """An Earth render's host time and, on CUDA, events around its GPU work (made per render
+    call: ~10 us)."""
+
+    def __init__(self, device):
+        self.t0 = time.perf_counter()
+        self.start = self.stop = None
+        if device.type == "cuda":
+            import torch
+
+            self.start = torch.cuda.Event(enable_timing=True)
+            self.start.record()
+
+    def end(self):
+        self.host_ms = 1e3 * (time.perf_counter() - self.t0)
+        if self.start is not None:
+            import torch
+
+            self.stop = torch.cuda.Event(enable_timing=True)
+            self.stop.record()
+
+    def waited(self):
+        """{"earth_host", "earth_gpu", "earth_wait"} (ms), its GPU work waited for now."""
+        out = {"earth_host": round(self.host_ms, 3)}
+        if self.stop is not None:
+            t = time.perf_counter()
+            self.stop.synchronize()
+            out["earth_wait"] = round(1e3 * (time.perf_counter() - t), 3)
+            out["earth_gpu"] = round(self.start.elapsed_time(self.stop), 3)
+        return out
 
 
 class Session:
@@ -379,7 +417,10 @@ class Session:
         stages = _Stages(bool(req.get("profile")), self.device)
         name = str(req["id"])
         self.earths.pop(name, None)
-        self.earths[name] = (self.earth_key(req), self.render(self.camera(req), req))
+        marks = _Marks(self.device)
+        earth = self.render(self.camera(req), req)
+        marks.end()
+        self.earths[name] = (self.earth_key(req), earth, marks)
         while len(self.earths) > self.keep_earths:
             self.earths.popitem(last=False)
         stages("render")
@@ -393,11 +434,13 @@ class Session:
 
         stages = _Stages(bool(req.get("profile")), self.device)
         camera = self.camera(req)
-        earth, reused = None, False
+        earth, reused, marks = None, False, None
         if req.get("earth") is not None:  # rendered ahead for this very view
-            key, kept = self.earths.pop(str(req["earth"]), (None, None))
+            key, kept, marks = self.earths.pop(str(req["earth"]), (None, None, None))
             if key == self.earth_key(req):
                 earth, reused = kept, True
+                if stages.on:
+                    stages.extra.update(marks.waited())
             elif key is not None:
                 print(f"earth {req['earth']!r} was rendered for another view: rendered again",
                       file=sys.stderr, flush=True)  # fmt: skip
@@ -478,7 +521,7 @@ class Session:
             raise ValueError(f"unknown reply {mode!r} (png, raw or none)")
         stages("encode")
         if stages.on:
-            answer["profile"] = {"read": self.read_ms, **stages.times}
+            answer["profile"] = {"read": self.read_ms, **stages.times, **stages.extra}
         return answer, payload
 
     def tcp(self, req):
