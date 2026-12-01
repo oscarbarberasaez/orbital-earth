@@ -83,10 +83,12 @@ parser.add_argument("--spp", type=int, default=32,
 parser.add_argument("--capture-steps", choices=("auto", "1", "2"), default="auto",
                     help="Replicator updates per capture: 1 when the frame they give is the "
                     "step's own, 2 when it can still be the step before; auto (default): 1 if "
-                    "--subframes is 4 or more and the stale-frame test at the start (the "
-                    "target moved, one update, its alpha's box against the settled one) finds "
-                    "the frame current, else 2 (at 1 subframe, DLSS's frame lagged one update "
-                    "on some steps after a test that passed)")
+                    "the stale-frame test at the start (the target moved, one update, its "
+                    "alpha's box against the settled one) finds the frame current, else 2. With "
+                    "1, each frame is checked too (its alpha's box against the target's bounds "
+                    "projected for its step and the one before) and one more update taken when "
+                    "it lags (at 1 subframe, DLSS's frame lagged on some steps after a test "
+                    "that passed)")
 parser.add_argument("--globe", help="orbital-earth's global product, as the server sees it: "
                     "the Earth's light made in the loop (without it, no earthshine)")
 parser.add_argument("--tiles", help="a tiled product, as the server sees it (for --compose)")
@@ -156,7 +158,7 @@ import carb  # noqa: E402
 import cv2  # noqa: E402
 import omni.replicator.core as rep  # noqa: E402
 import omni.usd  # noqa: E402
-from pxr import Gf, Sdf, UsdGeom, UsdLux, UsdShade  # noqa: E402
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdShade  # noqa: E402
 
 from orbital_earth.client import EarthLightLoop, EarthServer, covered_box  # noqa: E402
 from orbital_earth.eclipse import sunlight_approx  # noqa: E402
@@ -655,12 +657,55 @@ if unset:
     print(f"WARNING: settings that did not hold: {unset}", flush=True)
 capture(hdr, 2)
 stale, stale_trials = stale_frame_test(first)
-# auto: one update only where no lagging frame was ever seen (Isaac Sim 6.1, 1080p: none in 4,
-# 8 and 16 subframes over the probes and runs; at 1 subframe with DLSS, 3 of 21 steps of a run
-# lagged although the test had passed)
-one = (stale is True and args.subframes >= 4 if args.capture_steps == "auto"
+# auto: one update when the test finds the frame current (Isaac Sim 6.1, 1080p: no lagging
+# frame seen at 4, 8 and 16 subframes over the probes and runs; at 1 subframe with DLSS, 3 of
+# 21 steps of a run lagged although the test had passed: the check of every frame below)
+one = (stale is True if args.capture_steps == "auto"
        else args.capture_steps == "1")  # fmt: skip
 capture_steps = 1 if one else 2
+# with one update each frame is checked as well: the target's bounds projected for its step and
+# for the step before give how far its box should have moved since the last frame; a box that
+# stayed nearer the last frame's than where that move puts it lagged, and one more update is
+# taken (at 1 subframe with DLSS: ~1 frame in 7). The move, not the projected box itself: the
+# bounds' boxes enclose more than the silhouette, by an offset that changes little a step
+cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_,
+                                                    UsdGeom.Tokens.render])  # fmt: skip
+ranges = [cache.ComputeRelativeBound(p, target.GetPrim()).ComputeAlignedRange()
+          for p in Usd.PrimRange(target.GetPrim()) if p.IsA(UsdGeom.Gprim)]  # each shape's box
+ranges = [r for r in ranges if not r.IsEmpty()][:4096] or [
+    cache.ComputeUntransformedBound(target.GetPrim()).ComputeAlignedRange()]
+CORNERS = np.array([[x, y, z, 1.0] for r in ranges for x in (r.GetMin()[0], r.GetMax()[0])
+                    for y in (r.GetMin()[1], r.GetMax()[1])
+                    for z in (r.GetMin()[2], r.GetMax()[2])])  # fmt: skip
+
+
+def projected_box(world_from_camera, target_pose):
+    """The box of the target's shapes' bounds in the image for a camera and pose (pixels,
+    clipped to the frame); None when a corner is behind the camera."""
+    p = (np.linalg.inv(world_from_camera) @ np.asarray(target_pose, float) @ CORNERS.T)[:3]
+    if (p[2] > -1e-3).any():  # the camera looks along its -Z
+        return None
+    u = K[0, 2] + K[0, 0] * p[0] / -p[2]
+    v = K[1, 2] - K[1, 1] * p[1] / -p[2]
+    return np.clip([u.min(), v.min(), u.max(), v.max()], 0,
+                   [args.width, args.height, args.width, args.height])  # fmt: skip
+
+
+def lagging(box, step, last):
+    """Whether a frame's alpha box is still the last frame's: `last` is (its alpha box,
+    world_from_camera, target_pose) or None. False when the projected move is within 4 pixels
+    (nothing to tell apart), a box is empty or a corner is behind the camera."""
+    if last is None or box == (0, 0, 0, 0) or last[0] == (0, 0, 0, 0):
+        return False
+    own = projected_box(step.world_from_camera, step.target_pose)
+    prev = projected_box(last[1], last[2])
+    if own is None or prev is None or np.abs(own - prev).max() <= 4:
+        return False
+    stayed = np.abs(np.subtract(box, last[0])).max()
+    moved = np.abs(np.subtract(box, np.add(last[0], own - prev))).max()
+    return bool(stayed < moved)
+
+
 print(f"stale-frame test: one update gives "
       f"{ {True: 'the current frame', False: 'the frame before', None: 'no answer'}[stale]} "
       f"(box errors {[t['error_px'] for t in stale_trials]} px, moves "
@@ -691,6 +736,7 @@ writer = RunWriter(args.output, args.width, args.height, K, stage0, engine="isaa
 files = ThreadPoolExecutor(1)  # the frame's float32 copy and its writing, in order
 # the first step's map is the check's, already on the dome
 earth_peak, map_path, last = (peak0, first_map, None) if earth_light else (0.0, None, None)
+shown = None  # the last frame taken: its alpha box, camera and pose
 for step in steps:
     t0 = time.perf_counter()
     times = {}
@@ -722,8 +768,17 @@ for step in steps:
     set_transform(main_cam.GetPrim(), step.world_from_camera)
     t1 = time.perf_counter()
     rgba = capture(hdr)
-    t2 = time.perf_counter()
     box = frame_box(rgba)
+    retakes = 0
+    lags = capture_steps == 1 and lagging(box, step, shown)
+    while lags and retakes < 2:
+        rgba = capture(hdr, 1)  # the frame lagged: one more update
+        box = frame_box(rgba)
+        retakes += 1
+        lags = lagging(box, step, shown)
+    # a frame still lagging is no reference for the next step's
+    shown = None if lags else (box, step.world_from_camera, step.target_pose)
+    t2 = time.perf_counter()
     x0, y0, x1, y1 = box
     part = on_cpu(rgba[y0:y1, x0:x1])  # what the server composes
     # the whole frame for the .npy: on the GPU a copy there (the annotator's buffer is the next
@@ -735,7 +790,8 @@ for step in steps:
         whole, name=step.name, utc=step.utc, world_from_camera=step.world_from_camera,
         frame=stage, target_quaternion_wxyz=step.raw["target"].get("quaternion_wxyz"),
         sunlight_rgb=shine.round(6).tolist(), gain=gain, earthshine_peak=earth_peak,
-        earthshine=str(map_path) if map_path else None)  # fmt: skip
+        earthshine=str(map_path) if map_path else None,
+        updates=capture_steps + retakes)  # fmt: skip
     answer = {"name": step.name,
               "rgba": None if args.drop_raw else str(args.output / f"{step.name}.npy"),
               "k_rgb": k_rgb.tolist(), "gain": gain, "sunlight_rgb": shine.round(6).tolist()}
@@ -759,7 +815,8 @@ for step in steps:
         t5 = time.perf_counter()
         times.update(lights=1e3 * (t1 - t0), frame=1e3 * (t2 - t1), files=1e3 * (t3 - t2),
                      compose=1e3 * (t4 - t3), files_wait=1e3 * (t5 - t4),
-                     step=1e3 * (t5 - t0), bbox=list(box), new_map=bool(new))  # fmt: skip
+                     step=1e3 * (t5 - t0), bbox=list(box), new_map=bool(new),
+                     retakes=retakes)  # fmt: skip
         answer["timing"] = {k: round(v, 2) if isinstance(v, float) else v
                             for k, v in times.items()}  # fmt: skip
     reply(stream=_replies, **answer)

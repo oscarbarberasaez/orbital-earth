@@ -83,20 +83,26 @@ def alpha_box(rgba):
     return np.array([cols[0], rows[0], cols[-1] + 1, rows[-1] + 1], float)
 
 
-def test_one_update_gives_the_steps_own_frame(tmp_path):
+@pytest.mark.parametrize(("subframes", "capture_steps"), [("4", "1"), ("1", "auto")])
+def test_one_update_gives_the_steps_own_frame(tmp_path, subframes, capture_steps):
+    """At 4 subframes one update a capture, forced; at 1 (where DLSS's frame lagged on some
+    steps) the default, with each frame checked against the projected bounds and taken again
+    when it lags."""
     raw = moving_steps()
     steps_file = tmp_path / "steps.jsonl"
     steps_file.write_text("".join(json.dumps(s) + "\n" for s in raw), encoding="utf-8")
     out = tmp_path / "run"
     command = [ISAAC, str(ROOT / "examples" / "isaac_render_target.py"), "--output", str(out),
                "--steps", str(steps_file), "--width", str(W), "--height", str(H),
-               "--hfov-deg", str(HFOV), "--subframes", "4", "--capture-steps", "1"]
+               "--hfov-deg", str(HFOV), "--subframes", subframes,
+               "--capture-steps", capture_steps]  # fmt: skip
     log = subprocess.run(command, capture_output=True, text=True, encoding="utf-8",
                          errors="replace", timeout=900, shell=os.name == "nt")  # fmt: skip
     assert log.returncode == 0, log.stdout[-3000:] + log.stderr[-3000:]
     run = json.loads((out / "run.json").read_text(encoding="utf-8"))
-    assert run["capture"]["updates"] == 1
-    assert run["capture"]["stale_frame_test"]["current"] is True, run["capture"]
+    if capture_steps == "1":
+        assert run["capture"]["updates"] == 1
+        assert run["capture"]["stale_frame_test"]["current"] is True, run["capture"]
     steps = [Step.from_dict(d, i) for i, d in enumerate(raw)]
     own, previous = [], []
     for before, step in zip([None, *steps[:-1]], steps, strict=True):
