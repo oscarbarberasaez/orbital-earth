@@ -211,6 +211,7 @@ class Clouds:
     rayleigh_g: float  # the green Rayleigh coefficient and the aerosol's (share_below)
     mie_scattering: float
     early_exit: float  # stop marching below this transmittance (0: never, the exact march)
+    skip_empty: int  # the march's steps surely without optical depth skipped (exact)
 
 
 @wp.struct
@@ -1107,28 +1108,85 @@ def value_noise(points: wp.vec3, scale_m: float, seed: int):
 
 
 @wp.func
+def patch_share(pt: Patch, lat: float, lon: float, footprint: float):
+    """The patch's weight at a point seen with a ground footprint (0 without a patch) and the
+    point's coordinates in the patch."""
+    w = float(0.0)
+    lat_p = float(0.0)
+    lon_p = float(0.0)
+    if pt.on != 0:
+        inside, la, lo = patch_coords(pt, lat, lon)
+        w = patch_weight(pt, inside, lat, lon, footprint)
+        lat_p = la
+        lon_p = lo
+    return w, lat_p, lon_p
+
+
+@wp.func
 def medium(cl: Clouds, pt: Patch, fixed: wp.vec3, z: float, k: float, footprint: float):
     """clouds._medium: at an Earth-fixed point of height z seen with a ground footprint, the
     extinction sigma, the optical depth above, the column's optical depth, the source point on
     the sphere, the relative height h, the coverage factor s and the column's thickness (the
     patch's real clouds blended in by its weight)."""
     lat, lon = lat_lon(fixed, k)
+    w, lat_p, lon_p = patch_share(pt, lat, lon, footprint)
+    return medium_at(cl, pt, lat, lon, w, lat_p, lon_p, z)
+
+
+@wp.func
+def step_empty(cl: Clouds, pt: Patch, lat: float, lon: float, w: float, lat_p: float,
+               lon_p: float, z: float, dsi: float, down: float):  # fmt: skip
+    """Whether the march's step [d - dsi, d] at a point (as medium_at's arguments; `down` the
+    ray's downward cosine there) surely has no optical depth (march_step's tau_seg exactly 0):
+    its relative height and the step's start both on one side of the layer [0, 1], or no
+    coverage. Cheap bounds only (no noise, no optical depth read): False when unsure."""
+    if w == 1.0:  # the patch alone: march_step's own h and h_start, bit for bit
+        thick_p = grid_bilinear(pt.thick, lat_p, lon_p) * cl.height_scale
+        top_p = grid_bilinear(pt.top, lat_p, lon_p) * cl.height_scale
+        if not (thick_p > 0.0):
+            return False
+        h = (z - (top_p - thick_p)) / thick_p
+        h_start = h + dsi * down / thick_p
+        if (h < 0.0 and h_start < 0.0) or (h > 1.0 and h_start > 1.0):
+            return True
+        return grid_bilinear(pt.cover, lat_p, lon_p) <= 0.0
+    # the global layer: its noise n in [-1, 1] moves the coverage by at most the amplitude and
+    # h by at most 0.1 (bounds with a margin for rounding)
+    cover = grid_bilinear(cl.coverage, lat, lon)
+    no_cover = cover * (1.0 + wp.max(cl.amplitude, 0.0)) < cl.edge * 0.9999
+    if w != 0.0:  # blended: no coverage in either
+        return no_cover and grid_bilinear(pt.cover, lat_p, lon_p) <= 0.0
+    if no_cover:
+        return True
+    thick = grid_bilinear(cl.thick, lat, lon) * cl.height_scale
+    if not (thick > 0.0):
+        return False
+    top = grid_bilinear(cl.top, lat, lon) * cl.height_scale
+    h0 = (z - (top - thick)) / thick
+    hs0 = h0 + dsi * down / thick
+    slack = float(1.0e-3)
+    if cl.amplitude > 0.0:
+        slack = 0.1 + 1.0e-3
+    return (h0 < -slack and hs0 < -slack) or (h0 > 1.0 + slack and hs0 > 1.0 + slack)
+
+
+@wp.func
+def medium_at(cl: Clouds, pt: Patch, lat: float, lon: float, w: float, lat_p: float,
+              lon_p: float, z: float):  # fmt: skip
+    """medium at a point given by its latitude and longitude and the patch's share there
+    (patch_share)."""
     cl_lat = wp.cos(lat)
     unit = wp.vec3(cl_lat * wp.cos(lon), cl_lat * wp.sin(lon), wp.sin(lat))
-    w = float(0.0)
     s_p = float(0.0)
     tau_p = float(0.0)
     thick_p = float(1.0)
     h_p = float(0.0)
-    if pt.on != 0:
-        inside, lat_p, lon_p = patch_coords(pt, lat, lon)
-        w = patch_weight(pt, inside, lat, lon, footprint)
-        if w != 0.0:
-            s_p = grid_bilinear(pt.cover, lat_p, lon_p)
-            tau_p = grid_bilinear(pt.tau, lat_p, lon_p)
-            thick_p = grid_bilinear(pt.thick, lat_p, lon_p) * cl.height_scale
-            top_p = grid_bilinear(pt.top, lat_p, lon_p) * cl.height_scale
-            h_p = (z - (top_p - thick_p)) / thick_p
+    if w != 0.0:
+        s_p = grid_bilinear(pt.cover, lat_p, lon_p)
+        tau_p = grid_bilinear(pt.tau, lat_p, lon_p)
+        thick_p = grid_bilinear(pt.thick, lat_p, lon_p) * cl.height_scale
+        top_p = grid_bilinear(pt.top, lat_p, lon_p) * cl.height_scale
+        h_p = (z - (top_p - thick_p)) / thick_p
     s = s_p
     tau = tau_p
     thick = thick_p
@@ -1276,9 +1334,15 @@ def march_step(geo: Geo, l1: Light, l2: Light, two: int, cl: Clouds, pt: Patch, 
     z = (q + d * (2.0 * b + d)) / (radius + R)
     normal = point / radius
     footprint = d / wp.float32(geo.k00)
-    sigma, tau_above, tau, source, h, s_cov, thick = medium(cl, pt, geo.turn32 @ point, z,
-                                                            geo.stretch, footprint)  # fmt: skip
     down = -wp.dot(ray, normal)
+    lat, lon = lat_lon(geo.turn32 @ point, geo.stretch)
+    w_p, lat_p, lon_p = patch_share(pt, lat, lon, footprint)
+    if cl.skip_empty != 0:
+        if step_empty(cl, pt, lat, lon, w_p, lat_p, lon_p, z, dsi, down):
+            # no optical depth: the light, transmittance and entry unchanged, as below
+            return light1, light2, trans, has_entered, entered
+    sigma, tau_above, tau, source, h, s_cov, thick = medium_at(cl, pt, lat, lon, w_p, lat_p,
+                                                               lon_p, z)  # fmt: skip
     muv = wp.clamp(wp.abs(down), 0.05, 1.0)
     h_start = h + dsi * down / thick
     column = tau * s_cov / whole

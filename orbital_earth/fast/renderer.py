@@ -285,6 +285,7 @@ class FastRenderer:
         c.rayleigh_g = float(atm.rayleigh[1])
         c.mie_scattering = atm.mie_scattering
         c.early_exit = self.early_exit
+        c.skip_empty = 1
         return c
 
     def _top_shell(self, c, top_m):
