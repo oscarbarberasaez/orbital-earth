@@ -171,8 +171,12 @@ its own light by `k_rgb / k_server`:
   only the lit limb, low on one side, still shines). `--check-earthshine`, panels in 14
   directions: worst 8.0 % in daylight, 7.8 % at night, 1.2 % at sunset.
 - **Isaac Sim:** the map is a dome light turned 180° about Z (Isaac's layout), hidden from the
-  camera, calibrated on a panel. RTX draws one dome light (with several, the last defined wins)
-  and lights with a new texture within an update. RTX's diffuse is weighted by Fresnel, which
+  camera, calibrated on a panel. The server's file is the texture as it is: its units become
+  the light's through the dome's colour and intensity (RTX scales a dome by its colour per
+  channel as by its texture, to 0.1 %), and the brightest face is computed in a thread as the
+  map arrives, so the step that takes a new map costs no more than the others. RTX draws one
+  dome light (with several, the last defined wins) and lights with a new texture within the
+  capture that follows (measured at the start: single updates are added if not). RTX's diffuse is weighted by Fresnel, which
   limits the match to ±2.5 % (see the README's Earthshine section). Measured on panels against
   the map: within 1.9 % in daylight, 2.3 % at night (1e-8 of the Sun); at sunset, when the light
   is a thin lit limb, RTX gives a face turned to it 8–14 % less (1024-pixel maps, the default;
@@ -273,6 +277,14 @@ The asset is referenced under the target prim, posed every step, in metres (set
 materials. Isaac's Kit takes over Python's standard streams: the example reads the steps and
 writes its answers on the process's own, so `--steps -` works as with the others.
 
+A capture is one Replicator update of `--subframes` subframes (RTX's real-time path tracer,
+~7.5 ms a subframe at 1080p on an RTX 5080) when the stale-frame test at the start finds that
+update's frame current (the target moved sideways, its alpha's box after one update against
+the settled one); otherwise two (`--capture-steps` forces either; DLAA at 1 subframe lags one
+update). `--aa` (dlss, Isaac's default, dlaa, taa, fxaa, none), `--dlss-mode` and
+`--renderer pathtracing` (a reference, seconds a frame) trade quality for time; `--timing`
+puts each step's stages in its answer.
+
 ### Your own engine
 
 Any renderer that gives linear RGBA for a camera pose works: read the steps
@@ -324,6 +336,10 @@ a second, RTX 5080 (median; the steps where a new map arrives take 0.1–0.4 s m
 Blender denoises with OpenImageDenoise on the GPU and keeps its scene between frames
 (persistent data): on the CPU the denoiser alone took ~3 s a frame. MuJoCo's steps that receive
 a new map refit its seven lights (~0.35 s on the CPU).
+
+Isaac's row is with two updates a capture. With one (the default when the stale-frame test
+passes) a 1080p step with the Earth composed at `--compose-scale 1` takes 0.17 s at 16
+subframes, 0.11 s at 8 and 0.09 s at 4 (the steps with a new map as the others).
 
 **Afterwards**, in an environment with orbital-earth and PyTorch:
 

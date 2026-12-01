@@ -272,7 +272,7 @@ JSON beside it giving those units. Use it as the scene's dome light:
 The engine examples have these maps made in the loop for every step's state (`orbital-earth
 serve`). The Isaac example does three things with them:
 
-- it rescales the map to its light's `k_rgb`;
+- it brings the map to its light's `k_rgb` through the dome's colour and intensity;
 - it turns the dome by 180° about Z (Isaac's latlong layout) and hides it from the camera;
 - it calibrates the dome's intensity on a grey panel under a uniform dome. RTX's
   `UsdPreviewSurface` diffuse is not Lambertian: it is weighted by 1 − F(θ) (Schlick, F0 = 0.04)
