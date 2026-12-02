@@ -194,6 +194,41 @@ def test_the_realtime_environment_reads_the_air_tables_near_the_march():
     fast.options = RealtimeOptions()
 
 
+@needs_warp
+def test_the_adaptive_supersampling_is_the_whole_frames_where_it_refines():
+    # quality "realtime" at supersample 2: each pixel's opposite corners, and every sub-ray
+    # where they differ in a display (or a neighbour's do): those pixels are the whole
+    # supersampled frame's to the bit, the others near it (nearer than one ray a pixel);
+    # every pixel refined (a threshold under 0): the whole frame; the same frame twice
+    from orbital_earth.fast import RealtimeOptions
+
+    r = _renderer("cuda", backend="warp", quality="realtime")
+    fast = r._fast
+    some = []
+    for name, cam in _views(64, 48).items():
+        for sun in (SUN, (-0.8, -0.6, 0.0)):  # day and night
+            fast.options = RealtimeOptions(adaptive=False)
+            full = r.render(cam, WHEN, supersample=2, sun=sun, as_tensor=True)
+            one = r.render(cam, WHEN, sun=sun, as_tensor=True)
+            fast.options = RealtimeOptions(adaptive_levels=-1.0)
+            assert torch.equal(r.render(cam, WHEN, supersample=2, sun=sun, as_tensor=True),
+                               full), (name, sun)  # fmt: skip
+            fast.options = RealtimeOptions()
+            chosen = []
+            listed = fast._listed
+            fast._listed = lambda c, w, h: chosen.append(c) or listed(c, w, h)
+            a = r.render(cam, WHEN, supersample=2, sun=sun, as_tensor=True)
+            del fast._listed
+            assert torch.equal(a, r.render(cam, WHEN, supersample=2, sun=sun, as_tensor=True))
+            refined = chosen[0]
+            assert torch.equal(a[refined], full[refined]), (name, sun)
+            some.append(float(refined.float().mean()))
+            err = float((a - full).abs().mean())
+            assert err <= float((one - full).abs().mean()), (name, sun)
+    assert max(some) > 0 and min(some) < 1, some  # (a smooth night seen from above: none)
+    fast.options = RealtimeOptions()
+
+
 @pytest.mark.parametrize("kind", ["torch", "hash", "exact", "realtime"])
 def test_the_pixels_left_out_and_filled_later_are_the_renders_to_the_bit(kind):
     # render_behind leaves out the pixels a target hid in the frame before (0 for now) and

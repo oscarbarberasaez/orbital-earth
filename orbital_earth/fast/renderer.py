@@ -16,6 +16,7 @@ MOON_GRID = 64  # EarthRenderer.needs_moon's step (pixels)
 AIR_ENDS = 4  # the ends of the air tables' marches (kernels.air_read)
 AIR_PARTS = 6
 COVER_MAX_BLOCK = 16  # the patch's cover_max: its blocks' side (texels)
+WHITE_GRID = 8  # the adaptive supersampling's white: one pixel in 8 x 8
 BORDER = 128  # rays per side of the image whose impact parameters bound the tables'
 
 
@@ -30,13 +31,25 @@ class RealtimeOptions:
     read bilinearly from a table of the exact march at `air_u` impact parameters by `air_phi`
     azimuths over the range the frame sees, per end (the phase functions and the albedo applied
     per ray). `glow_table`: the night airglow read from a table of `glow_u` impact parameters
-    (it depends on nothing else). Both apply to `render` and `environment` above the air."""
+    (it depends on nothing else). Both apply to `render` and `environment` above the air.
+
+    `adaptive`: the supersampling (`render` of a whole frame at `supersample` > 1) spent where
+    it counts: the first and last sub-rays of every pixel (its opposite corners), their mean
+    where they differ by at most `adaptive_levels` levels of 255 in a display of them (over an
+    estimate of the automatic exposure's white, to the power 1 / 2.4) in the pixel and its 8
+    neighbours, the pixel's every sub-ray elsewhere (the whole pixel's mean to the bit). Off:
+    every sub-ray everywhere. On a 1080p orbit at supersample 2 (RTX 5080, the frame's GPU
+    time): night 78 -> 53 ms, day 56 -> 52, terminator 49 -> 46, the limb in view 34 -> 37;
+    66-70 dB against the exact frame, 1 level at its 99.99th percentile, at most 7 by day (24
+    at the terminator, a few pixels a frame)."""
 
     air_table: bool = True
     air_u: int = 256
     air_phi: int = 64
     glow_table: bool = True
     glow_u: int = 1024
+    adaptive: bool = True
+    adaptive_levels: float = 2.0
 
     @classmethod
     def of(cls, value):
@@ -190,6 +203,8 @@ class FastRenderer:
         self._moon_wp = {kind: wp.from_torch(t) for kind, t in self._moon.items()}
         self._pick_stub = self._array(torch.zeros(1, dtype=torch.uint8, device=dev),
                                       dtype=wp.uint8)  # fmt: skip
+        self._list_stub = self._array(torch.full((1,), -1, dtype=torch.int32, device=dev))
+        self._orders = {}  # (width, rows) -> _tile_order
         self._views = 0  # the views rendered (a fill is made before the next one)
         self._streams = {}
         self._vec_stub = self._array(torch.zeros((AIR_PARTS * 4, 3), dtype=torch.float32,
@@ -643,13 +658,14 @@ class FastRenderer:
         return stream
 
     def _launch(self, geo, sun_light, moon_light, moon, out, n_out, n_rays, calls, sizes,
-                whole=None, moon_grid=None, kind="view", hidden=None):  # fmt: skip
+                whole=None, moon_grid=None, kind="view", hidden=None, adaptive=False):  # fmt: skip
         """The kernels: whether the Moon's pass is drawn (`moon`; if `moon_grid` = (the
         camera's inverse intrinsics, columns, rows), where EarthRenderer.needs_moon would, on
         the device), the night lights' gate (per call of the reference, or over `whole` = (its
         geometry, its sub-rays): the whole frame) and the radiance (`hidden`: a uint8 tensor
-        of the output pixels left out). Returns fill(need): the radiance of the pixels `need`
-        marks, launched again as it was."""
+        of the output pixels left out; `adaptive`: the adaptive supersampling, see
+        RealtimeOptions). Returns fill(need): the radiance of the pixels `need` marks, launched
+        again as it was (every sub-ray of them)."""
         wp, k = self.wp, self.k
         flag_geo, flag_rays = (geo, n_rays) if whole is None else whole
         stream = self._stream()
@@ -688,17 +704,138 @@ class FastRenderer:
             pick, mode = wp.from_torch(hidden.reshape(-1), dtype=wp.uint8), 1
         if geo.tiled:  # whole blocks of 32 x 8 pixels (kernels.tile_pixel)
             n_out = -(-geo.width // 32) * -(-geo.rows // 8) * 256
-        wp.launch(k.radiance, dim=n_out, inputs=[*inputs, pick, mode, flat], device=self.device,
-                  stream=stream)  # fmt: skip
+        if adaptive:
+            return self._adaptive(inputs, out, n_out, hidden, geo.width, geo.rows, stream)
+        none = [self._list_stub, self._vec_stub, self._vec_stub]
+        wp.launch(k.radiance, dim=n_out, inputs=[*inputs, pick, mode, 0, *none, flat],
+                  device=self.device, stream=stream)  # fmt: skip
 
         def fill(need):
             need = need.reshape(-1).to(torch.uint8).contiguous()
             wp.launch(k.radiance, dim=n_out,
-                      inputs=[*inputs, wp.from_torch(need, dtype=wp.uint8), 2, flat],
+                      inputs=[*inputs, wp.from_torch(need, dtype=wp.uint8), 2, 0, *none, flat],
                       device=self.device, stream=self._stream())  # fmt: skip
 
         fill.keep = (out, table)  # the memory its inputs point to
         return fill
+
+    def _adaptive(self, inputs, out, n_out, hidden, width, rows, stream):
+        """_launch's radiance with the adaptive supersampling (RealtimeOptions): the first and
+        last sub-rays of every pixel, their mean where they agree (_chosen), the pixel's other
+        sub-rays where they do not (the whole pixel's mean, as without it). With `hidden`, the
+        pair is drawn as far as the choice of the pixels shown needs (2 pixels into the hidden
+        ones) and at the white's grid, so that the frame is the whole one's to the bit;
+        fill(need) draws the pairs the choice of `need` needs, then those pixels."""
+        wp, k = self.wp, self.k
+        pool = torch.nn.functional.max_pool2d
+        first, last = torch.empty_like(out), torch.empty_like(out)
+        flat = wp.from_torch(out.view(-1, 3), dtype=wp.vec3)
+        pair = [wp.from_torch(t.view(-1, 3), dtype=wp.vec3) for t in (first, last)]
+        grid = self._white_grid(width, rows)
+        hid = None
+        if hidden is None:
+            drawn = torch.ones((rows, width), dtype=torch.bool, device=out.device)
+            pick, mode = self._pick_stub, 0
+        else:
+            hid = hidden.view(rows, width) != 0
+            near = pool((~hid).float()[None, None], 5, 1, 2)[0, 0] > 0
+            drawn = ~hid | near | grid
+            skip = (~drawn).to(torch.uint8).contiguous()
+            pick, mode = wp.from_torch(skip.view(-1), dtype=wp.uint8), 1
+        wp.launch(k.radiance, dim=n_out, inputs=[*inputs, pick, mode, 1, self._list_stub, *pair,
+                                                 flat], device=self.device, stream=stream)  # fmt: skip
+        white = self._adaptive_white(first, grid)
+        chosen = self._chosen(first, last, white)
+        torch.add(first, last, alpha=1.0, out=out).mul_(0.5)
+        if hid is not None:
+            chosen = chosen & ~hid
+        listed = self._listed(chosen, width, rows)
+        wp.launch(k.radiance, dim=n_out, inputs=[*inputs, self._pick_stub, 0, 2,
+                                                 wp.from_torch(listed), *pair, flat],
+                  device=self.device, stream=stream)  # fmt: skip
+        if hid is not None:
+            out.masked_fill_(hid[..., None], 0.0)
+        state = {"drawn": drawn}
+
+        def fill(need):
+            need = need.reshape(rows, width).to(out.device) != 0
+            stream = self._stream()
+            ring = (pool(need.float()[None, None], 5, 1, 2)[0, 0] > 0) & ~state["drawn"]
+            ring_u8 = ring.to(torch.uint8).contiguous()
+            wp.launch(k.radiance, dim=n_out,
+                      inputs=[*inputs, wp.from_torch(ring_u8.view(-1), dtype=wp.uint8), 2, 1,
+                              self._list_stub, *pair, flat],
+                      device=self.device, stream=stream)  # fmt: skip
+            state["drawn"] = state["drawn"] | ring
+            out.copy_(torch.where(need[..., None], (first + last) * 0.5, out))
+            refine = self._listed(self._chosen(first, last, white) & need, width, rows)
+            wp.launch(k.radiance, dim=n_out, inputs=[*inputs, self._pick_stub, 0, 2,
+                                                     wp.from_torch(refine), *pair, flat],
+                      device=self.device, stream=stream)  # fmt: skip
+
+        fill.keep = (out, first, last, white)  # the memory its inputs point to
+        return fill
+
+    def _tile_order(self, width, rows):
+        """The output pixel of each thread of a tiled launch (kernels.tile_pixel; -1 past the
+        image), int32 on the device; cached per size."""
+        key = (width, rows)
+        order = self._orders.get(key)
+        if order is None:
+            blocks_x = -(-width // 32)
+            t = torch.arange(blocks_x * -(-rows // 8) * 256, device=self.renderer.device)
+            block, w, lane = t // 256, (t % 256) // 32, t % 32
+            row = (block // blocks_x) * 8 + (w // 4) * 4 + lane // 8
+            col = (block % blocks_x) * 32 + (w % 4) * 8 + lane % 8
+            order = torch.where((row < rows) & (col < width), row * width + col, -1)
+            order = self._orders[key] = order.to(torch.int32)
+        return order
+
+    def _white_grid(self, width, rows):
+        """The pixels the adaptive supersampling's white is estimated on: one in WHITE_GRID x
+        WHITE_GRID (drawn whatever is hidden: the same white). Cached per size."""
+        key = ("white", width, rows)
+        grid = self._orders.get(key)
+        if grid is None:
+            grid = torch.zeros((rows, width), dtype=torch.bool, device=self.renderer.device)
+            grid[WHITE_GRID // 2 :: WHITE_GRID, WHITE_GRID // 2 :: WHITE_GRID] = True
+            self._orders[key] = grid
+        return grid
+
+    def _adaptive_white(self, first, grid):
+        """An estimate of the automatic exposure's white (look.meter's: the median of the lit
+        pixels, those above 1 % of the 99.5th percentile, over MID_GREY) from the first
+        sub-rays at the grid's pixels; a device scalar (no host synchronisation)."""
+        from ..look import LUMA, MID_GREY
+
+        lum = first.view(grid.shape + (3,))[grid] @ torch.as_tensor(LUMA, device=first.device)
+        top = torch.quantile(lum, 0.995)
+        lit = torch.where(lum > 1e-2 * top, lum, torch.nan)
+        white = torch.nan_to_num(torch.nanquantile(lit, 0.5), nan=0.0) / MID_GREY
+        return torch.clamp(white, min=1e-30)
+
+    def _chosen(self, first, last, white):
+        """The pixels the adaptive supersampling refines: those whose first and last sub-rays
+        differ by more than `adaptive_levels` levels of 255 in a display of them (their
+        channels over `white`, to the power 1 / 2.4), and their neighbours."""
+        pool = torch.nn.functional.max_pool2d
+
+        def shown(x):
+            return torch.clamp(x / white, 0.0, 1.0).pow(1.0 / 2.4)
+
+        gap = (shown(first) - shown(last)).abs().amax(-1)[None, None]
+        chosen = pool((gap > self.options.adaptive_levels / 255.0).float(), 3, 1, 1)
+        return chosen[0, 0] > 0
+
+    def _listed(self, chosen, width, rows):
+        """kernels.radiance's `listed` for the pixels `chosen`: in the tiled launch's order
+        (neighbours share their reads and branches), then -1; on the device."""
+        order = self._tile_order(width, rows)
+        take = (order >= 0) & chosen.reshape(-1)[torch.clamp(order, min=0).long()]
+        slot = torch.where(take, torch.cumsum(take, 0) - 1, order.numel())
+        listed = torch.full((order.numel() + 1,), -1, dtype=torch.int32, device=chosen.device)
+        listed.scatter_(0, slot, order)
+        return listed[:-1]
 
     # --- the renderer's methods ----------------------------------------------------------------
 
@@ -771,9 +908,12 @@ class FastRenderer:
                 if moon:
                     self._air_tables(1, moon_light, position, ranges)
         self._views += 1
+        # (a whole frame: the white it chooses by is the frame's)
+        adaptive = (self._quality == "realtime" and self.options.adaptive and ss > 1
+                    and rows is None)  # fmt: skip
         self._fill = self._launch(geo, sun_light, moon_light, moon, out,
                                   (last - first) * camera.width, n_sub * width, len(sizes), sizes,
-                                  whole, grid, hidden=hidden)  # fmt: skip
+                                  whole, grid, hidden=hidden, adaptive=adaptive)  # fmt: skip
         return out if as_tensor else out.cpu().numpy()
 
     def render_behind(self, camera, when, hidden, supersample=1, scale=1.0, sun=None,

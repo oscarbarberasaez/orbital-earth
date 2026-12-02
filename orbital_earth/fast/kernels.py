@@ -1788,6 +1788,23 @@ def moon_flag(geo: Geo, inv_k: wp.mat33d, step: int, cols: int, sun: wp.vec3d, m
             flag[0] = 1
 
 
+@wp.func
+def sub_value(geo: Geo, sun_light: Light, moon_light: Light, two: int, air: Air, surf: Surface,
+              cl: Clouds, pt: Patch, flags: wp.array(dtype=int), jitter: wp.array(dtype=float),
+              tid: int, s: int):  # fmt: skip
+    """The radiance of sub-ray `s` of output pixel `tid` (both passes)."""
+    ray, flat, call, sub_row, sub_col = ray_of(geo, tid, s)
+    jit = float(0.0)
+    if geo.hash_jitter != 0:
+        jit = hash_jitter(sub_row, sub_col, geo.seed)
+    elif cl.on != 0:
+        jit = jitter[flat]
+    emit = int(0)
+    if sun_light.has_lights != 0:
+        emit = flags[call]
+    return trace(geo, sun_light, moon_light, two, air, surf, cl, pt, ray, jit, emit)
+
+
 # 64 registers a thread at most (ptxas spills the rest to the cache): 4 blocks of 256 threads per
 # SM of 64 K registers instead of 2 at the 128 it takes by itself, more warps to hide the
 # texture reads' latency; ~13 % off a 1080p frame at supersample 2 (day 63 -> 54 ms, night
@@ -1796,20 +1813,32 @@ def moon_flag(geo: Geo, inv_k: wp.mat33d, step: int, cols: int, sun: wp.vec3d, m
 def radiance(geo: Geo, sun_light: Light, moon_light: Light, moon: wp.array(dtype=int),
              air: Air, surf: Surface, cl: Clouds, pt: Patch, flags: wp.array(dtype=int),
              jitter: wp.array(dtype=float), pick: wp.array(dtype=wp.uint8), pick_mode: int,
-             out: wp.array(dtype=wp.vec3)):  # fmt: skip
+             part: int, listed: wp.array(dtype=int), first: wp.array(dtype=wp.vec3),
+             last: wp.array(dtype=wp.vec3), out: wp.array(dtype=wp.vec3)):  # fmt: skip
     """EarthRenderer.render (or .environment) of one output pixel: the mean of its sub-rays,
     each the sum of the Sun's pass and, if moon[0], the Moon's. `pick_mode` 1: the pixels
     `pick` marks are left out (0: a target hides them); 2: only those are rendered, the others
-    left as they are (the ones of them needed after all)."""
+    left as they are (the ones of them needed after all). `part`, the adaptive supersampling's
+    steps: 0 the whole pixel; 1 its first and last sub-rays alone, into `first` and `last` (0
+    where left out); 2 the pixels `listed` (thread t: pixel listed[t], -1 none), their other
+    sub-rays with those two: the whole pixel's mean, summed in the same order."""
     tid = wp.tid()
-    if geo.tiled != 0:
+    if part == 2:
+        tid = listed[tid]
+        if tid < 0:
+            return
+    elif geo.tiled != 0:
         tid = tile_pixel(geo, tid)
         if tid < 0:
             return
     if pick_mode != 0:
         picked = pick[tid] != wp.uint8(0)
         if pick_mode == 1 and picked:
-            out[tid] = wp.vec3(0.0)
+            if part == 1:
+                first[tid] = wp.vec3(0.0)
+                last[tid] = wp.vec3(0.0)
+            else:
+                out[tid] = wp.vec3(0.0)
             return
         if pick_mode == 2 and not picked:
             return
@@ -1817,19 +1846,26 @@ def radiance(geo: Geo, sun_light: Light, moon_light: Light, moon: wp.array(dtype
     n = 1
     if geo.mode == 0:
         n = geo.ss * geo.ss
+    if part == 1:
+        a = sub_value(geo, sun_light, moon_light, two, air, surf, cl, pt, flags, jitter, tid, 0)
+        b = a
+        if n > 1:
+            b = sub_value(geo, sun_light, moon_light, two, air, surf, cl, pt, flags, jitter, tid,
+                          n - 1)  # fmt: skip
+        first[tid] = a
+        last[tid] = b
+        return
     total = wp.vec3(0.0)
-    for s in range(n):
-        ray, flat, call, sub_row, sub_col = ray_of(geo, tid, s)
-        jit = float(0.0)
-        if geo.hash_jitter != 0:
-            jit = hash_jitter(sub_row, sub_col, geo.seed)
-        elif cl.on != 0:
-            jit = jitter[flat]
-        emit = int(0)
-        if sun_light.has_lights != 0:
-            emit = flags[call]
-        total = total + trace(geo, sun_light, moon_light, two, air, surf, cl, pt, ray, jit,
-                              emit)  # fmt: skip
+    s0 = int(0)
+    if part == 2:
+        s0 = 1
+        total = first[tid]
+    for s in range(s0, n):
+        if part == 2 and s == n - 1:
+            total = total + last[tid]
+        else:
+            total = total + sub_value(geo, sun_light, moon_light, two, air, surf, cl, pt, flags,
+                                      jitter, tid, s)  # fmt: skip
     if n > 1:
         total = total / float(n)
     out[tid] = total
