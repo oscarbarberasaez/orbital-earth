@@ -47,8 +47,8 @@ series) at the same step in Blender (Cycles), Isaac Sim (RTX) and MuJoCo, each l
 and the Earth's light of that step, with the Earth composed in the loop by
 `examples/blender_render_target.py`, `isaac_render_target.py` and `mujoco_render_target.py`.
 Click for a video: a sunrise in orbit in the three engines at their fast settings (rendered at
-1080p, 30 steps a second, shown side by side at a third of it), exposed in
-the loop ([docs/media/engines_sunrise.mp4](docs/media/engines_sunrise.mp4); see
+1080p, a step every 0.77 s of the orbit, shown side by side at a third of that size), exposed
+in the loop ([docs/media/engines_sunrise.mp4](docs/media/engines_sunrise.mp4); see
 [docs/assets.md](docs/assets.md)).*
 
 ## How it works in one paragraph
