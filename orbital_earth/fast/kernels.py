@@ -1788,7 +1788,11 @@ def moon_flag(geo: Geo, inv_k: wp.mat33d, step: int, cols: int, sun: wp.vec3d, m
             flag[0] = 1
 
 
-@wp.kernel
+# 64 registers a thread at most (ptxas spills the rest to the cache): 4 blocks of 256 threads per
+# SM of 64 K registers instead of 2 at the 128 it takes by itself, more warps to hide the
+# texture reads' latency; ~13 % off a 1080p frame at supersample 2 (day 63 -> 54 ms, night
+# 84 -> 75 on an RTX 5080), the same arithmetic (56, 72 or 80 registers: slower)
+@wp.kernel(cuda_max_registers=64)
 def radiance(geo: Geo, sun_light: Light, moon_light: Light, moon: wp.array(dtype=int),
              air: Air, surf: Surface, cl: Clouds, pt: Patch, flags: wp.array(dtype=int),
              jitter: wp.array(dtype=float), pick: wp.array(dtype=wp.uint8), pick_mode: int,
