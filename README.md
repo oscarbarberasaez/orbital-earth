@@ -22,7 +22,8 @@ Its parts:
 
 The renderer works in absolute radiometric units tied to the light of your scene, so the Earth
 and the rendered object share one exposure. On an RTX 5080 it renders a 1080p view in
-~0.25 s with PyTorch, and in ~30 ms with its optional NVIDIA Warp kernel (a video at ~20 fps),
+~0.25 s with PyTorch, and in ~20 ms with its optional NVIDIA Warp kernel (a video at 30–40 fps;
+behind a satellite rendered in Blender, MuJoCo or Isaac Sim, 20–50 ms a composed 1080p step),
 within a GPU memory budget you choose.
 
 [![A whole low orbit in one minute](docs/images/orbit_poster.jpg)](docs/media/orbit_1min_1080p60.mp4)
@@ -38,15 +39,17 @@ lit by the Moon with its cities, the sunrise. Rendered with `examples/render_orb
 | ![Sun glint on the Southern Ocean](docs/images/orbit_glint.jpg) | ![Dusk over eastern Canada](docs/images/orbit_dusk.jpg) |
 | ![Night over North Africa, moonlit, its cities](docs/images/orbit_night.jpg) | ![Sunrise](docs/images/orbit_sunrise.jpg) |
 | ![Hawaii](docs/images/hawaii.jpg) | ![Limb](docs/images/limb.jpg) |
-| ![The disc from 20 000 km](docs/images/disc.jpg) | ![A model of the Jason-3 satellite rendered in Isaac Sim over Europe](docs/images/isaac.jpg) |
-| [![A satellite rendered in Blender over the Earth](docs/images/blender.jpg)](docs/media/blender_demo_720p.mp4) | [![A tumbling satellite simulated in MuJoCo, seen by a chaser](docs/images/mujoco.jpg)](docs/media/mujoco_demo_720p.mp4) |
+| ![The disc from 20 000 km](docs/images/disc.jpg) | [![A model of the Jason-3 satellite rendered in Blender over the Earth](docs/images/blender.jpg)](docs/media/engines_sunrise.mp4) |
+| [![The same model rendered in Isaac Sim](docs/images/isaac.jpg)](docs/media/engines_sunrise.mp4) | [![The same model rendered in MuJoCo](docs/images/mujoco.jpg)](docs/media/engines_sunrise.mp4) |
 
 *Last three: a model of the Jason-3 satellite (NASA/JPL-Caltech's 3D model of the Jason
-series) rendered in Isaac Sim (RTX) over Brittany and the English Channel, with the Earth
-composed in the loop by `examples/isaac_render_target.py`;
-a satellite rendered in Blender (Cycles, with the Earth's light) and a tumbling satellite
-simulated in MuJoCo seen from a chaser closing in along its orbit, both composed over the Earth
-by `examples/compose.py` (click for the videos; see [docs/assets.md](docs/assets.md)).*
+series) at the same step in Blender (Cycles), Isaac Sim (RTX) and MuJoCo, each lit by the Sun
+and the Earth's light of that step, with the Earth composed in the loop by
+`examples/blender_render_target.py`, `isaac_render_target.py` and `mujoco_render_target.py`.
+Click for a video: a sunrise in orbit in the three engines at their fast settings (rendered at
+1080p, 30 steps a second, shown side by side at a third of it), exposed in
+the loop ([docs/media/engines_sunrise.mp4](docs/media/engines_sunrise.mp4); see
+[docs/assets.md](docs/assets.md)).*
 
 ## How it works in one paragraph
 
@@ -267,8 +270,8 @@ assembled (`--tiles <tiles> --backend torch|warp --quality exact|realtime`):
 | backend | nadir | oblique | limb | night | earthshine map 2048 x 1024 |
 |---|---|---|---|---|---|
 | PyTorch | 242 ms | 256 ms | 198 ms | 516 ms | 450 ms |
-| warp, exact | 31 ms | 34 ms | 23 ms | 50 ms | 27 ms |
-| warp, realtime | 25 ms | 28 ms | 19 ms | 35 ms | 27 ms |
+| warp, exact | 20 ms | 22 ms | 16 ms | 33 ms | 21 ms |
+| warp, realtime | 17 ms | 18 ms | 12 ms | 22 ms | 13 ms |
 
 The views are 1920 x 1080 from 420 km over Hawaii: a 50 mm lens straight down (nadir) and
 towards the islands (oblique), a 24 mm lens along the horizon (limb), the oblique view at
@@ -289,8 +292,8 @@ step apart, from the day over North America through the dusk to the night over t
 | renderer | frames per second | median frame | p95 | worst frame |
 |---|---|---|---|---|
 | PyTorch (`--renderer exact`) | 1.9 | 496 ms | 897 ms | 1.50 s |
-| warp, exact (`--renderer fast`) | 21.7 | 42 ms | 69 ms | 0.32 s |
-| warp, realtime (`--renderer fast --quality realtime`) | 27.2 | 28 ms | 61 ms | 0.36–0.40 s |
+| warp, exact (`--renderer fast`) | 31 | 29 ms | 48 ms | 0.32–0.33 s |
+| warp, realtime (`--renderer fast --quality realtime`) | 38–41 | 21 ms | 37–40 ms | 0.44–0.53 s |
 
 The worst frames of the fast renderer wait for a patch whose assembly in its thread has not
 finished when the view leaves the current one.
@@ -322,11 +325,16 @@ from each image it gets back). Every step lights the scene from its own state: t
 ephemeris, eclipsed by the Earth through the air, and the Earth's light made for that place and
 instant by `orbital-earth serve`, a server the engine starts (through WSL on Windows) and
 which works while the engine renders; with `--compose` it also renders the Earth behind every
-frame, sent to it through the pipe (`--compose-scale 0.5` traces a quarter of its rays,
-faster). On an RTX 5080, with the server on the warp backend, a
-MuJoCo step with the Earth composed (all its rays) takes 0.013 s at 720p and 0.023 s at 1080p
-(0.028 s with the tiled product behind); with the PyTorch server the three engines took
-0.3–0.5 s at 720p and 0.4–0.8 s at 1080p (docs/assets.md, §5). Without `--steps`, a scripted
+frame, sent to it through the pipe, and exposes the sequence as a camera would: metered
+continuously through the day, the dusk, the night and the dawn, the white following it with a
+lag (`--compose-scale 0.5` traces a quarter of the Earth's rays: faster, with a limb in steps
+in a video). For sequences near 30 steps a second, `--earth-quality realtime` takes the
+server's realtime Earth, and `--preset iterate` (Blender: EEVEE; Isaac Sim: 2 RTX subframes)
+the engine's fast render; `--preset production` is the reference one. On an RTX 5080 at 1080p,
+with the server on the warp backend and the tiled product behind, through a sunrise in orbit
+(851 steps, a model of Jason-3, the median step): Blender 0.049 s (`iterate`, the 2 × 2 rays
+near the limb), Isaac Sim 0.041 s (`iterate`), MuJoCo 0.024 s; with the PyTorch server the three engines took
+0.4–0.8 s (docs/assets.md, §5). Without `--steps`, a scripted
 orbit with a tumbling target and an approaching camera stands in for a simulation:
 
 ```

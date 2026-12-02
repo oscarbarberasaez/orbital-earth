@@ -33,7 +33,7 @@ composed in the loop instead.
 | assets | glTF/GLB, OBJ, FBX, STL, USD, Alembic, .blend | MJCF (with its meshes), OBJ, STL | USD |
 | earthshine | world shader, exact (±0.4 %) | 7 lights + ambient fitted to each map (worst panel 8 %) | dome light (±2.5 %, RTX's diffuse; 8–14 % at sunset) |
 | output | linear float, EXR | 8 bits, linear (a gain per frame in the shadow) + depth | half float, `HdrColor` (a gain per frame in the shadow) |
-| time per step, 720p / 1080p, the Earth composed in the loop (RTX 5080, see §5) | 0.30 / 0.42 s (32 samples, denoised on the GPU) | 0.013 / 0.023 s (2 × 2 supersampled; colour, depth, segmentation) | 1080p: 0.044 s (`--preset iterate`, 2 RTX subframes), 0.10 s (`production`, 16) |
+| time per step, 720p / 1080p, the Earth composed in the loop (RTX 5080, see §5) | 1080p: 0.025–0.030 s (`--preset iterate --earth-quality realtime`, EEVEE), 0.34 s (`production`, Cycles at 128 samples) | 0.013 / 0.023 s (2 × 2 supersampled; colour, depth, segmentation) | 1080p: 0.044 s (`--preset iterate`, 2 RTX subframes), 0.10 s (`production`, 16) |
 
 ## 1. Steps: the simulation sends, the engine renders
 
@@ -471,8 +471,8 @@ one ray elsewhere: those pixels as 2 × 2 everywhere to the bit, the others as 1
 Jason-3 at 20–30 m at 30 steps a second, 1080p, `--preset iterate`, a pass with the limb across
 the frame (23 % of its pixels supersampled) 68 → 45 ms a step, against 2 × 2 everywhere 45.4 dB
 (1 ray: 34.9 dB), at most 76 levels of 255 away (126) and a quarter of 1 ray's flicker; with no
-limb in view it is 1 ray (by day 93 → 31 ms, 49.4 dB, at most 52 levels away). A 1080p
-composition takes ~0.21 s at 0.5 and ~0.44 s at 1. In a Python with PyTorch the same is `EarthRenderer.render(camera, utc,
+limb in view it is 1 ray (by day 93 → 31 ms, 49.4 dB, at most 52 levels away). With the PyTorch
+server a 1080p composition takes ~0.21 s at 0.5 and ~0.44 s at 1. In a Python with PyTorch the same is `EarthRenderer.render(camera, utc,
 scale=0.5)` and `composite_hdr`, with `Camera.from_usd(world_from_camera, K, width, height,
 world_to_ecef)`.
 
