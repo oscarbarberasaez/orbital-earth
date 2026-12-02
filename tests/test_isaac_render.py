@@ -86,10 +86,13 @@ def alpha_box(rgba):
 
 
 @pytest.mark.parametrize("options", [
-    ["--capture", "replicator", "--subframes", "4", "--capture-steps", "1"],
-    ["--capture", "replicator", "--subframes", "1", "--capture-steps", "auto"],
-    ["--preset", "iterate"],
-    ["--subframes", "1"]], ids=["replicator-4", "replicator-1", "iterate", "direct-1"])
+    ["--preset", "production", "--capture", "replicator", "--subframes", "4",
+     "--capture-steps", "1"],
+    ["--preset", "production", "--capture", "replicator", "--subframes", "1",
+     "--capture-steps", "auto"],
+    [],
+    ["--preset", "production", "--subframes", "1"]],
+    ids=["replicator-4", "replicator-1", "iterate", "direct-1"])
 def test_each_capture_gives_the_steps_own_frame(tmp_path, options):
     """Replicator at 4 subframes, one update a capture, forced; at 1 (where DLSS's frame lagged
     on some steps) its default, with each frame checked against the projected bounds and taken
@@ -113,7 +116,7 @@ def test_each_capture_gives_the_steps_own_frame(tmp_path, options):
     if "replicator" not in options:
         assert capture["path"] == "direct"
         assert capture["latency"] == 2, capture  # Isaac's zero-delay settings
-    if "--preset" in options:
+    if not options:  # the default preset: iterate
         assert capture["preset"] == "iterate" and capture["subframes"] == 2
     steps = [Step.from_dict(d, i) for i, d in enumerate(raw)]
     own, previous = [], []

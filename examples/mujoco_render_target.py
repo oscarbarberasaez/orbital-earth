@@ -23,8 +23,9 @@ also renders the Earth behind every frame (the camera look, an automatic exposur
 the sequence): the image the loop would see. MuJoCo's rasteriser is linear in the light and 8
 bits deep: in the Earth's shadow every light of the step is raised by a gain that brings its
 brightest face back to --sun-diffuse (recorded per frame as `gain`; the composition divides by
-it). --preset iterate (the reference configuration) asks the server for its realtime Earth
-(--earth-quality realtime: approximate, faster); --preset production for the exact one.
+it). --preset iterate (the default, the reference configuration) asks the server for its
+realtime Earth (--earth-quality realtime: approximate, faster); --preset production for the
+exact one.
 
 For each step the run folder gets the linear colour and alpha (<name>.npy, 2x2 supersampled by
 default, the alpha from the segmentation), the depth (<name>-depth.npy, metres along the view,
@@ -96,8 +97,9 @@ parser.add_argument("--server-vram", type=float, default=8.0,
                     "(without a bound it takes what is free and the engine falls back slowly)")
 # the settings as a whole, as the Blender and Isaac examples' (each still overridden by its option)
 PRESETS = {"iterate": {"earth_quality": "realtime"}, "production": {"earth_quality": "exact"}}
-parser.add_argument("--preset", choices=tuple(PRESETS),
-                    help="iterate (the reference configuration: the server's realtime Earth) "
+parser.add_argument("--preset", choices=tuple(PRESETS), default="iterate",
+                    help="iterate (the default, the reference configuration: the server's "
+                    "realtime Earth, the exact one where it has no warp backend) "
                     "or production (the exact Earth)")
 parser.add_argument("--earth-quality", choices=("exact", "realtime"), default="exact",
                     help="the server's estimator of the Earth (its warp backend): exact, or "
@@ -530,9 +532,7 @@ class FastRender:
 
 
 def main():
-    preset = parser.parse_known_args()[0].preset
-    if preset:
-        parser.set_defaults(**PRESETS[preset])
+    parser.set_defaults(**PRESETS[parser.parse_known_args()[0].preset])
     a = parser.parse_args()
     if a.drop_raw and not a.compose:
         parser.error("--drop-raw keeps only the composed images: it needs --compose")

@@ -66,8 +66,9 @@ render, ~3 x faster at 1080p; its render, through an EXR, with --eevee-render).
 
 --preset sets these as a whole (each still overridden by its own option). Measured at 1920 x
 1080 over the tiled Earth, Jason-3 along 90 steps in sunlight, the median step (the satellite's
-PSNR against Cycles at 128 samples, in sunlight and eclipse): production, the defaults, ~0.27 s;
-iterate, EEVEE drawn off screen at 4 samples in the target's box, ~35 ms (29, 37 dB; it also
+PSNR against Cycles at 128 samples, in sunlight and eclipse): production, ~0.27 s; iterate
+(the default, the reference configuration), EEVEE drawn off screen at 4 samples in the
+target's box, ~35 ms (29, 37 dB; it also
 takes the server's realtime Earth, as --earth-quality realtime: ~26 ms by day), the
 Earth's server then the slower of the two (its slow steps the step's 90th percentile, ~70 ms).
 
@@ -208,15 +209,14 @@ PRESETS = {"iterate": {"engine": "eevee", "samples": 4, "render_box": True,
            "production": {"engine": "cycles", "samples": 128, "denoiser": "optix",
                           "render_box": False, "render_scale": 1.0,
                           "earth_quality": "exact"}}  # fmt: skip
-parser.add_argument("--preset", choices=PRESETS,
-                    help="iterate: fast, approximate (EEVEE drawn off screen, 4 samples, the "
-                    "target's box alone, the server's realtime Earth); production: the defaults "
-                    "(Cycles, 128 samples, OptiX's denoiser, the whole frame, the exact Earth). "
-                    "See above")
+parser.add_argument("--preset", choices=PRESETS, default="iterate",
+                    help="iterate (the default, the reference configuration): fast, approximate "
+                    "(EEVEE drawn off screen, 4 samples, the target's box alone, the server's "
+                    "realtime Earth); production: Cycles, 128 samples, OptiX's denoiser, the "
+                    "whole frame, the exact Earth. See above")
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 preset = parser.parse_known_args(argv)[0].preset
-if preset:
-    parser.set_defaults(**PRESETS[preset])
+parser.set_defaults(**PRESETS[preset])
 args = parser.parse_args(argv)
 if args.drop_raw and not args.compose:
     parser.error("--drop-raw keeps only the composed images: it needs --compose")

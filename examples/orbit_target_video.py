@@ -194,6 +194,7 @@ def main():
     command = [a.blender, "-b", "--factory-startup", "--python",
                str(ROOT / "examples" / "blender_render_target.py"), "--",
                "--output", str(out), "--steps", str(steps_path), "--resume",
+               "--preset", "production",
                "--asset", str(a.asset), "--asset-scale", str(a.asset_scale),
                "--asset-rotation", *(str(x) for x in a.asset_rotation),
                "--width", str(shot["width"]), "--height", str(shot["height"]),

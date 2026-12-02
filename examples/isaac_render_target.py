@@ -55,9 +55,9 @@ PRESETS = {"iterate": {"subframes": 2, "spp": 4, "earth_quality": "realtime"},
 parser = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--output", type=Path, required=True)
-parser.add_argument("--preset", choices=tuple(PRESETS),
-                    help="defaults for a use (any option given wins): iterate (to iterate on a "
-                    "loop: " + ", ".join(f"--{k.replace('_', '-')} {v}"
+parser.add_argument("--preset", choices=tuple(PRESETS), default="iterate",
+                    help="defaults for a use (any option given wins): iterate (the default, the "
+                    "reference configuration: " + ", ".join(f"--{k.replace('_', '-')} {v}"
                                           for k, v in PRESETS["iterate"].items())
                     + ", and --drop-raw with --compose) or production (the frames to keep: "
                     + ", ".join(f"--{k.replace('_', '-')} {v}"
@@ -156,8 +156,7 @@ parser.add_argument("--timing", action="store_true",
 parser.add_argument("--max-gain", type=float, default=1e8,
                     help="the largest gain on a step's lights in the Earth's shadow (1: none)")
 preset = parser.parse_known_args()[0].preset
-if preset:
-    parser.set_defaults(**PRESETS[preset])
+parser.set_defaults(**PRESETS[preset])
 args = parser.parse_args()
 if args.drop_raw is None:  # iterate: the composed images alone, when there are some
     args.drop_raw = preset == "iterate" and args.compose
