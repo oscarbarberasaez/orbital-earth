@@ -20,7 +20,9 @@ Requests ("op"):
   look and an automatic exposure that follows the sequence (sequence: a name, dt: s since its
   last frame). Each frame is metered with `look.sequence_white` (`EarthRenderer.sequence_white`:
   the ground's light, from the night's floor to the sunlit Earth's exposure and a band around
-  it, and the target kept unburnt where the Earth is dark), continuous through the terminator,
+  it, the arc of the air lit beyond the limb kept unburnt through the twilight, the target
+  counted by its share of the Earth seen), continuous through the terminator and one way
+  through a dawn or a dusk,
   and the exposure (log2 of the white) follows it with `look.follow_exposure`: a time
   constant of max(lag, lag_steps x dt), lag_steps_up when it rises (defaults 0.3 s, 6 and 2
   steps: a camera's 0.3 s at 30 steps a second, a few steps in a time-lapse whose steps are
@@ -34,7 +36,8 @@ Requests ("op"):
     "sequence", whose rules switch at the terminator (jumps of several EV in a frame);
   - "lag" (s), "lag_steps", "lag_steps_up": the follower's time constants (0: no following);
   - "metering": {name: value} passed to `look.sequence_white` (e.g. "open_ev": the EV the
-    exposure opens by day at most beyond the sunlit Earth's, 1.0; "target_fade", "level");
+    exposure opens by day at most beyond the sunlit Earth's, 1.0; "level", "highlight",
+    "target_share");
 
   - "bbox": [x0, y0, x1, y1] (pixels, the ends excluded): the bytes are that box of the frame
     alone, the rest of the frame is the Earth (no bytes at all: the Earth alone);

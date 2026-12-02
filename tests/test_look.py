@@ -312,13 +312,66 @@ def test_a_live_sequence_exposure_follows_the_light_by_day():
     assert earth_white(np.repeat(sea[:, None], 3, 1), 1.0) == pytest.approx(0.02 / MID_GREY)
     assert look.sequence_white(overcast, 1.0) == pytest.approx(METER_CAP * day)
     assert look.sequence_white(sea, 1.0, open_ev=0.5) == pytest.approx(day * 2.0**-0.5)
-    # a sunlit target over the night Earth sets it (not burnt); by day the Earth does
-    night = np.full(1000, 1e-7, np.float32)  # under the night's floor: no daylight in it
-    target = np.full(200, 0.5, np.float32)
-    assert look.sequence_white(night, 0.0, target) == pytest.approx(0.5 / TARGET_LEVEL)
+    # under the night's floor: the night's white; a bright cloud's 0.5 % by day changes nothing
+    # (the Earth's highlights rule stays under the band's bottom by day)
+    night = np.full(1000, 1e-7, np.float32)
     assert look.sequence_white(night, 0.0) == pytest.approx(look.SEQUENCE_NIGHT_WHITE)
+    clouds = sea.copy()
+    clouds[:8] = 0.9
+    assert look.sequence_white(clouds, 1.0) == pytest.approx(day * 2.0**-look.SEQUENCE_OPEN)
+    # a sunlit target: alone (no Earth seen) or covering SEQUENCE_TARGET_SHARE of the Earth
+    # seen it sets the exposure (not burnt); a small one moves it by its share of the way; by
+    # day the Earth sets it
+    target = np.full(200, 0.5, np.float32)
+    bound = math.log2(0.5 / TARGET_LEVEL)
+    floor = math.log2(look.SEQUENCE_NIGHT_WHITE)
+    assert look.sequence_white(night[:0], 0.0, target) == pytest.approx(0.5 / TARGET_LEVEL)
+    assert look.sequence_white(night[:600], 0.0, target) == pytest.approx(0.5 / TARGET_LEVEL)
+    share = 200 / 1200 / look.SEQUENCE_TARGET_SHARE
+    assert math.log2(look.sequence_white(night, 0.0, target)) == pytest.approx(
+        floor + share * (bound - floor))  # fmt: skip
     assert look.sequence_white(sea, 1.0, target) == pytest.approx(day * 2.0**-look.SEQUENCE_OPEN)
     assert look.sequence_white(np.zeros(5, np.float32), 0.0, target[:5]) is None  # too few
+
+
+def test_a_live_sequence_exposure_goes_one_way_through_an_orbital_dawn():
+    from orbital_earth import look
+
+    # an orbital dawn as the server sees it: the arc of the air lit beyond the limb (600 px)
+    # brightening from the night to the day's brightness while the ground below (4000 px)
+    # is night; then the Sun reaching a small target (60 px, 1.3 % of the Earth seen) at
+    # once; then the terminator crossing the ground, the mean Sun cosine growing with it
+    rng = np.random.default_rng(0)
+    x = np.linspace(0, 1, 4000)
+    texture = rng.uniform(0.6, 1.4, x.size).astype(np.float32)
+    glow = rng.uniform(0.3, 1.0, 600).astype(np.float32)
+    whites, arcs, target_lit = [], [], 150
+    for k in range(400):
+        a = min(k / 150, 1.0)  # the arc's way from the night to the day
+        edge = -0.2 + 1.2 * max(k - 200, 0) / 200  # the terminator's way over the ground
+        s = np.clip((edge - x) / 0.15, 0, 1)
+        ground = (1e-7 * (0.3 / 1e-7) ** s * texture).astype(np.float32)
+        air = (glow * 1e-7 * (0.6 / 1e-7) ** a).astype(np.float32)
+        target = np.full(60, 1.0 if k >= target_lit else 1e-9, np.float32)
+        ev = math.log2(look.sequence_white(ground, 0.3 * float(s.mean()), target, air=air))
+        whites.append(ev)
+        arcs.append(float(np.percentile(np.concatenate([ground, air]), 99.5)))
+    ev = np.array(whites)
+    assert ev[-1] - ev[0] > 15  # from the night to the day
+    # the white only rises (the image never goes dark and comes back), frame by frame by
+    # less than 0.4 EV; the Sun reaching the small target moves it by 5 % of the way to its
+    # exposure, under 0.2 EV (the target burns, the Earth does not go dark). It falls back by under 0.2 EV once, late,
+    # as the band takes over from the arc and the target, while the ground brightens 20 EV
+    assert (np.maximum.accumulate(ev[:300]) - ev[:300]).max() < 1e-6
+    assert (np.maximum.accumulate(ev) - ev).max() < 0.2
+    assert np.abs(np.diff(ev)).max() < 0.4
+    assert ev[target_lit] - ev[target_lit - 1] < 0.2
+    # the arc is not burnt: its brightest 0.5 % stay under SEQUENCE_LEVEL times the white
+    # until the white reaches the day's band at the lowest Sun
+    top = math.log2(METER_CAP * sun_white(look.MIN_SUN_COSINE))
+    below = ev < top - 1e-6
+    assert below[:120].all()
+    assert (np.log2(arcs)[below] - ev[below] <= math.log2(look.SEQUENCE_LEVEL) + 1e-6).all()
 
 
 def test_a_live_sequence_exposure_moves_by_steps_in_a_time_lapse():

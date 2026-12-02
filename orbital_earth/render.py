@@ -803,7 +803,8 @@ class EarthRenderer:
         its keywords), or None with nothing to meter on: metered on a grid of every
         `stride`-th pixel (about 480 x 270 of them at most), split into the ground (the
         pixels whose ray meets the Earth, the target's, `alpha` > 0.5, left out) with its
-        mean Sun cosine and the target."""
+        mean Sun cosine, the air beyond it (the rays through the atmosphere, below its top,
+        that miss the Earth: the limb's glow) and the target."""
         from ._core import pixel_rays
 
         rgb = torch.as_tensor(radiance)
@@ -824,12 +825,15 @@ class EarthRenderer:
                           u.reshape(-1), v.reshape(-1))  # fmt: skip
         hit, d = ray_sphere(origin, rays)
         ground = hit & ~target
+        air, _ = ray_sphere(origin, rays, EARTH_RADIUS + self.atmosphere.top)
+        air = air & ~hit & ~target
         p = origin + d[:, None] * rays
         cosine = ((p / torch.linalg.norm(p, dim=1, keepdim=True)) @ view["sun"].to(dev))
         n = int(ground.sum())
         mean_cosine = float(cosine[ground].clamp(min=0).mean()) if n else 0.0
         return look.sequence_white(luminance[ground], mean_cosine, luminance[target],
-                                   self.camera_model.k_luminance, **settings)  # fmt: skip
+                                   self.camera_model.k_luminance, luminance[air],
+                                   **settings)  # fmt: skip
 
     def to_srgb(self, radiance, camera, when, alpha=None, white=None, exposure=1.0,
                 toe=look.TOE, blur=0.0, sun=None, settings=None):  # fmt: skip
