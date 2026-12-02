@@ -328,9 +328,9 @@ which works while the engine renders; with `--compose` it also renders the Earth
 frame, sent to it through the pipe, and exposes the sequence as a camera would: metered
 continuously through the day, the dusk, the night and the dawn, the white following it with a
 lag (`--compose-scale 0.5` traces a quarter of the Earth's rays: faster, with a limb in steps
-in a video). For sequences near 30 steps a second, `--earth-quality realtime` takes the
-server's realtime Earth, and `--preset iterate` (Blender: EEVEE; Isaac Sim: 2 RTX subframes)
-the engine's fast render; `--preset production` is the reference one. On an RTX 5080 at 1080p,
+in a video). For sequences near 30 steps a second, `--preset iterate` takes the engine's fast
+render (Blender: EEVEE; Isaac Sim: 2 RTX subframes) and the server's realtime Earth
+(`--earth-quality realtime`, which MuJoCo's example takes too); `--preset production` is the reference one. On an RTX 5080 at 1080p,
 with the server on the warp backend and the tiled product behind, through a sunrise in orbit
 (851 steps, a model of Jason-3, the median step): Blender 0.049 s (`iterate`, the 2 × 2 rays
 near the limb), Isaac Sim 0.041 s (`iterate`), MuJoCo 0.024 s; with the PyTorch server the three engines took

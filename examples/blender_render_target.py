@@ -67,7 +67,8 @@ render, ~3 x faster at 1080p; its render, through an EXR, with --eevee-render).
 --preset sets these as a whole (each still overridden by its own option). Measured at 1920 x
 1080 over the tiled Earth, Jason-3 along 90 steps in sunlight, the median step (the satellite's
 PSNR against Cycles at 128 samples, in sunlight and eclipse): production, the defaults, ~0.27 s;
-iterate, EEVEE drawn off screen at 4 samples in the target's box, ~35 ms (29, 37 dB), the
+iterate, EEVEE drawn off screen at 4 samples in the target's box, ~35 ms (29, 37 dB; it also
+takes the server's realtime Earth, as --earth-quality realtime: ~26 ms by day), the
 Earth's server then the slower of the two (its slow steps the step's 90th percentile, ~70 ms).
 
     blender -b --python examples/blender_render_target.py -- --output runs/blender-demo \
@@ -202,13 +203,16 @@ parser.add_argument("--eevee-render", action="store_true",
 parser.add_argument("--cpu", action="store_true",
                     help="render and denoise on the CPU (the GPU left alone)")
 # the render's settings as a whole (each still overridden by its own option)
-PRESETS = {"iterate": {"engine": "eevee", "samples": 4, "render_box": True},
+PRESETS = {"iterate": {"engine": "eevee", "samples": 4, "render_box": True,
+                       "earth_quality": "realtime"},
            "production": {"engine": "cycles", "samples": 128, "denoiser": "optix",
-                          "render_box": False, "render_scale": 1.0}}  # fmt: skip
+                          "render_box": False, "render_scale": 1.0,
+                          "earth_quality": "exact"}}  # fmt: skip
 parser.add_argument("--preset", choices=PRESETS,
                     help="iterate: fast, approximate (EEVEE drawn off screen, 4 samples, the "
-                    "target's box alone); production: the defaults (Cycles, 128 samples, OptiX's "
-                    "denoiser, the whole frame). See above")
+                    "target's box alone, the server's realtime Earth); production: the defaults "
+                    "(Cycles, 128 samples, OptiX's denoiser, the whole frame, the exact Earth). "
+                    "See above")
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 preset = parser.parse_known_args(argv)[0].preset
 if preset:

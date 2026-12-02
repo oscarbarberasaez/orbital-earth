@@ -33,7 +33,7 @@ composed in the loop instead.
 | assets | glTF/GLB, OBJ, FBX, STL, USD, Alembic, .blend | MJCF (with its meshes), OBJ, STL | USD |
 | earthshine | world shader, exact (±0.4 %) | 7 lights + ambient fitted to each map (worst panel 8 %) | dome light (±2.5 %, RTX's diffuse; 8–14 % at sunset) |
 | output | linear float, EXR | 8 bits, linear (a gain per frame in the shadow) + depth | half float, `HdrColor` (a gain per frame in the shadow) |
-| time per step, 720p / 1080p, the Earth composed in the loop (RTX 5080, see §5) | 1080p: 0.025–0.030 s (`--preset iterate --earth-quality realtime`, EEVEE), 0.34 s (`production`, Cycles at 128 samples) | 0.013 / 0.023 s (2 × 2 supersampled; colour, depth, segmentation) | 1080p: 0.044 s (`--preset iterate`, 2 RTX subframes), 0.10 s (`production`, 16) |
+| time per step, 720p / 1080p, the Earth composed in the loop (RTX 5080, see §5) | 1080p: 0.025–0.030 s (`--preset iterate`, EEVEE and the realtime Earth), 0.34 s (`production`, Cycles at 128 samples) | 0.013 / 0.023 s (2 × 2 supersampled; colour, depth, segmentation) | 1080p: 0.044 s (`--preset iterate`, 2 RTX subframes), 0.10 s (`production`, 16) |
 
 ## 1. Steps: the simulation sends, the engine renders
 
@@ -238,7 +238,8 @@ Cycles is asked for no copy of the frame before denoising (Blender's "Noisy Imag
 stage's time (ms) to the answers.
 
 `--preset` sets the render as a whole (each setting still overridden by its own option):
-`production` is the defaults (Cycles, 128 samples, OptiX's denoiser on an OptiX GPU), `iterate`
+`production` is the defaults (Cycles, 128 samples, OptiX's denoiser on an OptiX GPU, the exact
+Earth), `iterate` the server's realtime Earth (`--earth-quality realtime`) and
 EEVEE drawn off screen, 4 samples, the target's box alone. Measured at 1920 x 1080 over the
 tiled Earth (`--tiles`), `--drop-raw`, on an RTX 5080: the step from the Earth's request to the
 composed answer, median and 90th percentile over 22 steps of one sequence; the satellite's PSNR
