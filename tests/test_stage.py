@@ -78,6 +78,104 @@ def test_the_hdr_reader_reads_what_opencv_writes(tmp_path):
     assert (np.abs(back - image) <= image.max(axis=2, keepdims=True) / 64).all()
 
 
+def _old_run_json(writer):
+    """run.json as RunWriter wrote it in full after every frame (orbital-earth 1.0.0)."""
+    run = {"engine": writer.engine, "width": writer.width, "height": writer.height,
+           "K": np.asarray(writer.K).tolist(),
+           "world_to_ecef": writer.frame.world_to_ecef.tolist(),
+           "k_rgb": [float(x) for x in writer.k_rgb], "frames": writer.frames, **writer.extra}
+    old = writer.folder / "old.json"
+    old.write_text(json.dumps(run, indent=1), encoding="utf-8")
+    return old.read_bytes()
+
+
+def _frames(n, start=0):
+    from orbital_earth.stage import look_at_gl
+
+    rng = np.random.default_rng(start)
+    when = as_utc("2026-09-22T22:20:00Z")
+    orbit = _moving_frame(when)
+    for i in range(start, start + n):
+        utc = when + timedelta(seconds=0.1 * i)
+        pose = look_at_gl(rng.normal(size=3) * 10, (0.0, 0.0, 0.0))
+        rgba = rng.random((6, 8, 4), dtype=np.float32)
+        yield f"frame{i:04d}", utc, pose, rgba, orbit(utc)
+
+
+def test_run_json_is_complete_after_every_frame_and_the_same_bytes_as_before(tmp_path):
+    from orbital_earth.stage import RunWriter
+
+    K = np.array([[10.0, 0, 4], [0, 10.0, 3], [0, 0, 1]])
+    frame0 = StageFrame.enu(21.0, -157.5, 420e3)
+    writer = RunWriter(tmp_path, 8, 6, K, frame0, engine="test", k_rgb=[0.7, 0.8, 0.9],
+                       extra={"mujoco": "4.0.1", "asset": "built-in"})  # fmt: skip
+    path = tmp_path / "run.json"
+    for i, (name, utc, pose, rgba, frame) in enumerate(_frames(12)):
+        writer.add(name, utc, pose, rgba, frame=frame if i % 2 else None, gain=1.5 * i,
+                   earthshine=None if i % 3 else f"env{i}.hdr", nested={"a": [1, {"b": i}]})
+        assert path.read_bytes() == _old_run_json(writer)  # an interrupted run: complete
+        assert np.array_equal(np.load(tmp_path / f"{name}.npy"), rgba)
+        if i == 5:  # the extra changed mid-run: written whole again
+            writer.extra["provenance"] = {"argv": ["x"], "started": "now"}
+    # frames replaced (a resumed run), then more added
+    writer.frames = list(writer.frames[:4])
+    for name, utc, pose, rgba, _ in _frames(3, start=20):
+        writer.add(name, utc, pose, rgba)
+        assert path.read_bytes() == _old_run_json(writer)
+    # run.json changed by someone else: written whole, not appended to a stranger's file
+    path.write_text(json.dumps({"x": 1}), encoding="utf-8")
+    name, utc, pose, rgba, frame = next(_frames(1, start=40))
+    writer.add(name, utc, pose, rgba)
+    assert path.read_bytes() == _old_run_json(writer)
+    writer.frames.sort(key=lambda f: f["name"], reverse=True)
+    writer.save()
+    assert path.read_bytes() == _old_run_json(writer)
+    assert len(json.loads(path.read_text(encoding="utf-8"))["frames"]) == 8
+
+
+def test_frames_written_in_the_background_are_the_same_files(tmp_path):
+    from orbital_earth.stage import RunWriter
+
+    K = np.eye(3)
+    frame0 = StageFrame.enu(0.0, 0.0, 400e3)
+    sync = RunWriter(tmp_path / "sync", 8, 6, K, frame0, engine="test")
+    background = RunWriter(tmp_path / "bg", 8, 6, K, frame0, engine="test", background=True)
+    for name, utc, pose, rgba, frame in _frames(20):
+        sync.add(name, utc, pose, rgba, frame=frame)
+        background.add(name, utc, pose, rgba, frame=frame)
+        background.wait(name)  # this frame's file is on disk
+        assert (tmp_path / "bg" / f"{name}.npy").read_bytes() == (
+            tmp_path / "sync" / f"{name}.npy").read_bytes()
+    for name, utc, pose, rgba, _ in _frames(10, start=20):  # not waited for
+        sync.add(name, utc, pose, rgba)
+        background.add(name, utc, pose, rgba)
+    background.close()
+    for f in (tmp_path / "sync").iterdir():
+        assert (tmp_path / "bg" / f.name).read_bytes() == f.read_bytes(), f.name
+    # a frame that cannot be written: its error at the wait
+    name, utc, pose, rgba, frame = next(_frames(1, start=50))
+    background.add("no-such-folder/f", utc, pose, rgba)
+    with pytest.raises(OSError):
+        background.close()
+
+
+def test_a_run_of_entries_alone_has_the_same_run_json_and_no_arrays(tmp_path):
+    from orbital_earth.stage import RunWriter
+
+    K = np.eye(3)
+    frame0 = StageFrame.enu(0.0, 0.0, 400e3)
+    full = RunWriter(tmp_path / "full", 8, 6, K, frame0, engine="test")
+    alone = RunWriter(tmp_path / "alone", 8, 6, K, frame0, engine="test", background=True,
+                      arrays=False)  # fmt: skip
+    for i, (name, utc, pose, rgba, frame) in enumerate(_frames(8)):
+        full.add(name, utc, pose, rgba, frame=frame, gain=float(i))
+        alone.add(name, utc, pose, None if i % 2 else rgba, frame=frame, gain=float(i))
+        assert (tmp_path / "alone" / "run.json").read_bytes() == (
+            tmp_path / "full" / "run.json").read_bytes()
+    alone.close()
+    assert [f.name for f in (tmp_path / "alone").iterdir()] == ["run.json"]
+
+
 def test_the_circular_orbit_keeps_its_radius_and_closes_after_a_period():
     from orbital_earth.constants import GM
     from orbital_earth.frames import eci_to_ecef, geodetic_to_ecef

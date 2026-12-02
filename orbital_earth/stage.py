@@ -40,7 +40,9 @@ for (`environment_offset`); for a run that moves or lasts, a *series* of maps fo
    in time (`EnvironmentSeries.at`).
 """
 
+import contextlib
 import json
+import os
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
@@ -253,9 +255,19 @@ def look_at_gl(eye, target, up=(0.0, 0.0, 1.0)):
     return m
 
 
+_FRAMES_MARK = "orbital-earth: the frames' entries"
+
+
 @dataclass
 class RunWriter:
-    """Writes a run folder (see the module docstring) frame by frame."""
+    """Writes a run folder (see the module docstring) frame by frame. run.json is complete
+    after every frame: each frame's entry is written in place before the file's end (the same
+    bytes as writing it all again, in a time that does not grow with the run), the whole file
+    again only when something before the entries changed (`extra`, `frames` replaced, the file
+    changed by someone else). `background`: each frame's .npy written in a worker thread
+    (the same file; `wait` for it before reading it, `close` at the end); the array given to
+    `add` is then kept until written: do not write into it. `arrays` False: run.json's entries
+    alone, no .npy (a run whose composed images are kept instead; `add`'s rgba unused)."""
 
     folder: Path
     width: int
@@ -266,30 +278,138 @@ class RunWriter:
     k_rgb: list = field(default_factory=lambda: [1.0, 1.0, 1.0])
     extra: dict = field(default_factory=dict)
     frames: list = field(default_factory=list)
+    background: bool = False
+    arrays: bool = True
 
     def __post_init__(self):
         self.folder = Path(self.folder)
         self.folder.mkdir(parents=True, exist_ok=True)
+        self._pool, self._writes = None, {}  # frame name -> its .npy's future
+        self._disk = None  # what run.json holds: (frames list, count, head, tail, bytes)
+        self._file = None  # run.json, kept open between frames
 
-    def add(self, name, utc, world_from_camera, rgba, frame=None, **extra):
-        """A frame: its linear radiance and alpha (H x W x 4; not premultiplied); `frame`: the
-        stage's StageFrame at this frame when it moves (else the run's); `extra`: more of the
-        frame's entry (JSON values)."""
-        rgba = np.asarray(rgba, np.float32)
-        if rgba.shape != (self.height, self.width, 4):
-            raise ValueError(f"frame {name}: {rgba.shape}, not ({self.height}, {self.width}, 4)")
-        np.save(self.folder / f"{name}.npy", rgba)
+    def add(self, name, utc, world_from_camera, rgba=None, frame=None, **extra):
+        """A frame: its linear radiance and alpha (H x W x 4; not premultiplied; unused without
+        `arrays`); `frame`: the stage's StageFrame at this frame when it moves (else the run's);
+        `extra`: more of the frame's entry (JSON values)."""
+        if self.arrays:
+            rgba = np.asarray(rgba, np.float32)
+            if rgba.shape != (self.height, self.width, 4):
+                raise ValueError(
+                    f"frame {name}: {rgba.shape}, not ({self.height}, {self.width}, 4)")
+            path = self.folder / f"{name}.npy"
+            if not self.background:
+                np.save(path, rgba)
         entry = {"name": name, "utc": str(utc),
                  "world_from_camera": np.asarray(world_from_camera).tolist(), **extra}
         if frame is not None:
             entry["world_to_ecef"] = frame.world_to_ecef.tolist()
         self.frames.append(entry)
-        self.save()
+        self._append(entry)
+        # after run.json: its few bytes not queued behind the frame's
+        if self.arrays and self.background:
+            self._check_writes()
+            if self._pool is None:
+                from concurrent.futures import ThreadPoolExecutor
+
+                self._pool = ThreadPoolExecutor(2, thread_name_prefix="run-writer")
+            self.wait(name)  # (the same name again: in order)
+            self._writes[name] = self._pool.submit(np.save, path, rgba)
+
+    def wait(self, name=None):
+        """Wait for the .npy of frame `name` (default: of every frame) being written in the
+        background; its error, if it failed."""
+        names = list(self._writes) if name is None else [name]
+        for n in names:
+            future = self._writes.pop(n, None)
+            if future is not None:
+                future.result()
+
+    def _check_writes(self):
+        for n in [n for n, f in self._writes.items() if f.done()]:
+            self._writes.pop(n).result()
+
+    def close(self):
+        """Wait for the frames written in the background and leave run.json complete."""
+        self.wait()
+        if self._pool is not None:
+            self._pool.shutdown()
+            self._pool = None
+        if not self._current():
+            self.save()
+        self._release()
+
+    def _release(self):
+        if self._file is not None:
+            self._file.close()
+            self._file = None
+
+    def __del__(self):
+        with contextlib.suppress(Exception):
+            self._release()
+
+    def _run(self, frames):
+        return {"engine": self.engine, "width": self.width, "height": self.height,
+                "K": np.asarray(self.K).tolist(),
+                "world_to_ecef": self.frame.world_to_ecef.tolist(),
+                "k_rgb": [float(x) for x in self.k_rgb], "frames": frames, **self.extra}
+
+    def _ends(self):
+        """run.json's text before and after its frames' entries (with at least one entry)."""
+        text = json.dumps(self._run([_FRAMES_MARK]), indent=1)
+        head, tail = text.split(json.dumps(_FRAMES_MARK))
+        return head, tail
+
+    @staticmethod
+    def _bytes(text):
+        # as Path.write_text writes it: the platform's line ends
+        return text.replace("\n", os.linesep).encode("utf-8")
+
+    def _on_disk(self):
+        """run.json's size if it is still the file this writer wrote, else None."""
+        d = self._disk
+        if d is None or self._file is None:
+            return None
+        try:
+            held = os.fstat(self._file.fileno())
+            if held.st_ino == os.stat(self.folder / "run.json").st_ino and held.st_size == d[4]:
+                return held.st_size
+        except (OSError, ValueError):
+            pass
+        return None
+
+    def _current(self):
+        d = self._disk
+        return d is not None and d[0] is self.frames and d[1] == len(self.frames) and (
+            self._on_disk() is not None)
+
+    def _append(self, entry):
+        d = self._disk
+        if (d is None or d[0] is not self.frames or d[1] != len(self.frames) - 1 or d[1] == 0
+                or self._on_disk() is None):  # fmt: skip
+            self.save()
+            return
+        head, tail = self._ends()
+        if (head, tail) != (d[2], d[3]):
+            self.save()
+            return
+        added = self._bytes(",\n  " + json.dumps(entry, indent=1).replace("\n", "\n  "))
+        tail_bytes = self._bytes(tail)
+        # through the file kept open: opening it again can take ms (a virus scanner busy with
+        # the frame just written)
+        self._file.seek(d[4] - len(tail_bytes))
+        self._file.write(added + tail_bytes)
+        self._file.truncate()
+        self._file.flush()
+        self._disk = (self.frames, len(self.frames), head, tail, d[4] + len(added))
 
     def save(self):
-        run = {"engine": self.engine, "width": self.width, "height": self.height,
-               "K": np.asarray(self.K).tolist(),
-               "world_to_ecef": self.frame.world_to_ecef.tolist(),
-               "k_rgb": [float(x) for x in self.k_rgb], "frames": self.frames, **self.extra}
-        (self.folder / "run.json").write_text(json.dumps(run, indent=1), encoding="utf-8")
+        """run.json written whole."""
+        data = self._bytes(json.dumps(self._run(self.frames), indent=1))
+        self._release()
+        path = self.folder / "run.json"
+        path.write_bytes(data)
+        self._file = open(path, "r+b")  # noqa: SIM115 (kept open for the next frames)
+        head, tail = self._ends()
+        self._disk = (self.frames, len(self.frames), head, tail, len(data))
 

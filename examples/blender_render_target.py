@@ -35,8 +35,41 @@ written), keeping their entries in run.json, so an interrupted run goes on where
 (the in-loop exposure starts again from the first new frame's metering). --cpu renders and
 denoises on the CPU, leaving the GPU alone (a test while it is busy). --drop-raw (with
 --compose) keeps only the composed image of each step: its raw RGBA (.npy, 14.7 MB a frame at
-1280 x 720) and its EXR are deleted once it is composed, for a video whose frames are the
-composed images (~1 MB each instead of ~16 MB).
+1280 x 720) is not written (nor, with --eevee-render, its EXR kept), for a video whose frames are
+the composed images (~1 MB each instead of ~16 MB).
+
+Each step's time: with --compose the Earth is asked for as soon as the step's state is known
+(the server renders it while Blender renders the target); the frame is read back once, in
+memory: Cycles' from its render result, EEVEE's drawn off screen (no file; with --eevee-render
+through a 32-bit EXR, RLE: lossless and the fastest Blender writes), only the box its alpha
+covers is sent, the colour premultiplied as Cycles renders it, and the frame's .npy (the colour
+straight: divided by the alpha) is made and written in a thread while the server composes (on
+disk when the step is answered; with --drop-raw it is not written). The server writes the
+composed PNG behind its answer (complete when it appears, all of them before the run ends;
+--compose-png: before the step is answered). A new map of the Earth's light is copied into the
+world's image in place as soon as the server has made it, after the step's answer (before the
+next step arrives); Cycles' next render rebuilds the world's importance map, kept at 256 x 128
+(~5 ms; AUTOMATIC's 4096 x 2048 took ~0.13-0.2 s). --earth-quality realtime asks the server for
+its approximate Earth. --timing adds each stage's time to the answers.
+
+Cycles denoises with OptiX's denoiser where there is an OptiX GPU (NVIDIA's; --denoiser oidn:
+OpenImageDenoise, ~50 ms slower at 1080p, nearly the same image: 48-55 dB apart at 32 samples),
+else with OpenImageDenoise. Faster, and approximate (measured against the default in the
+comparison the docs point to): --samples (the Cycles samples, denoised), --render-box (only the
+box the target's bounds project to is rendered: Cycles' time, the denoiser's and the read-back's
+scale with it; the denoiser then sees the box alone), --render-scale 0.5 (the frame rendered at
+half the resolution, a quarter of the pixels, and the part the target covers upscaled to it:
+Catmull-Rom, premultiplied, the alpha with it; softer edges and texture) and --engine eevee
+(Blender's rasteriser: shadow maps instead of traced shadows, the Earth's light unshadowed and
+its reflections from a probe; drawn as the viewport draws it, off screen: the same image as its
+render, ~3 x faster at 1080p; its render, through an EXR, with --eevee-render).
+
+--preset sets these as a whole (each still overridden by its own option). Measured at 1920 x
+1080 over the tiled Earth, Jason-3 along 90 steps in sunlight, the median step (the satellite's
+PSNR against Cycles at 128 samples, in sunlight and eclipse): production, the defaults, ~0.27 s;
+iterate, EEVEE drawn off screen at 4 samples in the target's box, ~35 ms (29, 37 dB; it also
+takes the server's realtime Earth, as --earth-quality realtime: ~26 ms by day), the
+Earth's server then the slower of the two (its slow steps the step's 90th percentile, ~70 ms).
 
     blender -b --python examples/blender_render_target.py -- --output runs/blender-demo \
         --globe ~/earth/globe-2026-09-22 --server-python ~/venv/bin/python --compose
@@ -53,11 +86,17 @@ import math
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import bpy
 import numpy as np
-from mathutils import Matrix
+from mathutils import Matrix, Vector
+
+try:
+    import OpenImageIO as oiio  # Blender's own (5.x ships it): --render-scale's upscaling
+except ImportError:
+    oiio = None
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -83,10 +122,28 @@ parser.add_argument("--asset-scale", type=float, default=1.0)
 parser.add_argument("--asset-rotation", type=float, nargs=3, default=(0.0, 0.0, 0.0),
                     metavar=("X", "Y", "Z"), help="the asset's axes turned into the body's: "
                     "Euler angles XYZ (deg, Blender's order), the Body empty's rotation")
+parser.add_argument("--keep-objects", action="store_true",
+                    help="keep the asset's objects as they come (else its plain meshes, without "
+                    "modifiers, shape keys, animation or children, are joined into one: the same "
+                    "image, each step's scene update faster)")
 parser.add_argument("--width", type=int, default=1280)
 parser.add_argument("--height", type=int, default=720)
 parser.add_argument("--hfov-deg", type=float, default=50.0)
-parser.add_argument("--samples", type=int, default=128)
+parser.add_argument("--samples", type=int,
+                    help="Cycles' samples a pixel (denoised; default 128), EEVEE's with --engine "
+                    "eevee (default 16: more change nothing visible, measured up to 64)")
+parser.add_argument("--engine", choices=("cycles", "eevee"), default="cycles",
+                    help="eevee: Blender's rasteriser, faster and approximate (see above)")
+parser.add_argument("--denoiser", choices=("optix", "oidn"), default="optix",
+                    help="Cycles' denoiser: OptiX (an NVIDIA GPU's; OpenImageDenoise where there "
+                    "is none: the CPU, other GPUs) or OpenImageDenoise (slower, slightly "
+                    "different: see above)")
+parser.add_argument("--render-box", action="store_true",
+                    help="render only the box the target's bounds cover in the frame (a margin "
+                    "around): faster, the denoiser seeing the box alone (see above)")
+parser.add_argument("--render-scale", type=float, choices=(1.0, 0.5, 0.25), default=1.0,
+                    help="render at this fraction of the resolution and upscale the target to it "
+                    "(bicubic, the alpha with it): faster, softer (see above)")
 parser.add_argument("--sun-strength", type=float, default=math.pi,
                     help="the sun lamp's irradiance in Blender's units (pi: a white panel ~1)")
 parser.add_argument("--globe", help="orbital-earth's global product, as the server sees it: "
@@ -97,6 +154,9 @@ parser.add_argument("--server-python", default="python3",
 parser.add_argument("--server-vram", type=float, default=8.0,
                     help="the GPU memory the server may take (GB): the rest stays the engine's "
                     "(without a bound it takes what is free and the engine falls back slowly)")
+parser.add_argument("--earth-quality", choices=("exact", "realtime"), default="exact",
+                    help="the server's estimator of the Earth (its warp backend): exact, or "
+                    "realtime (approximations, for video)")
 parser.add_argument("--environment-every", type=float, default=1.0,
                     help="seconds of the steps' time between maps of the Earth's light (0: "
                     "every step)")
@@ -104,12 +164,29 @@ parser.add_argument("--environment-width", type=int, default=1024,
                     help="the maps' width (pixels; they are also seen in reflections)")
 parser.add_argument("--compose", action="store_true",
                     help="also the Earth behind every frame, in the loop (<output>/composed)")
-parser.add_argument("--compose-scale", type=float, default=0.5,
-                    help="the composed Earth's rays at this fraction of the resolution (0.5, "
-                    "the recommended: 4 x fewer rays; 1: all)")
+parser.add_argument("--compose-scale", type=float, default=1.0,
+                    help="the composed Earth's rays at this fraction of the resolution (1: "
+                    "all; 0.5: 4 x fewer, faster, the limb in steps that change in a video)")
 parser.add_argument("--compose-supersample", type=int, default=1,
                     help="the composed Earth's rays a pixel side (2 with --compose-scale 1: "
                     "a video's quality, no blocks nor stair steps on the clouds near the limb)")
+parser.add_argument("--compose-supersample-where", choices=("all", "grazing"), default="all",
+                    help="where --compose-supersample's rays go: every pixel (all), or only "
+                    "where the Earth is seen grazing, near the limb (grazing: one ray elsewhere; "
+                    "1080p: 3 x faster with no limb in view, 1.5 x with it; see "
+                    "orbital_earth.server)")
+parser.add_argument("--compose-exposure", type=json.loads, default=None,
+                    help="JSON added to every compose request to tune the automatic exposure, "
+                    "e.g. '{\"metering\": {\"open_ev\": 0.5}}' or '{\"exposure\": \"frame\"}' "
+                    "(the exposure before the live sequence metering; see orbital_earth.server)")
+parser.add_argument("--compose-png", action="store_true",
+                    help="the composed PNG written before the step is answered (its encoding, "
+                    "~35 ms at 1080p, then on every step's time); by default the server writes "
+                    "it behind the answer (complete when it appears; all of them before the "
+                    "run ends)")
+parser.add_argument("--timing", action="store_true",
+                    help="each step's answer carries the time of its stages (ms), the server's "
+                    "too")
 parser.add_argument("--check-earthshine", action="store_true",
                     help="render a white panel facing the Earth and the four horizontal "
                     "directions, lit by the first map alone, against the irradiance it "
@@ -117,14 +194,35 @@ parser.add_argument("--check-earthshine", action="store_true",
 parser.add_argument("--resume", action="store_true",
                     help="skip the steps already done in --output (kept in its run.json)")
 parser.add_argument("--drop-raw", action="store_true",
-                    help="with --compose: delete each step's raw RGBA (.npy) and EXR once "
+                    help="with --compose: no raw RGBA (.npy) (EEVEE: each step's EXR deleted once "
                     "composed, keeping the composed image (a video's frames)")
+parser.add_argument("--eevee-render", action="store_true",
+                    help="with --engine eevee: Blender's render (bpy.ops.render.render, an EXR "
+                    "read back) instead of the viewport's drawing off screen (the same image, "
+                    "slower: see above)")
 parser.add_argument("--cpu", action="store_true",
                     help="render and denoise on the CPU (the GPU left alone)")
+# the render's settings as a whole (each still overridden by its own option)
+PRESETS = {"iterate": {"engine": "eevee", "samples": 4, "render_box": True,
+                       "earth_quality": "realtime"},
+           "production": {"engine": "cycles", "samples": 128, "denoiser": "optix",
+                          "render_box": False, "render_scale": 1.0,
+                          "earth_quality": "exact"}}  # fmt: skip
+parser.add_argument("--preset", choices=PRESETS,
+                    help="iterate: fast, approximate (EEVEE drawn off screen, 4 samples, the "
+                    "target's box alone, the server's realtime Earth); production: the defaults "
+                    "(Cycles, 128 samples, OptiX's denoiser, the whole frame, the exact Earth). "
+                    "See above")
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+preset = parser.parse_known_args(argv)[0].preset
+if preset:
+    parser.set_defaults(**PRESETS[preset])
 args = parser.parse_args(argv)
 if args.drop_raw and not args.compose:
     parser.error("--drop-raw keeps only the composed images: it needs --compose")
+SCALE = round(1 / args.render_scale)  # the frame rendered SCALE x smaller along each side
+if args.width % SCALE or args.height % SCALE:
+    parser.error(f"--render-scale {args.render_scale} needs a size divisible by {SCALE}")
 
 
 # --- the scene -----------------------------------------------------------------------------
@@ -145,10 +243,17 @@ for kind in () if args.cpu else ("OPTIX", "CUDA", "HIP", "METAL", "ONEAPI"):  # 
             break
     except TypeError:
         continue
+if args.samples is None:
+    args.samples = 16 if args.engine == "eevee" else 128
 scene.cycles.samples = args.samples
 scene.cycles.use_denoising = True
-scene.cycles.denoising_use_gpu = not args.cpu  # OpenImageDenoise on the GPU: ~0.1 s a frame
-# (on the CPU: ~3 s)
+# OptiX's denoiser (an NVIDIA GPU's): ~50 ms a 1080p frame less than OpenImageDenoise on the GPU
+# (~3 s on the CPU), the same look (measured); OpenImageDenoise where there is no OptiX device
+optix = scene.cycles.device == "GPU" and prefs.compute_device_type == "OPTIX"
+scene.cycles.denoiser = "OPTIX" if args.denoiser == "optix" and optix else "OPENIMAGEDENOISE"
+scene.cycles.denoising_use_gpu = not args.cpu
+if args.denoiser == "optix" and not optix and args.engine == "cycles":
+    print("OptiX's denoiser needs an OptiX GPU: OpenImageDenoise instead", flush=True)
 scene.render.use_persistent_data = True  # BVH, kernels and the world kept between frames
 scene.render.film_transparent = True  # the Earth is orbital-earth's: alpha 0 behind the target
 scene.render.resolution_x, scene.render.resolution_y = args.width, args.height
@@ -157,6 +262,18 @@ scene.view_settings.view_transform = "Standard"  # (EXR output stays scene-linea
 scene.render.image_settings.file_format = "OPEN_EXR"
 scene.render.image_settings.color_depth = "32"
 scene.render.image_settings.color_mode = "RGBA"
+# lossless: the pixels ZIP gives, written in ~8 ms instead of ~19 at 1080p (measured)
+scene.render.image_settings.exr_codec = "RLE"
+if args.engine == "eevee":
+    engines = {e.identifier for e in scene.render.bl_rna.properties["engine"].enum_items}
+    scene.render.engine = "BLENDER_EEVEE" if "BLENDER_EEVEE" in engines else (
+        "BLENDER_EEVEE_NEXT")
+    eevee = scene.eevee
+    eevee.taa_render_samples = args.samples
+    eevee.taa_samples = args.samples  # (the viewport's, drawn off screen)
+    eevee.use_shadows = True
+    eevee.use_raytracing = True  # the metal reflects the target's own parts (screen space)
+    eevee.ray_tracing_method = "SCREEN"  # and the Earth (the world's probe) beyond them
 
 steps = (read_steps(args.steps) if args.steps else
          (Step.from_dict(d, i) for i, d in enumerate(demo_steps(
@@ -288,6 +405,26 @@ def import_asset(path, root, scale):
         if obj.parent is None:
             obj.parent = root
     root.scale = (scale, scale, scale)
+    if not args.keep_objects:
+        join_meshes(root)
+
+
+def join_meshes(root):
+    """The plain meshes under `root` (no modifiers, shape keys, constraints, animation or
+    children, their mesh their own: its data the geometry rendered) joined into one object, in
+    place (their materials kept per face): a step's update of the scene after the target moves
+    follows the number of objects (Jason-3's 247 meshes: ~9 ms with EEVEE, ~0.4 ms joined;
+    measured) and the image is the same (EEVEE's 47 dB against the parts, its samples' noise)."""
+    plain = [o for o in root.children_recursive
+             if o.type == "MESH" and not o.modifiers and not o.constraints and not o.children
+             and o.animation_data is None and o.data.shape_keys is None
+             and o.data.users == 1]  # fmt: skip
+    if len(plain) < 2:
+        return
+    with bpy.context.temp_override(active_object=plain[0], selected_editable_objects=plain,
+                                   selected_objects=plain):  # fmt: skip
+        bpy.ops.object.join()
+    print(f"asset: {len(plain)} meshes joined into one", flush=True)
 
 
 root = bpy.data.objects.new("Target", None)
@@ -310,6 +447,8 @@ sun_data.energy = args.sun_strength
 sun_data.angle = math.radians(0.53)
 sun = bpy.data.objects.new("Sun", sun_data)
 scene.collection.objects.link(sun)
+if args.engine == "eevee" and hasattr(sun_data, "use_shadow_jitter"):
+    sun_data.use_shadow_jitter = True  # the disc's soft shadow, over the samples
 
 
 def point_sun(direction):
@@ -336,22 +475,307 @@ scene.world = world
 world.use_nodes = True
 background = world.node_tree.nodes["Background"]
 background.inputs["Color"].default_value = (0.0, 0.0, 0.0, 1.0)
+if args.engine == "eevee" and hasattr(world, "probe_resolution"):
+    world.probe_resolution = "1024"  # the Earth in the metal's reflections
+if args.engine == "cycles":
+    # the map Cycles samples the world's light by (its importance, rebuilt after each new map of
+    # the Earth's light): 256 x 128 instead of AUTOMATIC's, which for an image made in Blender
+    # (not loaded from a file) is 4096 x 2048: ~0.13-0.2 s on the render after each new map,
+    # against ~5 ms (measured). Where the light comes from is still sampled in proportion to it,
+    # on a coarser grid: the same light on average, the noise within it (the comparison's PSNR)
+    world.cycles.sampling_method = "MANUAL"
+    world.cycles.sample_map_resolution = 256
+
+
+# Cycles' result read in memory: its RenderEngine (the add-on's CyclesRender) wrapped so that,
+# its render done, the result's combined pass is copied out (Blender keeps no render result
+# readable in background mode, and the compositor's Viewer stays empty there). The EXR's values
+# to the bit, without writing and reading it (measured: ~10 ms a 1080p box, ~30 the frame).
+# And the passes Cycles hands Blender without its copy of the frame before denoising (unused here;
+# copying it out cost ~35 ms a 1080p frame at 32 samples, ~23 at 128; the denoised frame the same,
+# measured).
+KEPT = {"on": False}
+if args.engine == "cycles":
+    try:
+        import cycles
+        import cycles.engine
+
+        _passes = cycles.engine.list_render_passes
+
+        def _passes_but_noisy(scene, view_layer):
+            return (p for p in _passes(scene, view_layer) if not p[0].startswith("Noisy "))
+
+        cycles.engine.list_render_passes = _passes_but_noisy
+
+        _cycles_render = cycles.CyclesRender.render
+
+        def _render_and_keep(self, depsgraph):
+            _cycles_render(self, depsgraph)
+            if KEPT["on"]:
+                result = self.get_result()
+                combined = result.layers[0].passes["Combined"]
+                pixels = np.empty(result.resolution_x * result.resolution_y * combined.channels,
+                                  np.float32)  # fmt: skip
+                combined.rect.foreach_get(pixels)
+                KEPT["rgba"] = pixels.reshape(result.resolution_y, result.resolution_x,
+                                              combined.channels)  # fmt: skip
+
+        cycles.CyclesRender.render = _render_and_keep
+        KEPT["on"] = True
+    except (ImportError, AttributeError) as error:
+        print("Cycles' result not readable in memory (the EXR instead):", error, flush=True)
+
+
+# EEVEE drawn as the viewport draws it, off screen (gpu.offscreen's draw_view3d; the GPU module
+# initialised in background mode): all the viewport's samples in one call, no file. The same
+# image as EEVEE's render (measured at 1080p, 16 samples: PSNR 68 dB against it, the alpha's sum
+# to 1e-4) in ~40 ms instead of ~110 (+ ~20 writing and reading the EXR). Its border (the box) is
+# drawn through a projection narrowed to a part around it the size of the one offscreen kept,
+# which only grows, by 64 pixels (each size is a new EEVEE viewport, its buffers and shadow
+# pool allocated: 0.1-1 s; one per size kept filled the GPU's memory), and only the border is
+# read back.
+VIEW = {"on": False}
+LEVEL = {"scale": 1.0, "map": 1.0}  # EEVEE's lights scaled (light_scale, below)
+if args.engine == "eevee" and not args.eevee_render:
+    try:
+        import gpu
+
+        gpu.init()
+        area = next(a for screen in bpy.data.screens for a in screen.areas
+                    if a.type == "VIEW_3D")  # fmt: skip
+        VIEW.update(gpu=gpu, space=area.spaces.active, offscreen=None,
+                    region=next(r for r in area.regions if r.type == "WINDOW"))  # fmt: skip
+        shading = VIEW["space"].shading
+        shading.type = "RENDERED"
+        shading.use_scene_world_render = shading.use_scene_lights_render = True
+        VIEW["space"].overlay.show_overlays = False
+        VIEW["space"].show_gizmo = False
+        VIEW["on"] = True
+    except Exception as error:  # (no GPU module, no 3D view in the startup file)
+        print("EEVEE not drawn off screen here (its render instead):", repr(error), flush=True)
+
+
+def draw_pixels():
+    """The frame (its border, with use_border) as EEVEE draws it off screen: RGBA (float32,
+    H x W x 4, rows bottom first, the colour premultiplied, linear)."""
+    gpu, r = VIEW["gpu"], scene.render
+    lw = r.resolution_x * r.resolution_percentage // 100
+    lh = r.resolution_y * r.resolution_percentage // 100
+    if r.use_border:  # (Blender's border: the fractions times the size, truncated)
+        x0, x1 = int(r.border_min_x * lw), int(r.border_max_x * lw)
+        y0, y1 = int(r.border_min_y * lh), int(r.border_max_y * lh)
+    else:
+        x0, y0, x1, y1 = 0, 0, lw, lh
+    off = VIEW["offscreen"]
+    dw, dh = (off.width, off.height) if off is not None else (0, 0)
+    if dw < min(lw, x1 - x0) or dh < min(lh, y1 - y0) or dw > lw or dh > lh:
+        if off is not None:
+            off.free()
+        dw = min(lw, max(dw if dw <= lw else 0, -(-(x1 - x0) // 64) * 64))
+        dh = min(lh, max(dh if dh <= lh else 0, -(-(y1 - y0) // 64) * 64))
+        off = VIEW["offscreen"] = gpu.types.GPUOffScreen(dw, dh, format="RGBA32F")
+    dx = min(max(0, x0 - (dw - x1 + x0) // 2), lw - dw)
+    dy = min(max(0, y0 - (dh - y1 + y0) // 2), lh - dh)
+    for obj in scene.objects:  # the viewport shows what is not hidden in it
+        if obj.hide_viewport != obj.hide_render:
+            obj.hide_viewport = obj.hide_render
+    projection = camera.calc_matrix_camera(bpy.context.evaluated_depsgraph_get(), x=lw, y=lh)
+    sx, sy = lw / dw, lh / dh  # the drawn part's NDC to [-1, 1]
+    cx, cy = (2 * dx + dw) / lw - 1, (2 * dy + dh) / lh - 1
+    narrowed = Matrix(((sx, 0, 0, -cx * sx), (0, sy, 0, -cy * sy), (0, 0, 1, 0),
+                       (0, 0, 0, 1))) @ projection  # fmt: skip
+    off.draw_view3d(scene, bpy.context.view_layer, VIEW["space"], VIEW["region"],
+                    camera.matrix_world.inverted(), narrowed, do_color_management=False,
+                    draw_background=False)  # fmt: skip
+    w, h = x1 - x0, y1 - y0
+    with off.bind():
+        drawn = gpu.state.active_framebuffer_get().read_color(x0 - dx, y0 - dy, w, h, 4, 0,
+                                                              "FLOAT")  # fmt: skip
+    drawn.dimensions = w * h * 4
+    return np.asarray(drawn, np.float32).reshape(h, w, 4)
+
+
+def render_pixels(path):
+    """Render the scene: its RGBA (float32, H x W x 4, rows bottom first; the colour
+    premultiplied, linear), Cycles' kept in memory, EEVEE's drawn off screen, else (a Cycles
+    that keeps none, --eevee-render) written to `path` (a 32-bit EXR) and read back."""
+    if args.engine == "eevee":
+        rgba = draw_pixels() if VIEW["on"] else render_file(path)
+        f = LEVEL["scale"]
+        return rgba if f == 1.0 else rgba * np.float32((1 / f, 1 / f, 1 / f, 1.0))
+    if KEPT["on"]:
+        KEPT.pop("rgba", None)
+        bpy.ops.render.render(write_still=False)
+        if "rgba" in KEPT:
+            return KEPT.pop("rgba")
+        KEPT["on"] = False
+        print("Cycles kept no result in memory: the EXR from now on", flush=True)
+    return render_file(path)
+
+
+def render_file(path):
+    """Blender's render written to `path` (a 32-bit EXR) and read back (as render_pixels)."""
+    scene.render.filepath = str(path)
+    bpy.ops.render.render(write_still=True)
+    image = bpy.data.images.load(str(path))
+    w, h = image.size
+    pixels = np.empty(w * h * 4, np.float32)
+    image.pixels.foreach_get(pixels)
+    bpy.data.images.remove(image)
+    return pixels.reshape(h, w, 4)
 
 
 def render_rgba(path, width, height):
-    """Render to a 32-bit EXR and read it back: linear RGBA (H x W x 4, top row first), the
+    """Render (render_pixels) and read back: linear RGBA (H x W x 4, top row first), the
     colour unpremultiplied (Cycles stores it multiplied by the alpha)."""
-    scene.render.filepath = str(path)
     scene.render.resolution_x, scene.render.resolution_y = width, height
-    bpy.ops.render.render(write_still=True)
-    image = bpy.data.images.load(str(path))
-    pixels = np.empty(width * height * 4, np.float32)
-    image.pixels.foreach_get(pixels)
-    bpy.data.images.remove(image)
-    rgba = pixels.reshape(height, width, 4)[::-1].copy()
+    scene.render.resolution_percentage = 100
+    scene.render.use_border = scene.render.use_crop_to_border = False
+    rgba = render_pixels(path)[::-1].copy()
     alpha = rgba[..., 3:4]
     rgba[..., :3] = np.where(alpha > 1e-6, rgba[..., :3] / np.maximum(alpha, 1e-6), 0.0)
     return rgba
+
+
+RENDERED = {"MESH", "CURVE", "CURVES", "SURFACE", "META", "FONT", "POINTCLOUD", "VOLUME",
+            "GREASEPENCIL"}  # fmt: skip
+BOX_MARGIN = 8  # pixels around the target's projected bounds (the pixel filter's 1.5)
+
+
+def target_box(width, height):
+    """The box (x0, y0, x1, y1; the ends excluded) the target's bounds cover in the camera's
+    frame, BOX_MARGIN around; None when they reach behind the camera or something instances
+    more geometry (the whole frame then)."""
+    bpy.context.view_layer.update()
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    to_camera = camera.matrix_world.inverted()
+    us, vs = [], []
+    for obj in root.children_recursive:
+        if obj.hide_render:
+            continue
+        if obj.instance_type != "NONE" or len(obj.particle_systems):
+            return None
+        if obj.type not in RENDERED:
+            continue
+        evaluated = obj.evaluated_get(depsgraph)
+        m = to_camera @ evaluated.matrix_world
+        for corner in evaluated.bound_box:
+            x, y, z = m @ Vector(corner)
+            if z > -camera_data.clip_start:
+                return None
+            us.append(K[0, 0] * x / -z + K[0, 2])
+            vs.append(K[1, 1] * -y / -z + K[1, 2])
+    if not us:
+        return None
+    x0 = max(0, math.floor(min(us)) - BOX_MARGIN)
+    y0 = max(0, math.floor(min(vs)) - BOX_MARGIN)
+    x1 = min(width, math.floor(max(us)) + 1 + BOX_MARGIN)
+    y1 = min(height, math.floor(max(vs)) + 1 + BOX_MARGIN)
+    if x1 - x0 < 16 or y1 - y0 < 16:  # off the frame, or nearly: the whole frame
+        return None
+    k = SCALE  # (--render-scale: the ends out to the small frame's pixels)
+    return x0 // k * k, y0 // k * k, min(width, -(-x1 // k) * k), min(height, -(-y1 // k) * k)
+
+
+def straight(crop):
+    """The colour divided by the alpha (as render_rgba does, to the bit), in a copy."""
+    crop = crop.copy()
+    alpha = crop[..., 3:4]
+    crop[..., :3] = np.where(alpha > 1e-6, crop[..., :3] / np.maximum(alpha, 1e-6), 0.0)
+    return crop
+
+
+def catmull_rom(x):
+    """The Catmull-Rom cubic's weight at a distance x (taps at -1, 0, 1, 2 around a sample)."""
+    x = np.abs(x)
+    return np.where(x < 1, (1.5 * x - 2.5) * x * x + 1,
+                    np.where(x < 2, ((-0.5 * x + 2.5) * x - 4) * x + 2, 0.0))  # fmt: skip
+
+
+def upscale(rgba, k):
+    """`rgba` (H x W x 4, premultiplied) k x larger along both axes: Catmull-Rom, separable, a
+    pixel's centre sampled where it falls on the small image (its edges held); negative values
+    of the cubic's overshoot clipped, the alpha to 1. Through OpenImageIO (Blender ships it:
+    its resize, C++ threads, ~2 ms for a 1080p box against ~8 here) when it is there."""
+    if oiio is not None:
+        h, w = rgba.shape[:2]
+        resized = oiio.ImageBufAlgo.resize(oiio.ImageBuf(np.ascontiguousarray(rgba)),
+                                           filtername="catmull-rom",
+                                           roi=oiio.ROI(0, w * k, 0, h * k, 0, 1, 0, 4))
+        rgba = resized.get_pixels(oiio.FLOAT).reshape(h * k, w * k, 4)
+        np.clip(rgba, 0.0, None, out=rgba)
+        np.minimum(rgba[..., 3], 1.0, out=rgba[..., 3])
+        return rgba
+    for axis in (0, 1):
+        rgba = np.ascontiguousarray(np.moveaxis(rgba, axis, 0))  # (the rows' axis first)
+        n = rgba.shape[0]
+        padded = np.concatenate([rgba[:1], rgba[:1], rgba, rgba[-1:], rgba[-1:]])
+        out = np.empty((n * k, *rgba.shape[1:]), np.float32)
+        for j in range(k):  # the large pixels j, j + k, ...: their centres the same fraction t
+            u = (j + 0.5) / k - 0.5  # past the small pixel `o` (o: -1 or 0) of each
+            o = math.floor(u)
+            t = u - o
+            phase = out[j::k]
+            phase[:] = 0.0
+            for tap in (-1, 0, 1, 2):
+                start = 2 + o + tap
+                phase += np.float32(catmull_rom(t - tap)) * padded[start:start + n]
+        rgba = np.moveaxis(out, 0, axis)
+    rgba = np.ascontiguousarray(rgba)
+    np.clip(rgba, 0.0, None, out=rgba)
+    np.minimum(rgba[..., 3], 1.0, out=rgba[..., 3])
+    return rgba
+
+
+def render_frame(path, box=None, times=None):
+    """A step's frame rendered (render_pixels: Cycles' in memory, else an EXR at `path`; `box`: that
+    part of the frame alone, cropped to it): the premultiplied colour (Cycles') and alpha of the
+    box its alpha covers, rows top first, and that box in the frame (x0, y0, x1, y1); (None, (0,
+    0, 0, 0)) if nothing covers the frame. With --render-scale 1/k, rendered k x smaller (the
+    box's ends on multiples of k: target_box's) and the part its alpha covers upscaled. `times`
+    (a dict) gets the render's (with the read-back), the size check's (`read`: kept for the
+    answers' keys) and the crop's ms (with the upscaling)."""
+    t0 = time.perf_counter()
+    width, height, k = args.width, args.height, SCALE
+    r = scene.render
+    r.resolution_x, r.resolution_y = width, height
+    r.resolution_percentage = 100 // k
+    r.use_border = r.use_crop_to_border = box is not None
+    x0, y0, x1, y1 = box or (0, 0, width, height)
+    if box is not None:  # Blender's border: fractions of the frame from its bottom left,
+        # truncated to pixels (half a pixel in: the intended ones)
+        lw, lh = width // k, height // k
+        r.border_min_x, r.border_max_x = (x0 // k + 0.5) / lw, (x1 // k + 0.5) / lw
+        r.border_min_y, r.border_max_y = (lh - y1 // k + 0.5) / lh, (lh - y0 // k + 0.5) / lh
+    rgba = render_pixels(path)  # rows bottom first
+    t1 = time.perf_counter()
+    h, w = rgba.shape[:2]
+    if (w * k, h * k) != (x1 - x0, y1 - y0):
+        raise RuntimeError(f"Blender rendered {w} x {h} for the box {box} at 1/{k}")
+    t2 = time.perf_counter()
+    covered = rgba[..., 3] > 0
+    rows, cols = np.flatnonzero(covered.any(axis=1)), np.flatnonzero(covered.any(axis=0))
+    if not len(rows):
+        if times is not None:
+            times.update(render=1e3 * (t1 - t0), read=1e3 * (t2 - t1), crop=0.0)
+        return None, (0, 0, 0, 0)
+    r0, r1, c0, c1 = int(rows[0]), int(rows[-1]) + 1, int(cols[0]), int(cols[-1]) + 1
+    if k > 1:  # the covered part and two pixels around it (the cubic's reach), upscaled
+        r0, r1, c0, c1 = max(0, r0 - 2), min(h, r1 + 2), max(0, c0 - 2), min(w, c1 + 2)
+        rgba = upscale(rgba[r0:r1, c0:c1], k)
+        h, oy, ox = h * k, r0 * k, c0 * k  # the upscaled part's place in the box (bottom first)
+        covered = rgba[..., 3] > 0
+        rows, cols = np.flatnonzero(covered.any(axis=1)), np.flatnonzero(covered.any(axis=0))
+        r0, r1, c0, c1 = int(rows[0]), int(rows[-1]) + 1, int(cols[0]), int(cols[-1]) + 1
+        crop = rgba[r0:r1, c0:c1][::-1].copy()
+        r0, r1, c0, c1 = r0 + oy, r1 + oy, c0 + ox, c1 + ox
+    else:  # (half floats as the server takes them, in the same pass, when no .npy is made)
+        crop = rgba[r0:r1, c0:c1][::-1]
+        crop = crop.astype(np.float16) if args.drop_raw else crop.copy()
+    if times is not None:
+        times.update(render=1e3 * (t1 - t0), read=1e3 * (t2 - t1),
+                     crop=1e3 * (time.perf_counter() - t2))  # fmt: skip
+    return crop, (x0 + c0, y0 + h - r1, x0 + c1, y0 + h - r0)
 
 
 # --- the calibration: a white panel square to the Sun, alone -------------------------------
@@ -389,17 +813,128 @@ for child in root.children_recursive:
 
 # --- the Earth's light as the world (earthshine), in the units of this sun lamp -------------
 
-server, earth_light = None, None
+class MapsAhead:
+    """EarthLightLoop's `start` (the maps made while Blender renders) whose maps can be taken as
+    soon as their answer is in: `ready()` after a step's composition (the server answers in
+    order: the maps asked for before it are made). With `raw` the answer carries the map's
+    floats (kept in `floats` by path until set_map takes them): the server writes its file
+    behind the answer instead of in the request (12-25 ms of the step that asks for it)."""
+
+    def __init__(self, start):
+        self.start, self.open, self.floats = start, [], {}
+
+    def __call__(self, frame, utc, width, out, raw=False):
+        pending = self.start(frame, utc, width, out, raw=raw)
+        if raw and hasattr(pending, "on_ready"):
+
+            def keep(path, radiance):  # (called as its answer is read: in order)
+                if radiance is not None:
+                    self.floats[str(Path(path))] = radiance
+
+            pending.on_ready(keep)
+
+        class Pending:
+            path = None
+
+            def result(self):
+                if self.path is None:
+                    self.path = str(pending.result())
+                return self.path
+
+        self.open.append(Pending())
+        return self.open[-1]
+
+    def ready(self):
+        """The paths of the maps asked for so far (made: none is waited for after a
+        composition)."""
+        paths = [pending.result() for pending in self.open]
+        self.open.clear()
+        return paths
+
+
+# EEVEE keeps its light probes and many buffers in half floats: radiances under ~6e-5 of the
+# lamp's units are lost, and the Earth's light from its night side (~1e-7: the target's only light
+# in the umbra) with them (the target black in eclipse: 0 in every pixel, measured). With EEVEE
+# the lights (the sun lamp and the world) are scaled by a power of two that brings the brighter of
+# them to ~1 and its pixels divided by it (LEVEL, render_pixels): the same image (to the float's
+# rounding) where the lights are bright, the earthshine where they are not.
+
+
+def light_scale(peak):
+    """The lights' scale for EEVEE (1 for Cycles): a power of two, 1/(the brighter of the sun
+    lamp's `peak` and the world map's largest radiance), at least 1."""
+    level = max(peak, LEVEL["map"])
+    if args.engine != "eevee" or level <= 0:
+        return 1.0
+    return 2.0 ** min(40, max(0, math.floor(-math.log2(level))))
+
+
+def refresh_world():
+    """EEVEE's viewport after a change of the world: its world probe redone in a draw of 16
+    samples or more (the first draw after a new world is wrong, measured: bright specks over the
+    box; the second too after a draw of 4 samples)."""
+    if VIEW["on"]:
+        world.update_tag()
+        samples = scene.eevee.taa_samples
+        scene.eevee.taa_samples = max(16, samples)
+        draw_pixels()
+        scene.eevee.taa_samples = samples
+
+
+def set_map(path):
+    """The world's image of the Earth's light holds the map at `path`: its floats as the server
+    sent them (MapsAhead's raw maps), else read by Blender's own loader, and copied into the
+    image in place (the world's shader untouched; the pixels, and the lighting, those of loading
+    the file as the image, up to the file's 8-bit mantissas: ~0.4 %)."""
+    global shown_map
+    radiance = maps.floats.pop(str(Path(path)), None) if maps is not None else None
+    loaded = None
+    if radiance is not None:  # (H, W, 3), rows top first
+        h, w = radiance.shape[:2]
+        pixels = np.ones((h, w, 4), np.float32)
+        pixels[..., :3] = radiance[::-1]
+        pixels = pixels.ravel()
+    else:
+        loaded = bpy.data.images.load(str(path))
+        w, h = loaded.size
+        pixels = np.empty(w * h * 4, np.float32)
+        loaded.pixels.foreach_get(pixels)
+    image = env.image
+    if image is None or tuple(image.size) != (w, h):
+        if loaded is None:
+            loaded = bpy.data.images.load(str(path))  # (its settings; the file written by now:
+            # the first map is made in its request)
+        old, image = image, bpy.data.images.new("Earthshine", w, h, alpha=True,
+                                                float_buffer=True)  # fmt: skip
+        image.colorspace_settings.name = loaded.colorspace_settings.name
+        image.alpha_mode = loaded.alpha_mode
+        env.image = image
+        if old is not None:
+            bpy.data.images.remove(old)
+    if loaded is not None:
+        bpy.data.images.remove(loaded)
+    image.pixels.foreach_set(pixels)
+    image.update()
+    image.update_tag()
+    LEVEL["map"] = float(pixels.reshape(-1, 4)[:, :3].max())
+    refresh_world()
+    shown_map = str(path)
+
+
+server, earth_light, maps, shown_map = None, None, None, None
 if args.globe:
     server = EarthServer.start(args.globe, args.server_python, vram=args.server_vram,
-                               tiles=args.tiles if args.compose else None)  # fmt: skip
+                               tiles=args.tiles if args.compose else None,
+                               quality=args.earth_quality)  # fmt: skip
+    maps = MapsAhead(server.environment_async)
     earth_light = EarthLightLoop(server.environment, args.output / "earthshine",
                                  args.environment_every, args.environment_width,
-                                 start=server.environment_async)  # fmt: skip
+                                 start=maps, raw=True)  # fmt: skip
     earth_light.count = len(list(earth_light.folder.glob("env*.hdr")))  # (resumed: new names)
     first_map, _ = earth_light.at(first)
     env = world.node_tree.nodes.new("ShaderNodeTexEnvironment")
-    env.image = bpy.data.images.load(str(first_map))
+    env.image = None
+    set_map(first_map)
     mapping = world.node_tree.nodes.new("ShaderNodeMapping")
     coords = world.node_tree.nodes.new("ShaderNodeTexCoord")
     # orbital-earth's latlong layout is Blender's own (its centre along +X, a quarter of the
@@ -484,53 +1019,118 @@ def provenance():
             "raw_dropped": args.drop_raw}
 
 
-writer = RunWriter(args.output, args.width, args.height, K, first.stage, engine="blender-cycles",
-                   k_rgb=k_rgb, extra={"blender": bpy.app.version_string,
-                                       "asset": str(args.asset) if args.asset else "built-in",
-                                       "provenance": provenance()})  # fmt: skip
+# the steps: render each as it comes. The Earth is asked for as soon as a step's state is known
+# (the server renders it while Blender renders the target) and the frame's box goes to it
+# premultiplied, as Cycles renders it; the frame's .npy (the colour straight) is made and
+# written in a thread while the server composes, and is on disk when the step is answered
+# (--drop-raw: none, the composed images are the frames). The writer keeps run.json's entries.
+writer = RunWriter(
+    args.output, args.width, args.height, K, first.stage, engine=f"blender-{args.engine}",
+    k_rgb=k_rgb, extra={"blender": bpy.app.version_string,
+                        "asset": str(args.asset) if args.asset else "built-in",
+                        "provenance": provenance()}, arrays=False)  # fmt: skip
 writer.frames = list(done)
-last = None
+raw_files = ThreadPoolExecutor(1, thread_name_prefix="frames")
+
+
+def write_frame(path, crop, covered):
+    """The step's .npy: the whole frame, the colour straight, nothing outside the box."""
+    rgba = np.zeros((args.height, args.width, 4), np.float32)
+    if crop is not None:
+        x0, y0, x1, y1 = covered
+        rgba[y0:y1, x0:x1] = straight(crop)
+    np.save(path, rgba)
+
+
+last, after = None, {}
 for step in steps:
+    t0 = time.perf_counter()
+    times, after = after, {}
     stage, when = step.stage, step.when
+    earth = None
+    if args.compose and server:  # rendered by the server while Blender renders
+        earth = server.earth(step.world_from_camera, K, args.width, args.height, stage,
+                             step.utc, scale=args.compose_scale,
+                             supersample=args.compose_supersample,
+                             supersample_where=args.compose_supersample_where)  # fmt: skip
     point_sun(stage.sun(when))
     # the Earth's shadow: the sun lamp dimmed and reddened in the penumbra, off in the umbra
     shine = sunlight_approx(stage.origin, stage.axes @ stage.sun(when))
     peak = float(shine.max())
-    sun_data.energy = args.sun_strength * peak
     sun_data.color = tuple(float(c) for c in shine / peak) if peak > 0 else (1.0, 1.0, 1.0)
     map_path = None
     if earth_light:  # the Earth's light for this step's state
         map_path, new = earth_light.at(step)
-        if new:
-            old = env.image
-            env.image = bpy.data.images.load(str(map_path))
-            bpy.data.images.remove(old)
+        if new and str(map_path) != shown_map:  # (else in the world since the last answer)
+            tm = time.perf_counter()
+            set_map(map_path)
+            times["new_map"] = 1e3 * (time.perf_counter() - tm)
+    scale = light_scale(peak)
+    if scale != LEVEL["scale"]:  # (EEVEE: entering or leaving the umbra, a new map's level)
+        tm = time.perf_counter()
+        LEVEL["scale"] = scale
+        background.inputs["Strength"].default_value = scale
+        refresh_world()
+        times["new_scale"] = 1e3 * (time.perf_counter() - tm)
+    sun_data.energy = args.sun_strength * peak * scale
     root.matrix_world = Matrix(step.target_pose.tolist()) @ Matrix.Scale(root.scale[0], 4)
     camera.matrix_world = Matrix(step.world_from_camera.tolist())
+    box = target_box(args.width, args.height) if args.render_box else None
+    t1 = time.perf_counter()
     exr = work / f"{step.name}.exr"
-    rgba = render_rgba(exr, args.width, args.height)
-    writer.add(step.name, step.utc, step.world_from_camera, rgba, frame=stage,
+    rgba, covered = render_frame(exr, box, times)
+    t2 = time.perf_counter()
+    raw = None if args.drop_raw else raw_files.submit(
+        write_frame, args.output / f"{step.name}.npy", rgba, covered)
+    writer.add(step.name, step.utc, step.world_from_camera, frame=stage,
                target_quaternion_wxyz=step.raw["target"].get("quaternion_wxyz"),
                sunlight_rgb=shine.round(6).tolist(),
                earthshine=str(map_path) if map_path else None)
     answer = {"name": step.name, "rgba": str(args.output / f"{step.name}.npy"), "k_rgb": k_rgb,
               "gain": 1.0, "sunlight_rgb": shine.round(6).tolist()}  # fmt: skip
+    t3 = time.perf_counter()
     if args.compose and server:
         dt = (when - last).total_seconds() if last else 0.0
-        answer["composed"] = server.compose(
+        composed = server.compose(
             step.world_from_camera, K, args.width, args.height, stage, step.utc, rgba,
             k_rgb, args.output / "composed" / f"{step.name}.png", dt=dt,
-            scale=args.compose_scale, supersample=args.compose_supersample)["out"]
+            scale=args.compose_scale, supersample=args.compose_supersample, earth=earth,
+            supersample_where=args.compose_supersample_where, exposure=args.compose_exposure,
+            bbox=covered, premultiplied=True, reply="png" if args.compose_png else "none",
+            profile=args.timing)  # fmt: skip
+        answer["composed"], answer["white"] = composed["out"], composed.get("white")
+        if args.timing:
+            times["server"] = composed.get("profile")
+    t4 = time.perf_counter()
+    if raw is not None:
+        raw.result()  # the frame's file on disk before it is answered
     last = when
     if args.drop_raw:  # the composed image is the frame
-        (args.output / f"{step.name}.npy").unlink()
         exr.unlink(missing_ok=True)
         answer["rgba"] = None
+    if args.timing:
+        t5 = time.perf_counter()
+        times.update(lights=1e3 * (t1 - t0), frame=1e3 * (t2 - t1), files=1e3 * (t3 - t2),
+                     compose=1e3 * (t4 - t3), files_wait=1e3 * (t5 - t4),
+                     step=1e3 * (t5 - t0), bbox=list(covered),
+                     render_box=list(box) if box else None)  # fmt: skip
+        answer["timing"] = {k: round(v, 2) if isinstance(v, float) else v
+                            for k, v in times.items()}  # fmt: skip
     reply(**answer)
     print(step.name, "done, sunlight", shine.round(4), flush=True)
+    if args.compose and maps is not None:  # a map made by now: into the world before the next
+        # step arrives (as EarthLightLoop would give it to that step), off the step's time
+        for path in maps.ready():
+            tm = time.perf_counter()
+            set_map(path)
+            after["new_map_after_answer"] = 1e3 * (time.perf_counter() - tm)
+raw_files.shutdown()
 if server:
     earth_light.close()
-    server.close()
+    server.close()  # once the composed images are all written
 writer.frames.sort(key=lambda f: as_utc(f["utc"]))  # (resumed: in the steps' order)
 writer.save()
+writer.close()
+if VIEW.get("offscreen") is not None:
+    VIEW["offscreen"].free()
 print("run written to", args.output)

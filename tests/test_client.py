@@ -133,3 +133,163 @@ def test_the_earth_light_is_made_in_parallel_and_used_from_the_next_step(tmp_pat
     assert made == [steps[0].utc] and started == [steps[4].utc]  # the first made, then ahead
     assert [o[1] for o in out] == [True, False, False, False, False, True]
     assert out[5][0].name == "env00001.hdr" and out[4][0].name == "env00000.hdr"
+
+
+def test_a_map_is_prepared_when_used_without_a_server_that_says_when_it_arrives(tmp_path):
+    class Pending:
+        def __init__(self, out):
+            self.out = out
+
+        def result(self):
+            return self.out
+
+    prepared = []
+
+    def prepare(path, radiance):
+        prepared.append(path.name)
+        return path.name.upper()
+
+    loop = EarthLightLoop(lambda *a: None, tmp_path, every=1.0,
+                          start=lambda frame, utc, width, out: Pending(out), prepare=prepare)
+    steps = [Step.from_dict(d, i) for i, d in enumerate(demo_steps(seconds=1.5, fps=4.0))]
+    seen = []
+    for s in steps:
+        path, new = loop.at(s)
+        if new:
+            seen.append((s.name, loop.prepared))
+    loop.close()
+    assert seen == [("frame0000", "ENV00000.HDR"), ("frame0005", "ENV00001.HDR")]
+    assert prepared == ["env00000.hdr", "env00001.hdr"]
+
+
+def test_not_waiting_for_a_fit_keeps_the_map_before_until_it_is_done(tmp_path):
+    import threading
+    import time
+
+    class Pending:  # a map whose answer has already arrived
+        def __init__(self, out):
+            self.out = out
+
+        def result(self):
+            return self.out
+
+        def on_ready(self, fn):
+            fn(self.out, None)
+
+    release = {"env00001.hdr": threading.Event(), "env00002.hdr": threading.Event()}
+
+    def prepare(path, radiance):
+        if path.name in release:
+            release[path.name].wait(5.0)  # a slow fit
+        return path.name
+
+    loop = EarthLightLoop(lambda *a: None, tmp_path, every=1.0, prepare=prepare, wait=False,
+                          start=lambda frame, utc, width, out: Pending(out))  # fmt: skip
+    steps = [Step.from_dict(d, i) for i, d in enumerate(demo_steps(seconds=2.5, fps=4.0))]
+    for s in steps[:5]:  # frame0004 asks for the second map
+        loop.at(s)
+    t0 = time.perf_counter()
+    path, new = loop.at(steps[5])  # its fit not done: the first map, no wait
+    assert time.perf_counter() - t0 < 1.0
+    assert (path.name, new, loop.prepared) == ("env00000.hdr", False, "env00000.hdr")
+    release["env00001.hdr"].set()
+    while not loop._preparing.done():
+        time.sleep(0.01)
+    path, new = loop.at(steps[6])  # done: used from here, one step later
+    assert (path.name, new, loop.prepared) == ("env00001.hdr", True, "env00001.hdr")
+    assert loop.at(steps[7]) == (path, False)
+    # frame0008 asks for the third; frame0009 does not wait for it...
+    assert loop.at(steps[8])[0].name == "env00001.hdr"
+    assert loop.at(steps[9]) == (path, False)
+    # ...but a step at which the next map is due does
+    late = Step.from_dict(list(demo_steps(seconds=3.5, fps=4.0))[12], 12)
+    threading.Timer(0.2, release["env00002.hdr"].set).start()
+    path, new = loop.at(late)
+    assert (path.name, new, loop.prepared) == ("env00002.hdr", True, "env00002.hdr")
+    assert loop.pending is not None  # and asks for the next one
+    loop.close()
+
+
+FAKE_MAP_SERVER = r'''
+import json, sys, time
+import numpy as np
+inp, out = sys.stdin.buffer, sys.stdout.buffer
+out.write(json.dumps({"ready": True, "k_rgb": [1, 1, 1], "protocol": 2}).encode() + b"\n")
+out.flush()
+while True:
+    line = inp.readline()
+    if not line:
+        break
+    req = json.loads(line)
+    payload = inp.read(req["payload"]) if req.get("payload") else None
+    if req["op"] == "quit":
+        out.write(b'{"ok": true}\n'); out.flush(); break
+    if req["op"] == "environment":
+        w = req["width"]
+        env = np.full((w // 2, w, 3), float(req["utc"][17:19]), np.float32)
+        if req.get("reply") == "raw":
+            out.write(json.dumps({"out": req["out"], "shape": list(env.shape),
+                                  "dtype": "float32", "payload": env.nbytes}).encode() + b"\n")
+            out.write(env.tobytes())
+        else:
+            out.write(json.dumps({"out": req["out"]}).encode() + b"\n")
+    else:  # compose: slow, so the map's answer is read while waiting for it
+        time.sleep(0.3)
+        out.write(json.dumps({"white": 1.0}).encode() + b"\n")
+    out.flush()
+'''
+
+
+def test_a_map_is_prepared_in_a_thread_as_soon_as_its_answer_arrives(tmp_path):
+    import threading
+    import time
+
+    import numpy as np
+
+    from orbital_earth.client import EarthServer
+
+    script = tmp_path / "fake_map_server.py"
+    script.write_text(FAKE_MAP_SERVER, encoding="utf-8")
+    for raw in (False, True):
+        server = EarthServer([sys.executable, str(script)])
+        log = []
+
+        def prepare(path, radiance, log=log):
+            log.append((path.name, None if radiance is None else float(radiance.mean()),
+                        threading.current_thread() is threading.main_thread(), time.time()))
+            return path.name
+
+        loop = EarthLightLoop(server.environment, tmp_path / f"maps{raw}", every=1.0, width=8,
+                              start=server.environment_async, prepare=prepare, raw=raw)
+        steps = [Step.from_dict(d, i) for i, d in enumerate(demo_steps(seconds=1.5, fps=4.0))]
+        for s in steps:
+            loop.at(s)  # (frame0004 asks for a map: its answer comes while composing)
+            if s.name == "frame0004":
+                t0 = time.time()
+                server.compose(np.eye(4), np.eye(3), 3, 4, s.stage, s.utc, None, [1, 1, 1],
+                               bbox=(0, 0, 0, 0), reply="none")  # fmt: skip
+                t1 = time.time()
+                assert len(log) == 2 and log[1][3] < t1  # prepared before compose returned
+            if s.name == "frame0005":
+                assert loop.prepared == "env00001.hdr"
+        loop.close()
+        server.close()
+        assert log[0][:3] == ("env00000.hdr", None, True)  # the first map: in the loop
+        # the second: in the worker, with the map's floats when asked for and sent
+        assert log[1][:3] == ("env00001.hdr", 1.0 if raw else None, False)
+        assert t0 <= log[1][3]
+
+
+def test_the_server_quality_is_passed_to_its_command_line_or_left_at_its_default():
+    import pytest
+
+    from orbital_earth.client import EarthServer
+
+    plain = EarthServer.wsl_command("py", "/g", repo="/r", tiles="/t")
+    assert plain[-1] == "cd /r && PYTHONPATH=/r py -m orbital_earth serve --globe /g --tiles /t"
+    fast = EarthServer.wsl_command("py", "/g", repo="/r", quality="realtime")
+    assert fast[-1].endswith("serve --globe /g --quality realtime")
+    with pytest.raises(ValueError):
+        EarthServer.wsl_command("py", "/g", repo="/r", quality="fast")
+    with pytest.raises(ValueError):
+        EarthServer.start("/g", quality="fast")

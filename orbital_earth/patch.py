@@ -80,14 +80,15 @@ def load_patch(folder, atm, g, texture_dtype=torch.float16):
     return patch_from_arrays(arrays, meta, atm, g, texture_dtype)
 
 
-def patch_from_arrays(arrays, meta, atm, g, texture_dtype=torch.float16):
+def patch_from_arrays(arrays, meta, atm, g, texture_dtype=torch.float16, veil_wide=None):
     """A patch from its maps (`arrays`: "own" and "surface", 8-bit sRGB codes (H, W, 3, RGB);
     the PATCH_MAPS present; NumPy arrays or tensors) on the grid of `meta` ("box_deg",
     "deg_per_px"), for the volume clouds of asymmetry `g`, with the settings of the
     atmosphere `atm`: coverage (a smooth step of the own luminance over `patch_cover`), optical
     depth from the own reflectance (two-stream, tau = 2 r / ((1 - g)(1 - r))), the colour that
     makes a full column reflect it, C (1 - exp(-(2 - g) tau)) = r, and its pyramid (stored as
-    `texture_dtype`: float16, or uint8 sRGB codes, see `_core.texel_store`)."""
+    `texture_dtype`: float16, or uint8 sRGB codes, see `_core.texel_store`). `veil_wide`: the
+    cirrus veil's orientation source around the patch (cirrus_veil's `wide`), or None."""
     device = atm.device
     lut = torch.tensor(srgb_decode_table(), dtype=torch.float32, device=device)
     pixels = torch.as_tensor(arrays["own"], device=device)  # sRGB codes, or linear floats
@@ -149,19 +150,13 @@ def patch_from_arrays(arrays, meta, atm, g, texture_dtype=torch.float16):
     veil_map = None
     if atm.cirrus and "cirrus" in arrays:
         mask = torch.as_tensor(arrays["cirrus"], device=device)
-        veil_tau = None
-        if "veil_tau" in arrays:  # the retrieval's thin high clouds
-            veil_tau = torch.as_tensor(arrays["veil_tau"], device=device).float()
-            if atm.cirrus_halo and "veil_halo_tau" in arrays:  # thin outflow around high clouds
-                halo = torch.as_tensor(arrays["veil_halo_tau"], device=device).float()
-                veil_tau = torch.maximum(veil_tau, atm.cirrus_halo * halo)
-                del halo
-        held = [veil_tau]  # handed over in a list so that cirrus_veil can free it once used
-        del veil_tau
+        # the retrieval's thin high clouds, handed over in a list so that cirrus_veil can
+        # free them once used
+        held = [veil_arrays_tau(atm, arrays, device)]
         deg = meta["deg_per_px"]
         origin = (round((90.0 - meta["box_deg"]["lat_max"]) / deg),
                   round((meta["box_deg"]["lon_min"] + 180.0) / deg))  # fmt: skip
-        veil_map = cirrus_veil(atm, mask, tau_map, g, held, origin)
+        veil_map = cirrus_veil(atm, mask, tau_map, g, held, origin, veil_wide)
         del mask
     heights = None
     if atm.cot_texture > 0 and "cot" in arrays:
@@ -193,27 +188,31 @@ def patch_from_arrays(arrays, meta, atm, g, texture_dtype=torch.float16):
                  thick)  # fmt: skip
 
 
-def cirrus_veil(atm, mask, tau_map, g, veil_tau=None, origin=(0, 0)):
-    """Optical depth (H, W, float16) of the cirrus as a two-dimensional ice veil with fibres.
+VEIL_Q = 8  # the cirrus veil's orientation grid: 1/8 of the texels
 
-    tau_v = max(veil_tau, alpha tau_own,ice): the retrieval's thin high clouds (smoothed over
-    `cirrus_veil_smooth_texels`, at most `cirrus_veil_max_tau`) and the visible cirrus
-    texels' own reflectance turned into an ice optical depth (two-stream inverse with
-    `cirrus_g`), alpha their soft-edged mask. The sheet is then smoothed along the streaks
-    (curved line-integral convolution) and modulated by filaments: ridged value noise in
-    coordinates stretched along the streaks (`filaments`). The streak orientation comes from
-    the structure tensor of tau_v at 1/8 resolution, smoothed over ~60 km and blended towards
-    its mean over ~240 km where its coherence is low, with a gentle waviness. Synthetic
-    detail below the data's 0.5-1 km, oriented by the data.
 
-    Everything is a function of the place, not of the patch: the noises are read at the
-    texels' coordinates on the global grid (`origin`: the global row and column of the
-    patch's first texel, at its resolution) and every smoothing is local (no wrap, no mean
-    over the patch). Two patches over the same ground draw the same veil there: a tiled
-    product's patches replace each other without the fibres jumping."""
-    if isinstance(veil_tau, list):  # handed over by load_patch: freed here once used
-        veil_tau = veil_tau.pop()
-    dev = atm.device
+def own_tau(own, g):
+    """The cloud optical depth (float32) of linear own reflectances (..., 3): two-stream,
+    tau = 2 r / ((1 - g)(1 - r)), r the luminance clamped to [0.02, 0.9] (patch_from_arrays)."""
+    luma = torch.tensor(LUMA, dtype=torch.float32, device=own.device)
+    r = torch.clamp(torch.clamp(own @ luma, min=1e-4), 0.02, 0.9)
+    return 2 * r / ((1 - g) * (1 - r))
+
+
+def veil_arrays_tau(atm, arrays, device):
+    """The retrieval's veil optical depth of a patch's maps (with the halo), or None."""
+    if "veil_tau" not in arrays:
+        return None
+    veil_tau = torch.as_tensor(arrays["veil_tau"], device=device).float()
+    if atm.cirrus_halo and "veil_halo_tau" in arrays:  # thin outflow around high clouds
+        halo = torch.as_tensor(arrays["veil_halo_tau"], device=device).float()
+        veil_tau = torch.maximum(veil_tau, atm.cirrus_halo * halo)
+    return veil_tau
+
+
+def veil_source(atm, mask, tau_map, g, veil_tau=None):
+    """The cirrus veil's sheet before its streaks (cirrus_veil): tau_v = max(sheet, alpha
+    tau_own,ice) (float32, H x W)."""
     rows, cols = tau_map.shape
     block = max(1, (1 << 22) // cols)
     alpha = blur_edge(mask.float(), 3.0)
@@ -231,8 +230,61 @@ def cirrus_veil(atm, mask, tau_map, g, veil_tau=None, origin=(0, 0)):
         del veil_tau
         torch.maximum(tau_v, sheet, out=tau_v)
         del sheet
-    q = 8  # orientation at 1/8 resolution
-    small = F.avg_pool2d(tau_v[None, None], q, ceil_mode=True)[0, 0]
+    return tau_v
+
+
+def veil_block_coarse(atm, arrays, g, device):
+    """One block's veil sheet (veil_source, the block on its own) averaged over VEIL_Q x VEIL_Q
+    texels: the source of the streaks' orientation around a tiled patch (cirrus_veil's
+    `wide`), float32 on the host; None without cirrus maps."""
+    if "cirrus" not in arrays or "own" not in arrays:
+        return None
+    lut = torch.tensor(srgb_decode_table(), dtype=torch.float32, device=device)
+    own = torch.as_tensor(arrays["own"], device=device)
+    own = own.float() if own.is_floating_point() else lut[own.long()]
+    tau_map = own_tau(own, g).half()  # stored as patch_from_arrays stores it
+    del own
+    mask = torch.as_tensor(arrays["cirrus"], device=device)
+    tau_v = veil_source(atm, mask, tau_map, g, veil_arrays_tau(atm, arrays, device))
+    return F.avg_pool2d(tau_v[None, None], VEIL_Q, ceil_mode=True)[0, 0].cpu().numpy()
+
+
+def cirrus_veil(atm, mask, tau_map, g, veil_tau=None, origin=(0, 0), wide=None):
+    """Optical depth (H, W, float16) of the cirrus as a two-dimensional ice veil with fibres.
+
+    tau_v = max(veil_tau, alpha tau_own,ice): the retrieval's thin high clouds (smoothed over
+    `cirrus_veil_smooth_texels`, at most `cirrus_veil_max_tau`) and the visible cirrus
+    texels' own reflectance turned into an ice optical depth (two-stream inverse with
+    `cirrus_g`), alpha their soft-edged mask. The sheet is then smoothed along the streaks
+    (curved line-integral convolution) and modulated by filaments: ridged value noise in
+    coordinates stretched along the streaks (`filaments`). The streak orientation comes from
+    the structure tensor of tau_v at 1/8 resolution, smoothed over ~60 km and blended towards
+    its mean over ~240 km where its coherence is low, with a gentle waviness. Synthetic
+    detail below the data's 0.5-1 km, oriented by the data.
+
+    Everything is a function of the place, not of the patch: the noises are read at the
+    texels' coordinates on the global grid (`origin`: the global row and column of the
+    patch's first texel, at its resolution) and every smoothing is local (no wrap, no mean
+    over the patch). Two patches over the same ground draw the same veil there: a tiled
+    product's patches replace each other without the fibres jumping.
+
+    `wide`: (map, (row, col)), the sheet at 1/VEIL_Q resolution over a region wider than the
+    patch (the patch's first coarse texel at row, col of it), from which the orientation is
+    taken instead of the patch's own sheet: its smoothings reach ~1800 texels, further than a
+    tiled patch's margin, and would see the patch's edges (two boxes, two veils)."""
+    if isinstance(veil_tau, list):  # handed over by load_patch: freed here once used
+        veil_tau = veil_tau.pop()
+    dev = atm.device
+    rows, cols = tau_map.shape
+    block = max(1, (1 << 22) // cols)
+    tau_v = veil_source(atm, mask, tau_map, g, veil_tau)
+    del veil_tau
+    q = VEIL_Q  # orientation at 1/8 resolution
+    h8, w8 = -(-rows // q), -(-cols // q)
+    if wide is None:
+        small, (oy, ox) = F.avg_pool2d(tau_v[None, None], q, ceil_mode=True)[0, 0], (0, 0)
+    else:
+        small, (oy, ox) = wide
     gy, gx = torch.gradient(small)
     # ~60 km at 1/8 of a ~0.5 km grid: cirrus streaks follow the upper wind over hundreds of km
     sig = 15.0
@@ -248,6 +300,7 @@ def cirrus_veil(atm, mask, tau_map, g, veil_tau=None, origin=(0, 0)):
     theta = 0.5 * torch.atan2(2 * jxy, jxx - jyy) + math.pi / 2  # along the streaks
     # double-angle field to full resolution (no wrap of the axial angle), then halved
     dbl = torch.stack([torch.cos(2 * theta), torch.sin(2 * theta), coh])[None]
+    dbl = dbl[..., oy : oy + h8, ox : ox + w8]  # the patch's part
 
     def upsampled(field, channel):
         return F.interpolate(field[:, channel : channel + 1], size=(rows, cols),
@@ -256,7 +309,6 @@ def cirrus_veil(atm, mask, tau_map, g, veil_tau=None, origin=(0, 0)):
     ang = 0.5 * torch.atan2(upsampled(dbl, 1), upsampled(dbl, 0))
     coh_f = torch.clamp(upsampled(dbl, 2), 0, 1)
     # gentle waviness of the streaks: +-22 deg over 40-80 km, a value noise of the place
-    h8, w8 = small.shape
     lattice, size = _noise_lattice(141, dev)
     y8 = origin[0] / q + torch.arange(h8, device=dev, dtype=torch.float32)[:, None]
     x8 = origin[1] / q + torch.arange(w8, device=dev, dtype=torch.float32)[None, :]
@@ -300,6 +352,24 @@ def _value_noise(lattice, size, uu, vv):
     return out.reshape(uu.shape)
 
 
+# the veil's streaks and fibres (_lic, filaments) on CUDA with NVIDIA Warp installed:
+# orbital_earth.fast.veil, the same maths in one GPU thread per texel (False: PyTorch's code)
+WARP_VEIL = True
+
+
+def _fast_veil(dev):
+    """orbital_earth.fast.veil when it can run on `dev`, else None."""
+    if not WARP_VEIL or torch.device(dev).type != "cuda":
+        return None
+    import importlib.util
+
+    if importlib.util.find_spec("warp") is None:
+        return None
+    from .fast import veil
+
+    return veil
+
+
 def _lic(src, rows, cols, level, half_len, angle, dev):
     """Curved line-integral convolution at 1/`level` resolution, upsampled, of the map handed
     over in the list `src` (freed once sampled) along the streak directions `angle`; half_len
@@ -319,32 +389,36 @@ def _lic(src, rows, cols, level, half_len, angle, dev):
         return F.grid_sample(field, grid, mode="bilinear", padding_mode="border",
                              align_corners=True)[0]  # fmt: skip
 
-    out = torch.empty((h, w), device=dev)
-    step = max(1, (1 << 22) // w)
-    for r0 in range(0, h, step):  # each texel follows its own streamline
-        r1 = min(h, r0 + step)
-        yy = torch.arange(r0, r1, device=dev, dtype=torch.float32)[:, None]
-        yy = yy.expand(r1 - r0, w)
-        xx = torch.arange(w, device=dev, dtype=torch.float32)[None, :].expand(r1 - r0, w)
-        total = noise[0, 0, r0:r1].clone()
-        weight = torch.ones_like(total)
-        for direction in (1.0, -1.0):
-            px, py = xx.clone(), yy.clone()
-            d0 = 0.5 * torch.atan2(sample(vec, px, py)[1], sample(vec, px, py)[0])
-            vx, vy = torch.cos(d0) * direction, torch.sin(d0) * direction
-            for k in range(1, steps + 1):
-                px = px + vx
-                py = py + vy
-                dd = sample(vec, px, py)
-                a2 = 0.5 * torch.atan2(dd[1], dd[0])
-                nx, ny = torch.cos(a2), torch.sin(a2)
-                flip = torch.sign(nx * vx + ny * vy)  # axial field: keep going forwards
-                flip = torch.where(flip == 0, torch.ones_like(flip), flip)
-                vx, vy = nx * flip, ny * flip
-                wk = 0.5 * (1 + math.cos(math.pi * k / (steps + 1)))  # Hann
-                total += wk * sample(noise, px, py)[0]
-                weight += wk
-        out[r0:r1] = total / weight
+    fast = _fast_veil(dev)
+    if fast is not None:  # one GPU thread per texel (the same steps, up to rounding)
+        out = fast.lic(vec[0], noise[0, 0], steps)
+    else:
+        out = torch.empty((h, w), device=dev)
+        step = max(1, (1 << 22) // w)
+        for r0 in range(0, h, step):  # each texel follows its own streamline
+            r1 = min(h, r0 + step)
+            yy = torch.arange(r0, r1, device=dev, dtype=torch.float32)[:, None]
+            yy = yy.expand(r1 - r0, w)
+            xx = torch.arange(w, device=dev, dtype=torch.float32)[None, :].expand(r1 - r0, w)
+            total = noise[0, 0, r0:r1].clone()
+            weight = torch.ones_like(total)
+            for direction in (1.0, -1.0):
+                px, py = xx.clone(), yy.clone()
+                d0 = 0.5 * torch.atan2(sample(vec, px, py)[1], sample(vec, px, py)[0])
+                vx, vy = torch.cos(d0) * direction, torch.sin(d0) * direction
+                for k in range(1, steps + 1):
+                    px = px + vx
+                    py = py + vy
+                    dd = sample(vec, px, py)
+                    a2 = 0.5 * torch.atan2(dd[1], dd[0])
+                    nx, ny = torch.cos(a2), torch.sin(a2)
+                    flip = torch.sign(nx * vx + ny * vy)  # axial field: keep going forwards
+                    flip = torch.where(flip == 0, torch.ones_like(flip), flip)
+                    vx, vy = nx * flip, ny * flip
+                    wk = 0.5 * (1 + math.cos(math.pi * k / (steps + 1)))  # Hann
+                    total += wk * sample(noise, px, py)[0]
+                    weight += wk
+            out[r0:r1] = total / weight
     del vec, noise
     if level > 1:
         out = F.interpolate(out[None, None], size=(rows, cols), mode="bilinear",
@@ -373,6 +447,11 @@ def filaments(atm, ang, rows, cols, weights=None, origin=(0, 0), directions=8):
     warp_lat, ws = lattice()
     octaves = [((16.0, 0.5), lattice()), ((7.0, 0.8), lattice()), ((3.0, 1.0), lattice())]
     pres_lat, ps = lattice()
+    fast = _fast_veil(dev)
+    if fast is not None:  # one GPU thread per texel (the same reads, up to rounding)
+        lattices = [x[0, 0] for x in (warp_lat, *(o[1][0] for o in octaves), pres_lat)]
+        return fast.filaments(ang, weights, lattices, origin, directions, atm.veil_warp,
+                              atm.veil_aspect)  # fmt: skip
     width = math.pi / directions
     out = torch.zeros((rows, cols), device=dev)
     step = max(1, (1 << 22) // cols)

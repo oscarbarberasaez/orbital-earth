@@ -1,7 +1,10 @@
 """The renderer: the Earth seen by a camera at a UTC instant, and its composition."""
 
+import contextlib
 import functools
 import math
+import time
+from datetime import timedelta
 from pathlib import Path
 
 import numpy as np
@@ -56,9 +59,51 @@ def _stretch(shape):
     raise ValueError(f"unknown Earth shape {shape!r}")
 
 
+def _rotated(r1, r2, k):
+    """The rotation that took `r1` to `r2` (3 x 3), continued: its angle times k."""
+    m = r2 @ r1.T
+    angle = math.acos(min(1.0, max(-1.0, 0.5 * (np.trace(m) - 1.0))))
+    axis = np.array([m[2, 1] - m[1, 2], m[0, 2] - m[2, 0], m[1, 0] - m[0, 1]])
+    norm = np.linalg.norm(axis)
+    if norm < 1e-12:
+        return np.eye(3)
+    return _axis_rotation(axis / norm, angle * k)
+
+
+def _axis_rotation(axis, angle):
+    x = np.array([[0.0, -axis[2], axis[1]], [axis[2], 0.0, -axis[0]], [-axis[1], axis[0], 0.0]])
+    return np.eye(3) + math.sin(angle) * x + (1.0 - math.cos(angle)) * (x @ x)
+
+
+def _turned(p1, p2, k):
+    """A point moving from `p1` to `p2` (m) continued k times as far: turning about the centre
+    as it did, its distance from the centre changing linearly (an orbit, a ground track)."""
+    axis = np.cross(p1, p2)
+    norm = np.linalg.norm(axis)
+    r1, r2 = np.linalg.norm(p1), np.linalg.norm(p2)
+    radius = r2 + (r2 - r1) * k
+    if norm < 1e-9 * r1 * r2:
+        return p2 + (p2 - p1) * k
+    angle = math.atan2(norm, float(p1 @ p2))
+    return _axis_rotation(axis / norm, angle * k) @ p2 * (radius / r2)
+
+
+AUTO_PREFETCH_MAX_DT = 10.0  # (s) a camera moved by a longer step is not extrapolated
+AUTO_PREFETCH_MAX_S = 300.0  # (s) the furthest the auto prefetch looks ahead in a sequence
 GRAPHS_MIN_GB = 6.0  # the GPU budget from which the CUDA graphs are used by default
 GRAPHS_GB = 1.2  # what they hold (measured: ~1.1 GB)
 TILED_MARGIN_BLOCKS = 1  # blocks of a tiled patch around the box it is used in
+
+
+def _warp_unavailable(device):
+    """Why the warp backend cannot run on `device` (None: it can)."""
+    import importlib.util
+
+    if device.type != "cuda":
+        return f"it needs a CUDA device, not {device}"
+    if importlib.util.find_spec("warp") is None:
+        return "NVIDIA Warp is not installed (pip install orbital-earth[fast])"
+    return None
 
 
 def scaled_camera(camera, scale):
@@ -94,12 +139,26 @@ class EarthRenderer:
 
     `cuda_graphs`: replay the render's loops as CUDA graphs (calls up to ~1 M rays: the
     per-frame cost of a 256 x 256 image 0.08 -> 0.04 s), holding ~1 GB of GPU memory; by
-    default when the budget is at least `GRAPHS_MIN_GB`."""
+    default when the budget is at least `GRAPHS_MIN_GB`.
+
+    `backend`: what computes `render` and `environment`. "torch" (default): PyTorch, on the
+    CPU or a GPU, the validated reference. "warp": one NVIDIA Warp kernel per frame on a CUDA
+    device (`orbital_earth.fast`, `pip install orbital-earth[fast]`), ~7-18 x faster, equal to
+    "torch" up to rounding (relative p99 < 1e-3) with `jitter="exact"`; its first frame
+    compiles the kernel (~15 s, then cached on disk). "auto": "warp" where it can run (Warp
+    importable, a CUDA device, the renderer's settings supported), else "torch"; `backend`
+    says which was taken. `jitter` (warp): the cloud march's sample offsets, "hash" (default:
+    a hash of each sub-pixel, the same whatever the calls or rows) or "exact" (the torch
+    backend's draws, for the same image up to rounding). `quality` (warp): "exact" (default,
+    the reference's estimator) or "realtime" (approximations for 30 fps video, see
+    `orbital_earth.fast.FastRenderer`); it can be changed between frames. `realtime`: the
+    settings of "realtime" (`orbital_earth.fast.RealtimeOptions` or a dict of them)."""
 
     def __init__(self, globe, patch=None, device=None, atmosphere=None, clouds=None,
                  camera_model=None, memory_fraction=None, shape="wgs84", vram_gb=None,
                  texture_bits=None, globe_reduce=None, tiles=None, tiled_px=None,
-                 cuda_graphs=None):  # fmt: skip
+                 cuda_graphs=None, backend="torch", jitter=None, quality="exact",
+                 realtime=None):  # fmt: skip
         if device is None:
             device = "cuda" if torch.cuda.is_available() else "cpu"
         self.device = torch.device(device)
@@ -173,6 +232,57 @@ class EarthRenderer:
             o, h, w = (int(x) for x in self.globe.ground.levels[0])
             self.globe_texel_m = math.pi * EARTH_RADIUS / h
             self.tiled.fade_m = self.globe_texel_m  # its patches fade into the global layer
+        self._set_backend(backend, jitter, quality, realtime)
+
+    def _set_backend(self, backend, jitter, quality, realtime=None):
+        """The backend of render and environment (see the class)."""
+        if backend not in ("auto", "torch", "warp"):
+            raise ValueError('backend: "auto", "torch" or "warp"')
+        self._fast = None
+        self.patch_hooks = []  # called with each tiled patch assembled (in its thread)
+        self.prefetch_lead_s = None  # see prefetch
+        self._seen = []  # the last views rendered: (wall time, when, camera)
+        self._auto_next = None  # the instant of the next look ahead
+        if backend != "torch":
+            reason = _warp_unavailable(self.device)
+            if reason is None:
+                try:
+                    from .fast import FastRenderer
+
+                    self._fast = FastRenderer(self, jitter=jitter or "hash", quality=quality,
+                                              realtime=realtime)  # fmt: skip
+                except NotImplementedError as e:
+                    reason = str(e)
+            if reason is not None and backend == "warp":
+                raise RuntimeError(f"the warp backend cannot run: {reason}")
+        # the torch backend keeps the prefetch to its caller: its frames stay those of the
+        # validated sequences (another prefetch can choose another patch box)
+        self.auto_prefetch = self._fast is not None
+        if self._fast is None and backend == "auto" and (jitter, quality) != (None, "exact"):
+            import warnings
+
+            warnings.warn(f"backend auto: torch ({reason}), with its own jitter and the exact "
+                          "quality", stacklevel=3)  # fmt: skip
+            jitter, quality = None, "exact"
+        if self._fast is None:
+            if jitter not in (None, "exact"):
+                raise ValueError('the torch backend draws its jitter per call: jitter="exact"')
+            if quality != "exact":
+                raise ValueError('quality "realtime" needs the warp backend')
+        self.backend = "torch" if self._fast is None else "warp"
+
+    @property
+    def quality(self):
+        """The warp backend's quality level ("exact" with the torch backend)."""
+        return "exact" if self._fast is None else self._fast.quality
+
+    @quality.setter
+    def quality(self, value):
+        if self._fast is None:
+            if value != "exact":
+                raise ValueError('quality "realtime" needs the warp backend')
+            return
+        self._fast.quality = value
 
     @staticmethod
     def _covers(box, need):
@@ -190,7 +300,8 @@ class EarthRenderer:
 
         # where the patch has a share: footprints under twice the global layer's texel
         # (96 samples a side: the focus that follows it moves smoothly from frame to frame)
-        return needed_box(view, camera.K, camera.width, camera.height,
+        # on the host (~0.5 ms, no synchronisation with the frames queued on the GPU)
+        return needed_box(view.get("host", view), camera.K, camera.width, camera.height,
                           2.0 * self.globe_texel_m, self.tiled_deg, samples=96)  # fmt: skip
 
     def _tiled_box_for(self, need):
@@ -204,12 +315,16 @@ class EarthRenderer:
         c0 = round((clon + 180.0) / d - n / 2)
         return 90.0 - (r0 + n) * d, 90.0 - r0 * d, -180.0 + c0 * d, -180.0 + (c0 + n) * d
 
-    def _assemble(self, box):
+    def _assemble(self, box, background=False):
         """The patch of `box` with its margin of blocks (smoothings such as the cirrus veil's
-        reach ~3 deg: they see real ground beyond what is drawn)."""
+        reach ~3 deg: they see real ground beyond what is drawn); `background`: a prefetch
+        (tiled.patch_for)."""
         m = TILED_MARGIN_BLOCKS * self.tiled.block_deg
-        return self.tiled.patch_for(max(-90.0, box[0] - m), min(90.0, box[1] + m),
-                                    box[2] - m, box[3] + m)  # fmt: skip
+        patch = self.tiled.patch_for(max(-90.0, box[0] - m), min(90.0, box[1] + m),
+                                     box[2] - m, box[3] + m, background)  # fmt: skip
+        for hook in self.patch_hooks:  # what a backend derives from it, made with it
+            hook(patch)
+        return patch
 
     def _set_focus(self, need):
         """The patch's focus (patch_weight) on the ground the view needs; none without it."""
@@ -220,18 +335,35 @@ class EarthRenderer:
         else:
             values = tuple(math.radians(x) for x in (need[0], need[1], need[2],
                                                      need[3] - need[2]))  # fmt: skip
+        self.focus_rad = values  # its host copy (clouds.highest_top)
         self.patch.focus.copy_(torch.tensor(values, dtype=torch.float64), non_blocking=True)
 
-    def _tiled_patch(self, view, camera):
+    def _held_box(self):
+        """The ground the current patch holds: its box and its margin of blocks."""
+        if self.patch is None or self.tiled_box is None:
+            return None
+        m = TILED_MARGIN_BLOCKS * self.tiled.block_deg
+        b = self.tiled_box
+        return max(-90.0, b[0] - m), min(90.0, b[1] + m), b[2] - m, b[3] + m
+
+    def _tiled_patch(self, view, camera, wait=True):
         """Assemble the full-resolution patch the view needs when it is not the current one;
-        a prefetched one (`prefetch`) that holds it is taken instead, at once."""
+        a prefetched one (`prefetch`) that holds it is taken instead, at once. Without `wait`,
+        while the current patch's margin still holds the view, a prefetch on its way is not
+        waited for (the margin is drawn meanwhile: the same ground at full resolution) and one
+        is started if none is."""
+        self._margin_swap = not wait  # (what the auto prefetch aims at)
         need = self._tiled_need(view, camera)
         if need is None or self._covers(self.tiled_box, need):
             self._set_focus(need)
             return
         pending = self.tiled_pending
+        ready = pending is not None and pending[1].done() and self._covers(pending[0], need)
+        if not wait and not ready and self._covers(self._held_box(), need):
+            self._set_focus(need)  # (the auto prefetch asks for the next patch)
+            return
         if pending is not None and self._covers(pending[0], need):
-            patch = pending[1].result()  # assembled meanwhile (or finished now)
+            patch = self._handed_over(pending[1].result())  # assembled meanwhile (or now)
             drop_cuda_graphs()  # they hold the patch given up
             self.patch, self.tiled_box = patch, pending[0]
             self.tiled_pending = None
@@ -246,7 +378,7 @@ class EarthRenderer:
         self.patch = None  # its memory back before the next one is assembled
         drop_cuda_graphs()  # (the graphs of it hold it)
         if pending is not None:
-            pending[1].result()
+            self._handed_over(pending[1].result())
             self.tiled_pending = None
         if self.device.type == "cuda":
             torch.cuda.empty_cache()
@@ -257,31 +389,177 @@ class EarthRenderer:
         """Start assembling, in a thread, the tiled patch a later view (`camera` at `when`)
         will need, when the current patch does not hold it: `render` then takes it at once
         instead of stopping for seconds (call it a few frames ahead in a sequence). Takes the
-        memory of a second patch while both are held. Without a tiled product, nothing."""
+        memory of a second patch while both are held. Without a tiled product, nothing.
+
+        `render` also prefetches by itself (`auto_prefetch`, on by default): from the motion
+        of the last views it renders it foresees where the camera will be `prefetch_lead_s`
+        of wall time ahead (at the rate the sequence's time advances; by default twice the
+        last assembly's time, ~1.2-2.7 s), and starts the patch of the first instant whose
+        need leaves the current patch. A camera that jumps is not extrapolated."""
+        need = self._need_of(camera, when, sun)
+        if need is not None:
+            self._prefetch_box(need)
+
+    def _need_of(self, camera, when, sun=None):
+        """The box a view needs when the current patch does not hold it, else None: when it
+        leaves the patch's box, or, for a renderer drawing the margin meanwhile (one that does
+        not wait, see _tiled_patch), the ground the patch holds."""
         if self.tiled is None:
-            return
+            return None
         need = self._tiled_need(self.view(camera, as_utc(when), sun), camera)
-        if need is None or self._covers(self.tiled_box, need):
-            return
-        box = self._tiled_box_for(need)
+        drawn = self._held_box() if getattr(self, "_margin_swap", False) else self.tiled_box
+        if need is None or self._covers(drawn, need):
+            return None
+        return need
+
+    def _prefetch_box(self, need, later=()):
+        box = self._tiled_box_ahead(need, later)
         if box == self.tiled_box:  # the best for it is the current one (see _tiled_patch)
             return
         if self.tiled_pending is not None:
             if self._covers(self.tiled_pending[0], need) or self.tiled_pending[0] == box:
                 return  # already on its way
-            self.tiled_pending[1].result()  # one at a time
+            if not self.tiled_pending[1].done():
+                return  # one at a time: asked again later (not waited for here)
+            self._handed_over(self.tiled_pending[1].result())  # done, not taken: dropped
+            self.tiled_pending = None
         if self.tiled_worker is None:
             from concurrent.futures import ThreadPoolExecutor
 
             self.tiled_worker = ThreadPoolExecutor(1)
+        stream = None
+        if self.device.type == "cuda":
+            # its own stream: the frames rendered meanwhile do not queue behind its kernels;
+            # of high priority, its many small kernels go before a frame's long ones (a frame
+            # is late by them, not the frame that needs the patch)
+            if getattr(self, "_tiled_stream", None) is None:
+                self._tiled_stream = torch.cuda.Stream(self.device, priority=-1)
+            stream = self._tiled_stream
+            stream.wait_stream(torch.cuda.current_stream(self.device))
+
         def assemble():
-            with GPU_THREADS_LOCK:  # not during the capture of a CUDA graph
-                return self._assemble(box)
+            t0 = time.perf_counter()
+            with GPU_THREADS_LOCK, contextlib.ExitStack() as stack:  # (not during a capture)
+                if stream is not None:
+                    stack.enter_context(torch.cuda.stream(stream))
+                patch = self._assemble(box, background=True)
+                done = None
+                if stream is not None:
+                    done = torch.cuda.Event()
+                    done.record(stream)
+            self.assembly_s = time.perf_counter() - t0
+            return patch, done
 
         self.tiled_pending = (box, self.tiled_worker.submit(assemble))
 
+    def _tiled_box_ahead(self, need, later=()):
+        """The box for `need` (`_tiled_box_for`) or, given the needs of later views in order
+        (`later`), the box of whole blocks holding `need` that holds the most of them in a
+        row (the patch lasts longest; centred on `need` if no other holds more)."""
+        best = self._tiled_box_for(need)
+        if not later:
+            return best
+
+        def run(box):
+            k = 0
+            while k < len(later) and self._covers(box, later[k]):
+                k += 1
+            return k
+
+        best_run = run(best)
+        d = self.tiled.block_deg
+        for dr in (-2, -1, 0, 1, 2):
+            for dc in (-2, -1, 0, 1, 2):
+                box = (best[0] + dr * d, best[1] + dr * d, best[2] + dc * d, best[3] + dc * d)
+                if box[0] < -90.0 or box[1] > 90.0 or not self._covers(box, need):
+                    continue
+                k = run(box)
+                if k > best_run:
+                    best, best_run = box, k
+        return best
+
+    def _handed_over(self, result):
+        """A patch assembled on the prefetch's stream, usable on the current one: the current
+        stream waits for its kernels, and its memory is not reused before the current
+        stream's work on it is done."""
+        patch, done = result
+        if done is not None:
+            current = torch.cuda.current_stream(self.device)
+            current.wait_event(done)
+
+            def mark(x):
+                if isinstance(x, torch.Tensor):
+                    if x.is_cuda:
+                        x.record_stream(current)
+                elif isinstance(x, (tuple, list)):
+                    for y in x:
+                        mark(y)
+
+            mark(tuple(patch))
+        return patch
+
+    def _auto_prefetch(self, camera, when, sun, enabled=None):
+        """The prefetch of `render` (see `prefetch`): every quarter of the lead, the view the
+        camera's motion leads to; if its need leaves the current patch, the first instant it
+        does (bisected) is prefetched, in the box that holds the needs after it longest.
+        `enabled`: instead of `auto_prefetch`."""
+        if self.tiled is None or not (self.auto_prefetch if enabled is None else enabled):
+            return
+        now = time.perf_counter()
+        seen = self._seen
+        seen.append((now, when, camera))
+        del seen[:-2]
+        if len(seen) < 2:
+            return
+        (w1, t1, c1), (w2, t2, c2) = seen
+        dt = (t2 - t1).total_seconds()
+        if not 0.0 < dt <= AUTO_PREFETCH_MAX_DT or not now - w1 > 0.0 or (
+                c1.width, c1.height) != (c2.width, c2.height):  # fmt: skip
+            self._auto_next = None
+            return
+        rate = dt / max(w2 - w1, 1e-3)  # sequence seconds per wall second
+        lead_s = self.prefetch_lead_s or 2.0 * getattr(self, "assembly_s", 2.0)
+        horizon = min(rate * lead_s, AUTO_PREFETCH_MAX_S)
+        if getattr(self, "_auto_next", None) is not None and t2 < self._auto_next:
+            return
+        if self.tiled_pending is not None and not self.tiled_pending[1].done():
+            # one patch assembled at a time: nothing to start; looked at again once it is
+            # (its views, ~20 needs, would take the frame's thread from the assembly's)
+            return
+        self._auto_next = t2 + timedelta(seconds=horizon / 4)
+        p1, r1 = c1.in_ecef(t1)
+        p2, r2 = c2.in_ecef(t2)
+
+        def ahead(s):
+            k = s / dt
+            cam = Camera(_turned(p1, p2, k), _rotated(r1, r2, k) @ r2, c2.K, c2.width,
+                         c2.height)  # fmt: skip
+            return cam, t2 + timedelta(seconds=s)
+
+        need = self._need_of(*ahead(horizon), sun)  # (where the renderer will swap patches)
+        pending = self.tiled_pending
+        if need is None or (pending is not None and self._covers(pending[0], need)):
+            return
+        lo, hi = 0.0, horizon  # the first instant whose need leaves it, to ~1/16
+        for _ in range(4):
+            mid = 0.5 * (lo + hi)
+            n = self._need_of(*ahead(mid), sun)
+            if n is None:
+                lo = mid
+            else:
+                hi, need = mid, n
+        later = []  # the needs after it, every eighth of the lead over one and a half
+        for k in range(1, 13):
+            cam, t = ahead(hi + k * horizon / 8)
+            n = self._tiled_need(self.view(cam, as_utc(t), sun), cam)
+            if n is None:
+                break
+            later.append(n)
+        self._prefetch_box(need, later)
+
     @classmethod
-    def from_parts(cls, globe, patch, atmosphere, camera_model=None, shape="wgs84"):
+    def from_parts(cls, globe, patch, atmosphere, camera_model=None, shape="wgs84",
+                   backend="torch", jitter=None, quality="exact", realtime=None):  # fmt: skip
         """A renderer of already loaded parts (`globe.Globe`, `patch.Patch` or None,
         `atmosphere.Atmosphere`)."""
         self = cls.__new__(cls)
@@ -291,6 +569,7 @@ class EarthRenderer:
         self.camera_model = camera_model or CameraModel()
         self.atmosphere, self.globe, self.patch = atmosphere, globe, patch
         self.tiled = None
+        self._set_backend(backend, jitter, quality, realtime)
         return self
 
     # --- geometry ------------------------------------------------------------------------------
@@ -306,20 +585,28 @@ class EarthRenderer:
         position, rotation, sun = s @ position, s @ rotation, s @ sun
         sun = sun / np.linalg.norm(sun)
         dev = self.device
-        return {"frame_from_optical": tensor(rotation, dev), "origin": tensor(position, dev),
-                "sun": tensor(sun, dev), "turn": tensor(np.eye(3), dev)}  # fmt: skip
+        out = {"frame_from_optical": tensor(rotation, dev), "origin": tensor(position, dev),
+               "sun": tensor(sun, dev), "turn": tensor(np.eye(3), dev)}  # fmt: skip
+        if dev.type != "cpu":  # the same on the host: the frame's small geometric tests there
+            # (tiled need, Sun cosine, Moon) do not wait for the GPU's queue to drain
+            out["host"] = {"frame_from_optical": tensor(rotation, "cpu"),
+                           "origin": tensor(position, "cpu"), "sun": tensor(sun, "cpu"),
+                           "turn": tensor(np.eye(3), "cpu")}  # fmt: skip
+        return out
 
     def sun_cosine(self, camera, when, sun=None):
         """Cosine of the Sun's zenith angle at the ground point under the image centre (or the
         lowest image row that sees the ground; 1 without ground: the target alone)."""
         view = self.view(camera, when, sun)
+        view = view.get("host", view)  # on the host: no synchronisation with the GPU
         from ._core import pixel_rays
 
-        k = tensor(camera.K, self.device)
+        dev = view["origin"].device
+        k = tensor(camera.K, dev)
         for frac in (0.5, 0.75, 0.9, 1.0, 0.25, 0.0):
-            u = torch.tensor([camera.width / 2], dtype=torch.float64, device=self.device)
+            u = torch.tensor([camera.width / 2], dtype=torch.float64, device=dev)
             v = torch.tensor([max(camera.height * frac - 0.5, 0.5)], dtype=torch.float64,
-                             device=self.device)  # fmt: skip
+                             device=dev)  # fmt: skip
             ray = pixel_rays(view["frame_from_optical"], k, u, v)
             hit, d = ray_sphere(view["origin"], ray)
             if bool(hit[0]):
@@ -349,13 +636,15 @@ class EarthRenderer:
         from ._core import pixel_rays
 
         view = self.view(camera, when)
+        view = view.get("host", view)  # on the host: no synchronisation with the GPU
+        dev = view["origin"].device
         moon, _ = moon_position(when)
         moon = np.diag([1.0, 1.0, self.stretch]) @ moon
-        moon = tensor(moon / np.linalg.norm(moon), self.device)
+        moon = tensor(moon / np.linalg.norm(moon), dev)
         vv, uu = np.mgrid[0 : camera.height : step, 0 : camera.width : step]
-        u = torch.as_tensor(uu.ravel() + 0.5, dtype=torch.float64, device=self.device)
-        v = torch.as_tensor(vv.ravel() + 0.5, dtype=torch.float64, device=self.device)
-        rays = pixel_rays(view["frame_from_optical"], tensor(camera.K, self.device), u, v)
+        u = torch.as_tensor(uu.ravel() + 0.5, dtype=torch.float64, device=dev)
+        v = torch.as_tensor(vv.ravel() + 0.5, dtype=torch.float64, device=dev)
+        rays = pixel_rays(view["frame_from_optical"], tensor(camera.K, dev), u, v)
         hit, d = ray_sphere(view["origin"], rays)
         if not bool(hit.any()):
             return False
@@ -378,6 +667,9 @@ class EarthRenderer:
         (the same view, scale^2 of the rays and of the time), resampled to the camera's size
         (bicubic): the sources are no finer than ~500 m (the tiled product's texel), so a
         1080p camera whose pixels see ~150 m keeps nearly all of them at 0.5."""
+        if self._fast is not None:
+            return self._fast.render(camera, when, supersample, rows, chunk, sun, night,
+                                     as_tensor, scale)  # fmt: skip
         if scale != 1.0:
             if rows is not None:
                 raise ValueError("rows and scale together are not supported")
@@ -391,7 +683,7 @@ class EarthRenderer:
         when = as_utc(when)
         view = self.view(camera, when, sun)
         ss = int(supersample)
-        k = tensor(camera.K, self.device)
+        k = tensor(camera.K, self.device).clone()  # (on the CPU it shares the camera's memory)
         k[0, :] *= ss
         k[1, :] *= ss
         first, last = (0, camera.height) if rows is None else rows
@@ -401,6 +693,7 @@ class EarthRenderer:
         out = torch.empty((len(sub_rows), width, 3), dtype=torch.float32, device=self.device)
         step = max(1, (chunk or self.chunk) // width)
         if self.tiled is not None:
+            self._auto_prefetch(camera, when, sun)
             self._tiled_patch(view, camera)
         moon = night and sun is None and self.needs_moon(camera, when)
         passes = self._passes(camera, when, view, night, moon, sun_disc=True)
@@ -419,6 +712,20 @@ class EarthRenderer:
         if ss > 1:
             out = out.reshape(last - first, ss, camera.width, ss, 3).mean(dim=(1, 3))
         return out if as_tensor else out.cpu().numpy()
+
+    def render_behind(self, camera, when, hidden, supersample=1, scale=1.0, sun=None,
+                      night=True):  # fmt: skip
+        """`render` (a tensor) without the pixels `hidden` marks ((H, W) bool or uint8 on the
+        device: what a target in front hid in the frame before; 0 there for now), and
+        fill(need): renders the pixels of them `need` marks ((H, W), on the device: those the
+        target leaves seen after all) into it, as `render` would have to the bit; it returns
+        False, having done nothing, once the renderer has rendered another view (render again
+        then). The fill is None when nothing was left out (the warp backend at scale 1 leaves
+        pixels out; the others render everything)."""
+        if self._fast is not None:
+            return self._fast.render_behind(camera, when, hidden, supersample, scale, sun, night)
+        return self.render(camera, when, supersample, sun=sun, night=night, as_tensor=True,
+                           scale=scale), None  # fmt: skip
 
     def _passes(self, camera, when, view, night, moon, sun_disc):
         """The lighting passes: (view, k_rgb, solar disc, lights, airglow) lit by the Sun with
@@ -452,6 +759,8 @@ class EarthRenderer:
         scene receives the earthshine on top of the Sun. A ray per pixel. `night`: also the
         night side's city lights and airglow, and (without a `sun` override) the Earth lit by
         the Moon."""
+        if self._fast is not None:
+            return self._fast.environment(position, when, axes, width, frame, sun, chunk, night)
         when = as_utc(when)
         position = np.asarray(position, np.float64)
         axes = np.eye(3) if axes is None else np.asarray(axes, np.float64)
@@ -488,6 +797,43 @@ class EarthRenderer:
         return look.earth_white(radiance, self.sun_cosine(camera, when, sun), alpha,
                                 k_luminance=self.camera_model.k_luminance,
                                 balance=self.balance(radiance, alpha))  # fmt: skip
+
+    def sequence_white(self, radiance, camera, when, alpha=None, sun=None, **settings):
+        """The white of one frame of a sequence exposed live (look.sequence_white, `settings`
+        its keywords), or None with nothing to meter on: metered on a grid of every
+        `stride`-th pixel (about 480 x 270 of them at most), split into the ground (the
+        pixels whose ray meets the Earth, the target's, `alpha` > 0.5, left out) with its
+        mean Sun cosine, the air beyond it (the rays through the atmosphere, below its top,
+        that miss the Earth: the limb's glow) and the target."""
+        from ._core import pixel_rays
+
+        rgb = torch.as_tensor(radiance)
+        h, w = int(camera.height), int(camera.width)
+        stride = max(1, min(h // 270, w // 480))
+        dev = rgb.device
+        ys = torch.arange(stride // 2, h, stride, device=dev)
+        xs = torch.arange(stride // 2, w, stride, device=dev)
+        luminance = rgb[ys][:, xs].reshape(-1, 3).float() @ torch.as_tensor(
+            look.LUMA, device=dev)  # fmt: skip
+        target = torch.zeros(luminance.shape, dtype=torch.bool, device=dev)
+        if alpha is not None:
+            target = torch.as_tensor(alpha, device=dev)[ys][:, xs].reshape(-1) > 0.5
+        view = self.view(camera, when, sun)
+        v, u = torch.meshgrid(ys.double() + 0.5, xs.double() + 0.5, indexing="ij")
+        origin = view["origin"].to(dev)
+        rays = pixel_rays(view["frame_from_optical"].to(dev), tensor(camera.K, dev),
+                          u.reshape(-1), v.reshape(-1))  # fmt: skip
+        hit, d = ray_sphere(origin, rays)
+        ground = hit & ~target
+        air, _ = ray_sphere(origin, rays, EARTH_RADIUS + self.atmosphere.top)
+        air = air & ~hit & ~target
+        p = origin + d[:, None] * rays
+        cosine = ((p / torch.linalg.norm(p, dim=1, keepdim=True)) @ view["sun"].to(dev))
+        n = int(ground.sum())
+        mean_cosine = float(cosine[ground].clamp(min=0).mean()) if n else 0.0
+        return look.sequence_white(luminance[ground], mean_cosine, luminance[target],
+                                   self.camera_model.k_luminance, luminance[air],
+                                   **settings)  # fmt: skip
 
     def to_srgb(self, radiance, camera, when, alpha=None, white=None, exposure=1.0,
                 toe=look.TOE, blur=0.0, sun=None, settings=None):  # fmt: skip

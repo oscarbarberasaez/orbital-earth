@@ -12,6 +12,9 @@
 - `earth_white`: the metering, never darker than `METER_CAP` times the sunlit-Earth exposure
   `sun_white` (a white proportional to the Sun's cosine at the ground seen), so that a sunlit
   overcast stays white; under a Sun within a few degrees of the horizon the metering alone.
+  At night (the Sun below the horizon of the ground seen) never brighter than the city lights'
+  `NIGHT_WHITE`, nor than the target's highlights at `TARGET_LEVEL`: a target in eclipse, lit
+  only by the night Earth, is not burnt to white.
 - `AutoExposure`: the metered white followed in log2 (EV) with a first-order lag and a rate
   limit, for sequences rendered live; `plan_exposure`: the whites of a whole sequence
   planned from every frame's metering (no lag), for sequences rendered offline.
@@ -54,7 +57,8 @@ TARGET_LEVEL = 0.8  # the target's highlights before the curve when there is no 
 # the night's white per unit luminance of k_rgb: the city lights at the Black Marble's
 # saturation (render.NIGHT_LIGHTS_RADIANCE, ~12 nW cm-2 sr-1), as a night photograph from
 # orbit exposes for the cities (against an ISS photograph of Europe at night: no city burnt,
-# the airglow a faint line); the moonlit ground is then dim, and anything lit by the Sun burns
+# the airglow a faint line); the moonlit ground is then dim. A target in the image raises it
+# further, to its highlights at TARGET_LEVEL (earth_white)
 NIGHT_WHITE = 9e-7
 MIN_LIT_FRACTION = 0.05
 MIN_TARGET_PX = 20
@@ -215,9 +219,29 @@ def earth_white(radiance, sun_cosine, alpha=None, mode="average", k_luminance=1.
     """White of an image of the Earth: the metering, never darker than METER_CAP times the
     sunlit-Earth exposure, which is that exposure when there is nothing to meter on; and never
     brighter than the night's (NIGHT_WHITE): a night scene, even moonlit, is exposed for its
-    city lights, not opened up until it looks like day."""
-    return max(_earth_white(radiance, sun_cosine, alpha, mode, k_luminance, balance),
-               NIGHT_WHITE * k_luminance)  # fmt: skip
+    city lights, not opened up until it looks like day.
+
+    At night (`sun_cosine` <= 0) with a target (`alpha`), never brighter than the target's
+    99th percentile at TARGET_LEVEL either: a target in eclipse is lit only by the night Earth
+    (its city lights, the Moon on it), far dimmer than the moonlit background the metering
+    counts as lit, and would be burnt to white at the night's exposure. The camera exposes for
+    the target, as for a target over space; the night Earth behind it goes darker. A sunlit
+    Earth is never changed by it."""
+    white = max(_earth_white(radiance, sun_cosine, alpha, mode, k_luminance, balance),
+                NIGHT_WHITE * k_luminance)  # fmt: skip
+    if alpha is not None and float(sun_cosine) <= 0:
+        white = max(white, target_peak(radiance, alpha) / TARGET_LEVEL)
+    return white
+
+
+def target_peak(radiance, alpha):
+    """The 99th percentile of the target's luminance (`alpha` > 0.5); 0 if the target covers
+    fewer than MIN_TARGET_PX pixels."""
+    if (t := _torch(radiance)) is not None:
+        return t.target_peak(radiance, alpha)
+    luminance = np.asarray(radiance, np.float32).reshape(-1, 3) @ LUMA
+    target = luminance[np.asarray(alpha).reshape(-1) > 0.5]
+    return float(np.percentile(target, 99)) if target.size >= MIN_TARGET_PX else 0.0
 
 
 def _earth_white(radiance, sun_cosine, alpha, mode, k_luminance, balance):
@@ -338,6 +362,141 @@ def plan_exposure(metered, sigma=2.0, night_white=SEQUENCE_NIGHT_WHITE, dusk=SEQ
             t = np.clip((day - ev) / (day - night), 0.0, 1.0)
             ev = np.where(ev < day, day - (day - night) * t**dusk, ev)
     return [float(2.0**e) for e in ev]
+
+
+# a sequence exposed live, frame after frame (sequence_white, follow_exposure)
+SEQUENCE_OPEN = 1.0  # by day the exposure opens at most this many EV beyond the sunlit Earth's
+SEQUENCE_LEVEL = 2.0  # the brightest parts (of the ground, of the Earth and its air) below this
+SEQUENCE_HIGHLIGHT = 99.5  # times the white: the ground's 97th percentile, and this one of both
+SEQUENCE_TARGET_SHARE = 0.25  # a target covering this share of the Earth seen sets the exposure
+SEQUENCE_LAG_STEPS = 6.0  # the exposure's time constant is never shorter than these steps
+SEQUENCE_LAG_STEPS_UP = 2.0  # (when the white rises: a brightening scene is followed faster)
+
+
+def _percentiles(x, qs):
+    """Percentiles (0-100, np.percentile's interpolation) of a 1-D array or tensor."""
+    if _torch(x) is not None:  # one sort, the order statistics read with one wait
+        s = x.reshape(-1).float().sort().values
+        n = s.numel()
+        pos = [q / 100.0 * (n - 1) for q in qs]
+        at = [i for p in pos for i in (math.floor(p), min(math.floor(p) + 1, n - 1))]
+        v = np.array(s[at].tolist(), np.float32).reshape(-1, 2)
+        frac = [np.float32(p - math.floor(p)) for p in pos]
+        return [float(a + (b - a) * f) for (a, b), f in zip(v, frac, strict=True)]
+    return [float(v) for v in np.percentile(np.asarray(x, np.float32), qs)]
+
+
+def _size(x):
+    return 0 if x is None else int(x.numel() if _torch(x) is not None else np.size(x))
+
+
+def _joined(a, b):
+    if _size(b) == 0:
+        return a
+    if _torch(a) is not None:
+        import torch
+
+        return torch.cat([a.reshape(-1), b.reshape(-1).to(a.device)])
+    return np.concatenate([np.ravel(a), np.ravel(b)])
+
+
+def sequence_white(ground, cosine, target=None, k_luminance=1.0, air=None,
+                   open_ev=SEQUENCE_OPEN, night_white=SEQUENCE_NIGHT_WHITE, dusk=SEQUENCE_DUSK,
+                   level=SEQUENCE_LEVEL, highlight=SEQUENCE_HIGHLIGHT, target_level=TARGET_LEVEL,
+                   target_share=SEQUENCE_TARGET_SHARE):  # fmt: skip
+    """The white of one frame of a sequence exposed live, frame after frame (the server's
+    closed loop: the next frames are not known, so it cannot be planned as `plan_exposure`
+    does), from the luminance of its ground (`ground`, 1-D: the pixels whose ray meets the
+    Earth, the target's left out), the mean Sun cosine over that ground (`cosine`, the night
+    side's as 0), the luminance of the air seen beyond the ground (`air`: the pixels whose ray
+    passes through the atmosphere without meeting the Earth, the limb's glow: a dawn's or a
+    dusk's arc) and the target's (`target`, or None). Every rule is continuous in the image,
+    so that a dawn or a dusk goes through without a jump (`earth_white` switches between
+    rules there), and none brings the exposure back the way it came through a twilight:
+
+    - the ground's median at MID_GREY, raised so that its brightest 3 % stay below `level`
+      times the white (`sequence_meter`);
+    - by day kept between `open_ev` EV below the sunlit-Earth exposure (`sun_white` of
+      `cosine`) and METER_CAP times above it, both bounds fading out under a Sun cosine of
+      CAP_COSINE (as `earth_white`'s cap): the exposure follows the light, the Sun's height
+      over the ground seen, while the content (sea or clouds, the framing) moves it only
+      within that band;
+    - held above `night_white` and, below the lowest exposure of the day (that band's at a
+      Sun cosine of MIN_SUN_COSINE), drawn toward it with `plan_exposure`'s `dusk` curve:
+      the twilight shows darker than the day, the night is a sequence's night;
+    - raised so that the brightest parts of the Earth and its air (their `highlight`
+      percentile) stay below `level` times the white, but never above the top of the day's
+      band at the lowest Sun (METER_CAP times `sun_white` at MIN_SUN_COSINE), a bound that
+      falls to the bottom of the band (`open_ev` EV under it) as the band fades in: before a
+      dawn the arc of the air lit beyond the limb, already as bright as the day while the
+      ground below is night, closes the exposure step by step as it brightens (the night
+      ground fades out, the arc is not burnt) and the dawn's ground then brightens into it;
+      a dusk is the same backwards. By day the band's bottom is above that bound: the day is
+      the band's alone;
+    - where the band has not faded in (the night, the twilight), a target brighter than that
+      exposure (its 99th percentile over `target_level`) closes it by its share of the Earth
+      seen: by `n_target / (n_target + n_earth) / target_share` of the way (all of it at
+      `target_share` or more, and with no Earth seen), as a camera's average metering counts
+      it by its area. A small target (a satellite a few per cent of the image) moves it
+      little when the Sun reaches it at an orbital dawn (it burns rather than the Earth going
+      dark), a close one is exposed for. By day the band alone sets it, as before.
+
+    None if there is neither ground nor air nor a target (at least MIN_TARGET_PX pixels)."""
+    ev = None
+    n_ground, n_air, n_target = _size(ground), _size(air), _size(target)
+    night = math.log2(night_white * k_luminance)
+    day = math.log2(sun_white(MIN_SUN_COSINE, k_luminance)) - float(open_ev)
+    x = min(max((float(cosine) - CAP_COSINE[0]) / (CAP_COSINE[1] - CAP_COSINE[0]), 0.0), 1.0)
+    weight = x * x * (3 - 2 * x) if n_ground >= MIN_TARGET_PX else 0.0
+    if n_ground >= MIN_TARGET_PX:
+        median, high = _percentiles(ground, (50.0, 97.0))
+        white = max(median / MID_GREY, high / level)
+        exposure = sun_white(cosine, k_luminance)
+        if weight > 0:
+            white = min(white, METER_CAP * exposure / weight)
+            white = max(white, exposure * weight * 2.0 ** -float(open_ev))
+        ev = max(math.log2(white), night)
+        if day > night and ev < day and dusk != 1.0:
+            ev = day - (day - night) * ((day - ev) / (day - night)) ** dusk
+    n_earth = (n_ground if n_ground >= MIN_TARGET_PX else 0) + n_air
+    if n_earth >= MIN_TARGET_PX:
+        earth = ground if n_ground >= MIN_TARGET_PX else None
+        earth = air if earth is None else _joined(earth, air)
+        (bright,) = _percentiles(earth, (float(highlight),))
+        if bright > 0:
+            cap = math.log2(METER_CAP * sun_white(MIN_SUN_COSINE, k_luminance)) - weight * (
+                math.log2(METER_CAP) + float(open_ev))  # fmt: skip
+            arc = max(min(math.log2(bright / level), cap), night)
+            ev = arc if ev is None else max(ev, arc)
+    else:
+        n_earth = 0
+    if n_target >= MIN_TARGET_PX:
+        (peak,) = _percentiles(target, (99.0,))
+        if peak > 0:
+            bound = math.log2(peak / target_level)
+            if ev is None:
+                ev = bound
+            elif bound > ev:
+                share = n_target / (n_target + n_earth) / float(target_share)
+                ev += min(share, 1.0) * (1.0 - weight) * (bound - ev)
+    return None if ev is None else 2.0**ev
+
+
+def follow_exposure(ev, target_ev, dt, lag=0.3, lag_steps=SEQUENCE_LAG_STEPS,
+                    lag_steps_up=SEQUENCE_LAG_STEPS_UP):  # fmt: skip
+    """One step of a sequence's exposure in log2 (EV): `ev` drawn toward `target_ev` over
+    `dt` seconds by a first-order lag whose time constant is `lag` seconds (a camera's, at
+    real speed) but never shorter than `lag_steps` steps of `dt` (`lag_steps_up` when the
+    white rises: a brightening scene is followed faster, so it is not burnt meanwhile). In a
+    time-lapse, whose steps are seconds apart, the exposure then still moves smoothly from
+    frame to frame instead of following each frame's content; 0 steps: `lag` alone."""
+    if ev is None or dt <= 0:
+        return target_ev
+    steps = lag_steps_up if target_ev > ev else lag_steps
+    tau = max(float(lag), float(steps) * dt)
+    if tau <= 0:
+        return target_ev
+    return ev + (1 - math.exp(-dt / tau)) * (target_ev - ev)
 
 
 class AutoExposure:

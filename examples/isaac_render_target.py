@@ -48,9 +48,20 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+# --preset: measured at 1080p on an RTX 5080 against 64 subframes with DLAA (docs/assets.md)
+PRESETS = {"iterate": {"subframes": 2, "spp": 4, "earth_quality": "realtime"},
+           "production": {"subframes": 16, "spp": 1, "earth_quality": "exact"}}
+
 parser = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--output", type=Path, required=True)
+parser.add_argument("--preset", choices=tuple(PRESETS),
+                    help="defaults for a use (any option given wins): iterate (to iterate on a "
+                    "loop: " + ", ".join(f"--{k.replace('_', '-')} {v}"
+                                          for k, v in PRESETS["iterate"].items())
+                    + ", and --drop-raw with --compose) or production (the frames to keep: "
+                    + ", ".join(f"--{k.replace('_', '-')} {v}"
+                                for k, v in PRESETS["production"].items()) + ")")
 parser.add_argument("--steps", help="the steps (JSON lines) to render: a file, or - (the "
                     "standard input); default: the examples' trajectory")
 parser.add_argument("--utc", default="2026-09-22T22:20:00Z", help="(examples' trajectory)")
@@ -63,7 +74,41 @@ parser.add_argument("--height", type=int, default=720)
 parser.add_argument("--hfov-deg", type=float, default=50.0)
 parser.add_argument("--target-usd", help="a USD asset to use as the target (metres)")
 parser.add_argument("--sun-intensity", type=float, default=1000.0)
-parser.add_argument("--subframes", type=int, default=16, help="RTX subframes per capture")
+parser.add_argument("--subframes", type=int, default=16,
+                    help="RTX subframes per capture (the real-time renderer, --capture direct: "
+                    "an app update each, ~4.5 ms at 1080p on an RTX 5080 nearly whatever the "
+                    "resolution, and 2 more until the last reaches the annotator)")
+parser.add_argument("--renderer", choices=("realtime", "pathtracing"), default="realtime",
+                    help="realtime (default): RTX's real-time path tracer; pathtracing: its "
+                    "reference path tracer (seconds a frame: a reference, not a loop)")
+parser.add_argument("--aa", choices=("dlss", "dlaa", "taa", "fxaa", "none"), default="dlss",
+                    help="the real-time renderer's antialiasing and upscaling: dlss (default, "
+                    "Isaac's: rendered at a lower resolution and upscaled, --dlss-mode), dlaa "
+                    "(DLSS at the full resolution: ~1.6 x the time a subframe; at 1 subframe "
+                    "its frame lags one update), taa, fxaa or none")
+parser.add_argument("--dlss-mode", choices=("performance", "balanced", "quality", "auto"),
+                    default="performance",
+                    help="DLSS's resolution (default performance, Isaac's: half a side)")
+parser.add_argument("--spp", type=int, default=None,
+                    help="samples a pixel per subframe: --renderer realtime (default 1; its "
+                    "/rtx/rtpt/spp: at 4 an update costs about as much as at 1 here, the fixed "
+                    "cost of a frame dominating) or pathtracing (default 32; --subframes x --spp "
+                    "in all, its OptiX denoiser on)")
+parser.add_argument("--capture-steps", choices=("auto", "1", "2"), default="auto",
+                    help="Replicator updates per capture: 1 when the frame they give is the "
+                    "step's own, 2 when it can still be the step before; auto (default): 1 if "
+                    "the stale-frame test at the start (the target moved, one update, its "
+                    "alpha's box against the settled one) finds the frame current, else 2. With "
+                    "1, each frame is checked too (its alpha's box against the target's bounds "
+                    "projected for its step and the one before) and one more update taken when "
+                    "it lags (at 1 subframe, DLSS's frame lagged on some steps after a test "
+                    "that passed)")
+parser.add_argument("--capture", choices=("direct", "replicator"), default="direct",
+                    help="how a step's frame is rendered: direct (default): --subframes app "
+                    "updates and the few more by which the annotator's frame trails its render "
+                    "(measured at the start: 2 with Isaac's zero-delay settings, set then), every "
+                    "frame checked (as --capture-steps 1); replicator: Replicator's orchestrator "
+                    "steps (--subframes + 3 updates, --capture-steps)")
 parser.add_argument("--globe", help="orbital-earth's global product, as the server sees it: "
                     "the Earth's light made in the loop (without it, no earthshine)")
 parser.add_argument("--tiles", help="a tiled product, as the server sees it (for --compose)")
@@ -80,18 +125,56 @@ parser.add_argument("--environment-width", type=int, default=1024,
                     "at sunset)")
 parser.add_argument("--compose", action="store_true",
                     help="also the Earth behind every frame, in the loop (<output>/composed)")
-parser.add_argument("--compose-scale", type=float, default=0.5,
-                    help="the composed Earth's rays at this fraction of the resolution (0.5, "
-                    "the recommended: 4 x fewer rays; 1: all)")
+parser.add_argument("--compose-scale", type=float, default=1.0,
+                    help="the composed Earth's rays at this fraction of the resolution (1: "
+                    "all; 0.5: 4 x fewer, faster, the limb in steps that change in a video)")
+parser.add_argument("--compose-png", action="store_true",
+                    help="the composed PNG written before the step is answered (its encoding, "
+                    "~20 ms at 1080p, then on every step's time); by default the server writes "
+                    "it behind the answer (complete when it appears; all of them before the "
+                    "run ends)")
+parser.add_argument("--drop-raw", action=argparse.BooleanOptionalAction, default=None,
+                    help="with --compose: no raw RGBA (.npy), run.json's entries alone and the "
+                    "composed images (a video's frames); each step is answered without waiting "
+                    "for its files (all written before the run ends). Default: on with --preset "
+                    "iterate and --compose, else off")
+parser.add_argument("--environment-raw", action=argparse.BooleanOptionalAction, default=True,
+                    help="ask the server for each map's floats in its answer (default; the "
+                    "texture is its file, used once written; a server that cannot sends none "
+                    "and the file is read): --no-environment-raw reads every map's file")
+parser.add_argument("--earth-quality", choices=("exact", "realtime"), default="exact",
+                    help="the server's estimator for the Earth and its light: exact (default) "
+                    "or realtime (its faster tier)")
+parser.add_argument("--read", choices=("auto", "gpu", "cpu"), default="auto",
+                    help="where the frame is read: gpu (HdrColor on the GPU, through PyTorch: "
+                    "the alpha's box found there, ~1 ms against ~3.5 at 1080p, and only the "
+                    "box copied to the CPU), cpu (the whole frame copied); auto (default): gpu "
+                    "with --drop-raw (no whole frame to copy), else cpu")
+parser.add_argument("--timing", action="store_true",
+                    help="each step's answer carries the time of its stages (ms), the server's "
+                    "too")
 parser.add_argument("--max-gain", type=float, default=1e8,
                     help="the largest gain on a step's lights in the Earth's shadow (1: none)")
+preset = parser.parse_known_args()[0].preset
+if preset:
+    parser.set_defaults(**PRESETS[preset])
 args = parser.parse_args()
+if args.drop_raw is None:  # iterate: the composed images alone, when there are some
+    args.drop_raw = preset == "iterate" and args.compose
 if args.compose and not args.globe:
     parser.error("--compose needs --globe")
+if args.renderer == "pathtracing":  # its accumulation is Replicator's (only that one measured)
+    args.capture = "replicator"
+if args.spp is None:
+    args.spp = 32 if args.renderer == "pathtracing" else 1
+if args.drop_raw and not args.compose:
+    parser.error("--drop-raw keeps only the composed images: it needs --compose")
 # the steps' stream and the answers, on the process's own standard input and output (Kit takes
 # over Python's sys.stdin and sys.stdout once started)
 import io  # noqa: E402
 import os  # noqa: E402
+import time  # noqa: E402
+from concurrent.futures import ThreadPoolExecutor  # noqa: E402
 
 _steps_in = (io.TextIOWrapper(os.fdopen(os.dup(0), "rb"), encoding="utf-8")
              if args.steps == "-" else args.steps)  # fmt: skip
@@ -99,15 +182,24 @@ _replies = io.TextIOWrapper(os.fdopen(os.dup(1), "wb"), encoding="utf-8", line_b
 
 from isaacsim import SimulationApp  # noqa: E402
 
-app = SimulationApp({"headless": True, "width": args.width, "height": args.height})
+# headless, the app's own viewport not rendering: its camera's frame, at the app's size, cost
+# ~1.5-2 ms an update at 1080p (an RTX 5080) and nothing reads it. With --capture direct, Isaac's
+# zero-delay settings (its app isaacsim.exp.base.zero_delay: an update waits for its render): a
+# render reaches the annotator 2 updates later, against 3
+app = SimulationApp({"headless": True, "width": args.width, "height": args.height,
+                     "disable_viewport_updates": True,
+                     "extra_args": ["--/app/hydraEngine/waitIdle=true",
+                                    "--/app/updateOrder/checkForHydraRenderComplete=1000"]
+                     if args.capture == "direct" else []})  # fmt: skip
 
 import carb  # noqa: E402
 import cv2  # noqa: E402
+import omni.kit.app  # noqa: E402
 import omni.replicator.core as rep  # noqa: E402
 import omni.usd  # noqa: E402
-from pxr import Gf, Sdf, UsdGeom, UsdLux, UsdShade  # noqa: E402
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdShade  # noqa: E402
 
-from orbital_earth.client import EarthLightLoop, EarthServer  # noqa: E402
+from orbital_earth.client import EarthLightLoop, EarthServer, covered_box  # noqa: E402
 from orbital_earth.eclipse import sunlight_approx  # noqa: E402
 from orbital_earth.frames import latlong_directions  # noqa: E402
 from orbital_earth.stage import RunWriter, look_at_gl, read_hdr  # noqa: E402
@@ -152,34 +244,158 @@ def facing(z):
     return m
 
 
+torch, wp = None, None
+if args.read == "auto":
+    args.read = "gpu" if args.drop_raw else "cpu"
+if args.read == "gpu":
+    try:
+        import torch
+        import warp as wp
+    except ImportError:
+        print("WARNING: reading on the GPU needs PyTorch and Warp in Isaac's Python: read on "
+              "the CPU", flush=True)  # fmt: skip
+        args.read = "cpu"
+
+
 def read(annotator):
-    """The annotator's current HdrColor (H, W, 4) float32."""
+    """The annotator's current HdrColor (H, W, 4), half floats as RTX gives them (None before
+    a new render product has data): a NumPy array, or with an annotator on the GPU a PyTorch
+    tensor there (the annotator's own buffer: copied before the next update if kept)."""
     data = annotator.get_data()
-    data = np.asarray(data["data"] if isinstance(data, dict) else data)
+    data = data["data"] if isinstance(data, dict) else data
+    if wp is not None and isinstance(data, wp.array):
+        if not data.size:
+            return None
+        data = wp.to_torch(data)
+        if data.dtype == torch.uint8:  # a raw buffer of half floats
+            data = data.view(torch.float16)
+        return data.reshape(args.height, args.width, -1)
+    data = np.asarray(data)
+    if not data.size:
+        return None
     if data.ndim == 1 and data.dtype == np.uint8:  # a raw buffer of half floats
         data = data.view(np.float16)
-    return data.reshape(args.height, args.width, -1).astype(np.float32)
+    return data.reshape(args.height, args.width, -1)
 
 
-def capture(annotator):
-    """One RTX capture of an HdrColor annotator as (H, W, 4) float32 (linear RGB, alpha)."""
-    for _ in range(20):  # a new render product needs a few updates before it has data
+capture_steps = 2  # updates per capture, until the stale-frame test (below) has run
+
+
+def capture(annotator, steps=None):
+    """One RTX capture of an HdrColor annotator as (H, W, 4) half floats (linear RGB, alpha;
+    kept in half floats: the server takes them so, the run's .npy is written in float32 off the
+    step): `steps` updates of --subframes subframes (default: capture_steps; with 2, the first
+    update's frame can still be the scene before the change)."""
+    for _ in range(steps or capture_steps):
         rep.orchestrator.step(rt_subframes=args.subframes, delta_time=0.0)
-        data = annotator.get_data()
-        if isinstance(data, dict):
-            data = data["data"]
-        data = np.asarray(data)
-        if data.size:
-            break
-    else:
-        raise RuntimeError("the HdrColor annotator returned no data")
-    # one more update: the first data after a change of the scene can still be the previous one
-    rep.orchestrator.step(rt_subframes=args.subframes, delta_time=0.0)
-    data = annotator.get_data()
-    data = np.asarray(data["data"] if isinstance(data, dict) else data)
-    if data.ndim == 1 and data.dtype == np.uint8:  # a raw buffer of half floats
-        data = data.view(np.float16)
-    return data.reshape(args.height, args.width, -1).astype(np.float32)
+    for _ in range(20):  # a new render product needs a few updates before it has data
+        data = read(annotator)
+        if data is not None:
+            return data
+        rep.orchestrator.step(rt_subframes=args.subframes, delta_time=0.0)
+    raise RuntimeError("the HdrColor annotator returned no data")
+
+
+latency = 3  # --capture direct: updates by which the annotator's frame trails its render
+
+
+def take(annotator, updates=None):
+    """A step's capture: with --capture direct `updates` app updates (default: --subframes, and
+    `latency` more for the last subframe's render to reach the annotator), else `capture`."""
+    if args.capture == "replicator":
+        return capture(annotator, None if updates is None else 1)
+    kit = omni.kit.app.get_app()
+    for _ in range(args.subframes + latency if updates is None else updates):
+        kit.update()
+    data = read(annotator)
+    return data if data is not None else capture(annotator)
+
+
+def frame_box(rgba):
+    """covered_box of a frame as `read` gives it (on the GPU: found there, ~1 ms at 1080p
+    against ~3.5 on the CPU)."""
+    if isinstance(rgba, np.ndarray):
+        return covered_box(rgba)
+    covered = rgba[..., 3] > 0
+    rows = torch.nonzero(covered.any(dim=1)).flatten()
+    cols = torch.nonzero(covered.any(dim=0)).flatten()
+    if not rows.numel():
+        return (0, 0, 0, 0)
+    return tuple(int(v) for v in torch.stack([cols[0], rows[0], cols[-1] + 1,
+                                              rows[-1] + 1]).tolist())  # fmt: skip
+
+
+def on_cpu(rgba):
+    """A frame or part of one as a NumPy array."""
+    return rgba if isinstance(rgba, np.ndarray) else rgba.cpu().numpy()
+
+
+def stale_frame_test(first, trials=3):
+    """Whether one update gives the frame of the scene as it was just set: the target moved
+    sideways by a tenth of its distance and back, `trials` times each way; each time the box
+    its alpha covers after one update must be nearer (by 3 x) the box after two more updates
+    (the settled frame) than the box before the move (a stale frame: the reverse). Box edges
+    can jump by some pixels between updates (thin parts at grazing angles, the upscaler's
+    jitter), against a move of ~1/10 of the width. Returns (current, the trials): current None
+    when the test cannot tell (the target out of the frame, or moving less than 1/40 of it)."""
+    cam = first.world_from_camera
+    pose_a = np.asarray(first.target_pose, float)
+    pose_b = pose_a.copy()
+    pose_b[:3, 3] += cam[:3, 0] * 0.1 * np.linalg.norm(pose_a[:3, 3] - cam[:3, 3])
+    set_transform(main_cam.GetPrim(), cam)
+    set_transform(target.GetPrim(), pose_a)
+    before = frame_box(capture(hdr, 2))
+    trials_out, current = [], True
+    for i in range(2 * trials):
+        set_transform(target.GetPrim(), pose_b if i % 2 == 0 else pose_a)
+        once = frame_box(capture(hdr, 1))
+        settled = frame_box(capture(hdr, 2))
+        moved = int(np.abs(np.subtract(settled, before)).max())
+        error = int(np.abs(np.subtract(once, settled)).max())  # from the settled frame
+        stale = int(np.abs(np.subtract(once, before)).max())  # from the frame before
+        trials_out.append({"once": once, "settled": settled, "moved_px": moved,
+                           "error_px": error, "from_before_px": stale})  # fmt: skip
+        if settled == (0, 0, 0, 0) or moved < args.width / 40:
+            current = None
+        elif current is not None and 3 * error >= stale:
+            current = False
+        before = settled
+    return current, trials_out
+
+
+def frame_latency(first, trials=3, most=6):
+    """How many app updates after a render its frame reaches the annotator: the target moved
+    sideways by a tenth of its distance and back, `trials` times each way, the frame read after
+    each single update; the first update whose box is nearer (by 3 x) the settled frame's than
+    the box before the move is the one after the first render of the move, `latency` updates
+    later. Returns (the largest over the trials, the updates each needed); None when the test
+    cannot tell (the target out of the frame, moving less than 1/40 of it, or no update of
+    `most` giving the new frame)."""
+    cam = first.world_from_camera
+    pose_a = np.asarray(first.target_pose, float)
+    pose_b = pose_a.copy()
+    pose_b[:3, 3] += cam[:3, 0] * 0.1 * np.linalg.norm(pose_a[:3, 3] - cam[:3, 3])
+    set_transform(main_cam.GetPrim(), cam)
+    set_transform(target.GetPrim(), pose_a)
+    before = frame_box(capture(hdr, 2))
+    kit = omni.kit.app.get_app()
+    needed, found = [], True
+    for i in range(2 * trials):
+        set_transform(target.GetPrim(), pose_b if i % 2 == 0 else pose_a)
+        boxes = []
+        for _ in range(most):
+            kit.update()
+            boxes.append(frame_box(read(hdr)))
+        settled = frame_box(capture(hdr, 2))
+        if settled == (0, 0, 0, 0) or np.abs(np.subtract(settled, before)).max() < args.width / 40:
+            found = False
+        new = [3 * np.abs(np.subtract(b, settled)).max() < np.abs(np.subtract(b, before)).max()
+               for b in boxes]  # fmt: skip
+        needed.append(new.index(True) + 1 if any(new) else None)
+        before = settled
+    if not found or None in needed:
+        return None, needed
+    return max(needed) - 1, needed
 
 
 def transparent(render_product):
@@ -204,6 +420,29 @@ settings.set("/rtx/post/backgroundZeroAlpha/outputAlphaInComposite", True)
 settings.set("/rtx/post/histogram/enabled", False)
 settings.set("/rtx/sceneDb/ambientLightIntensity", 0.0)
 settings.set("/rtx/indirectDiffuse/enabled", True)
+# the renderer and its antialiasing (Isaac Sim 6.1's settings; set again once the camera's
+# render product exists: Isaac sets the antialiasing back when one is made)
+if args.renderer == "pathtracing":
+    RENDER_SETTINGS = {"/rtx/rendermode": "PathTracing", "/rtx/pathtracing/spp": args.spp,
+                       "/rtx/pathtracing/totalSpp": args.spp * args.subframes,
+                       "/rtx/pathtracing/optixDenoiser/enabled": True}  # fmt: skip
+else:
+    RENDER_SETTINGS = {
+        "/rtx/rendermode": "RealTimePathTracing",
+        "/rtx/post/aa/op": {"none": 0, "taa": 1, "fxaa": 2, "dlss": 3, "dlaa": 4}[args.aa],
+        "/rtx/post/dlss/execMode": {"performance": 0, "balanced": 1, "quality": 2,
+                                    "auto": 3}[args.dlss_mode],
+        "/rtx/rtpt/spp": args.spp}  # fmt: skip
+
+
+def render_settings():
+    """Set the renderer's settings; those that did not hold (none expected)."""
+    for key, value in RENDER_SETTINGS.items():
+        settings.set(key, value)
+    return {k: settings.get(k) for k, v in RENDER_SETTINGS.items() if settings.get(k) != v}
+
+
+render_settings()
 
 omni.usd.get_context().new_stage()
 stage = omni.usd.get_context().get_stage()
@@ -315,8 +554,9 @@ def panel_radiance(tolerance=0.01, tries=40, settle=1):
     several updates, black meanwhile)."""
     last = None
     for i in range(tries):
-        data = capture(hdr_cal)
-        value = data[h2 - 8 : h2 + 8, w2 - 8 : w2 + 8, :3].reshape(-1, 3).mean(axis=0)
+        data = capture(hdr_cal, 2)
+        value = data[h2 - 8 : h2 + 8, w2 - 8 : w2 + 8, :3].astype(np.float64).reshape(-1, 3)
+        value = value.mean(axis=0)
         agree = last is not None and np.all(np.abs(value - last) <= tolerance * np.abs(last)
                                             + 1e-9)  # fmt: skip
         if agree and i + 1 >= settle:
@@ -331,39 +571,54 @@ print("k_rgb of the light (HdrColor per unit albedo at normal incidence):", k_rg
 
 # --- the Earth's light: maps along the orbit, made when the sequence needs them --------------
 
-server, earth_light = None, None
-textures = args.output / "earthshine"
-if args.globe:
-    server = EarthServer.start(args.globe, args.server_python, vram=args.server_vram,
-                               tiles=args.tiles if args.compose else None)  # fmt: skip
-    earth_light = EarthLightLoop(server.environment, textures, args.environment_every,
-                                 args.environment_width,
-                                 start=server.environment_async)  # fmt: skip
-
-
-def dome_texture(path):
-    """A map of the server as a dome texture in the units of this light, and the light of the
-    brightest face it gives."""
-    scaled = read_hdr(path) * (k_rgb / np.array(server.k_rgb))[None, None, :].astype(np.float32)
-    out = path.with_name(path.stem + "-dome.hdr")
-    cv2.imwrite(str(out), np.ascontiguousarray(scaled[..., ::-1].astype(np.float32)))
-    return out.resolve(), brightest_face(scaled)
-
-
 FACES = np.array([[0, 0, -1], [1, 0, 0], [0, 1, 0], [-1, 0, 0], [0, -1, 0], [0, 0, 1],
                   [1, 0, -1], [0, 1, -1], [-1, 0, -1], [0, -1, -1]], float)  # fmt: skip
 FACES /= np.linalg.norm(FACES, axis=1, keepdims=True)
+_face_weights = {}
 
 
 def brightest_face(radiance):
     """The brightest light (per unit albedo, the light's units) a map gives a face facing the
-    Earth or the horizon: (1 / pi) max over FACES of the integral of L max(0, n.d) dOmega."""
+    Earth or the horizon: (1 / pi) max over FACES of the integral of L max(0, n.d) dOmega (the
+    weights of a map's size kept: one product a map)."""
     h, w = radiance.shape[:2]
-    dirs = latlong_directions(w)
-    el = np.arcsin(np.clip(dirs[..., 2], -1, 1))
-    d_omega = (np.pi / h) * (2 * np.pi / w) * np.cos(el)
-    flat = (radiance * d_omega[..., None]).reshape(-1, 3)
-    return float(((np.clip(dirs.reshape(-1, 3) @ FACES.T, 0, None).T @ flat) / np.pi).max())
+    weights = _face_weights.get((h, w))
+    if weights is None:
+        dirs = latlong_directions(w)
+        el = np.arcsin(np.clip(dirs[..., 2], -1, 1))
+        d_omega = (np.pi / h) * (2 * np.pi / w) * np.cos(el)
+        weights = np.clip(dirs.reshape(-1, 3) @ FACES.T, 0, None) * (d_omega.reshape(-1, 1)
+                                                                     / np.pi)  # fmt: skip
+        _face_weights[(h, w)] = weights
+    return float((weights.T @ radiance.reshape(-1, 3).astype(np.float64)).max())
+
+
+server, earth_light, dome_rgb = None, None, None
+textures = args.output / "earthshine"
+if args.globe:
+    server = EarthServer.start(args.globe, args.server_python, vram=args.server_vram,
+                               tiles=args.tiles if args.compose else None,
+                               quality=args.earth_quality)  # fmt: skip
+    # the server's maps are in its units: in this light's, k_rgb / the server's per channel,
+    # given by the dome's colour and intensity (the server's file is the texture as it is)
+    dome_rgb = k_rgb / np.array(server.k_rgb, np.float64)
+
+    def dome_light(path, radiance):
+        """A map as the dome's texture (its path) and the light of the brightest face it
+        gives in this light's units; made in a thread as the map arrives (EarthLightLoop)."""
+        if radiance is None:  # OpenCV's reader: read_hdr's floats in 1/5 of the time
+            radiance = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)[..., ::-1]
+        else:  # the floats came in the answer, the file (the texture) is written behind it
+            deadline = time.perf_counter() + 30.0
+            while not Path(path).exists():  # written under another name, then renamed
+                if time.perf_counter() > deadline:
+                    raise RuntimeError(f"the server did not write {path}")
+                time.sleep(0.002)
+        return str(Path(path).resolve()), brightest_face(radiance * dome_rgb.astype(np.float32))
+
+    earth_light = EarthLightLoop(server.environment, textures, args.environment_every,
+                                 args.environment_width, start=server.environment_async,
+                                 prepare=dome_light, raw=args.environment_raw)  # fmt: skip
 
 
 def exposure_gain(sun, earth):
@@ -373,7 +628,7 @@ def exposure_gain(sun, earth):
     return float(np.clip(1.0 / budget, 1.0, max(args.max_gain, 1.0))) if budget > 0 else 1.0
 
 
-dome, per_unit, earthshine_check, load_updates = None, None, None, 0
+dome, per_unit, earthshine_check, load_updates, dome_switches = None, None, None, 0, []
 if earth_light:
     # the Earth's light as a dome light. Isaac maps a latlong texture with the horizontal
     # directions turned by 180 deg about the stage's Z from orbital-earth's layout (measured on
@@ -390,6 +645,7 @@ if earth_light:
     dome.GetPrim().CreateAttribute("visibleInPrimaryRay", Sdf.ValueTypeNames.Bool).Set(False)
     dome.CreateTextureFileAttr(str(uniform.resolve()))
     dome.CreateIntensityAttr(1000.0)
+    dome.CreateColorAttr(Gf.Vec3f(1.0, 1.0, 1.0))
     # the dome's radiance per unit of texture and intensity: the panel under a uniform dome,
     # turned away from the Sun (the Sun is never switched off: RTX can miss a light's intensity
     # set back to its value)
@@ -398,31 +654,44 @@ if earth_light:
     set_transform(plane.GetPrim(), away)
     set_transform(cal_cam.GetPrim(), look_at_gl(cal_centre - 3.0 * sun0, cal_centre, up=x0))
     per_unit = float(panel_radiance().mean() / ALBEDO / 1000.0 / UNIFORM_WEIGHT)
-    dome.GetIntensityAttr().Set(1.0 / per_unit)  # radiance per texel x intensity: 1
-    # how many updates RTX takes to light with a new texture: the panel (away from the Sun)
-    # under a uniform dome twice as bright, captured until it holds
-    double = textures / "dome-uniform-2.hdr"
-    cv2.imwrite(str(double), np.full((64, 128, 3), 2.0, np.float32))
-    capture(hdr_cal)
-    dome.GetTextureFileAttr().Set(str(double.resolve()))
-    values = []
-    for _ in range(30):  # single updates, the panel read after each
-        rep.orchestrator.step(rt_subframes=1, delta_time=0.0)
-        values.append(float(read(hdr_cal)[h2 - 8 : h2 + 8, w2 - 8 : w2 + 8, :3].mean()))
-    final = values[-1]
-    held = next(i for i in range(len(values))
-                if all(abs(v - final) <= 0.01 * abs(final) + 1e-9 for v in values[i:]))
-    load_updates = held + 2  # a margin
-    print(f"a new dome texture lights after {held + 1} updates (panel: {np.round(values, 5)})",
-          flush=True)  # fmt: skip
+    # from here the dome's texels are in the server's units: its colour and intensity per unit
+    # of gain bring them to this light's (RTX scales a dome's light by its colour per channel
+    # as by its texture: measured to 0.1 %)
+    dome_scale = float(dome_rgb.max())
+    dome.GetColorAttr().Set(Gf.Vec3f(*(float(c) for c in dome_rgb / dome_scale)))
+    dome.GetIntensityAttr().Set(dome_scale / per_unit)
+    # how many single updates a new texture needs before a capture lights the panel (away from
+    # the Sun) as it settles: uniform domes of the maps' size, a new file each time as the maps,
+    # alternately twice and once as bright, a capture of one update right after the switch
+    # against the settled panel; none when it is within 2 % twice in a row (measured on Isaac
+    # Sim 6.1, 1080p: 0.6 % at 16 or 4 subframes, 3 % at 1)
+    size = (args.environment_width // 2, args.environment_width, 3)
+
+    def switch_error(i, updates):
+        path = textures / f"dome-switch-{i}.hdr"
+        cv2.imwrite(str(path), np.full(size, 2.0 if i % 2 == 0 else 1.0, np.float32))
+        dome.GetTextureFileAttr().Set(str(path.resolve()))
+        for _ in range(updates):
+            rep.orchestrator.step(rt_subframes=1, delta_time=0.0)
+        once = capture(hdr_cal, 1)[h2 - 8 : h2 + 8, w2 - 8 : w2 + 8, :3].astype(np.float64)
+        return float(once.mean() / panel_radiance().mean() - 1)
+
+    panel_radiance()
+    for load_updates in range(9):
+        errors = [switch_error(2 * load_updates + k, load_updates) for k in (0, 1)]
+        dome_switches.append({"updates": load_updates, "errors": errors})
+        if max(abs(e) for e in errors) <= 0.02:
+            break
+    print(f"a new dome texture lights a capture after {load_updates} single updates "
+          f"(errors {dome_switches})", flush=True)  # fmt: skip
     # check: the panel facing the Earth (nadir) and each horizontal direction away from the Sun,
     # lit by the first map alone (with its gain), against the irradiance of the map, albedo E/pi
     first_map, new = earth_light.at(first)
-    first_texture, peak0 = dome_texture(first_map)
+    first_texture, peak0 = earth_light.prepared
     check_gain = exposure_gain(0.0, peak0)
-    dome.GetTextureFileAttr().Set(str(first_texture))
-    dome.GetIntensityAttr().Set(check_gain / per_unit)
-    env = cv2.imread(str(first_texture), cv2.IMREAD_UNCHANGED)[..., ::-1].astype(np.float64)
+    dome.GetTextureFileAttr().Set(first_texture)
+    dome.GetIntensityAttr().Set(check_gain * dome_scale / per_unit)
+    env = read_hdr(first_map).astype(np.float64) * dome_rgb  # in this light's units
     dirs = latlong_directions(env.shape[1])
     el = np.arcsin(np.clip(dirs[..., 2], -1, 1))
     d_omega = (np.pi / env.shape[0]) * (2 * np.pi / env.shape[1]) * np.cos(el)
@@ -451,24 +720,138 @@ if earth_light:
         print(f"earthshine on a panel facing {name} (gain {check_gain:.3g}): predicted "
               f"{predicted.round(8)}, measured {measured.round(8)}, ratio {ratio.round(3)}",
               flush=True)  # fmt: skip
+    # RTX's dome sometimes lights at about half for a whole run (Isaac Sim 6.1: 4 runs in 20,
+    # the calibration ~17 % low and the check 0.37-0.62); within ~3 % otherwise
+    worst = max((abs(r - 1) for c in earthshine_check.values() for r in c["ratio"]), default=0)
+    earthshine_check["ok"] = bool(worst <= 0.1)
+    if not earthshine_check["ok"]:
+        print(f"WARNING: the earthshine check is off by {100 * worst:.0f} %: RTX lit the dome "
+              "wrongly in this process, its earthshine is wrong (run it again)", flush=True)
 hdr_cal.detach([rp_cal])
 rp_cal.destroy()
 
 # --- the steps: render each as it comes --------------------------------------------------
+# The Earth is asked for as soon as a step's state is known (the server renders it while RTX
+# renders the target); the frame's files are written in a thread while the server composes the
+# box its alpha covers, and are on disk when the step is answered
 
 rp = rep.create.render_product("/World/Camera", (args.width, args.height))
 transparent(rp)
-hdr = rep.AnnotatorRegistry.get_annotator("HdrColor")
+# on the GPU (--read gpu), its data is not copied to the CPU at every update (~1 ms each)
+hdr = (rep.AnnotatorRegistry.get_annotator("HdrColor", device="cuda") if args.read == "gpu"
+       else rep.AnnotatorRegistry.get_annotator("HdrColor"))  # fmt: skip
 hdr.attach([rp])
+capture(hdr, 2)  # the render product's first data
+unset = render_settings()
+if unset:
+    print(f"WARNING: settings that did not hold: {unset}", flush=True)
+capture(hdr, 2)
+stale, stale_trials, latency_needed = None, [], None
+if args.capture == "direct":
+    # the latency measured (Isaac Sim 6.1, 1080p, zero-delay settings: 2 in every trial seen);
+    # 3, the default app's, when the test cannot tell. Each frame is checked below as well
+    measured, latency_needed = frame_latency(first)
+    latency = 3 if measured is None else measured
+    capture_steps = 1
+else:
+    stale, stale_trials = stale_frame_test(first)
+    # auto: one update when the test finds the frame current (Isaac Sim 6.1, 1080p: no lagging
+    # frame seen at 4, 8 and 16 subframes over the probes and runs; at 1 subframe with DLSS, 3
+    # of 21 steps of a run lagged although the test had passed: the check of every frame below)
+    one = (stale is True if args.capture_steps == "auto"
+           else args.capture_steps == "1")  # fmt: skip
+    capture_steps = 1 if one else 2
+# with one update each frame is checked as well: the target's bounds projected for its step and
+# for the step before give how far its box should have moved since the last frame; a box that
+# stayed nearer the last frame's than where that move puts it lagged, and one more update is
+# taken (at 1 subframe with DLSS: ~1 frame in 7). The move, not the projected box itself: the
+# bounds' boxes enclose more than the silhouette, by an offset that changes little a step
+cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_,
+                                                    UsdGeom.Tokens.render])  # fmt: skip
+ranges = [cache.ComputeRelativeBound(p, target.GetPrim()).ComputeAlignedRange()
+          for p in Usd.PrimRange(target.GetPrim()) if p.IsA(UsdGeom.Gprim)]  # each shape's box
+ranges = [r for r in ranges if not r.IsEmpty()][:4096] or [
+    cache.ComputeUntransformedBound(target.GetPrim()).ComputeAlignedRange()]
+CORNERS = np.array([[x, y, z, 1.0] for r in ranges for x in (r.GetMin()[0], r.GetMax()[0])
+                    for y in (r.GetMin()[1], r.GetMax()[1])
+                    for z in (r.GetMin()[2], r.GetMax()[2])])  # fmt: skip
+
+
+def projected_box(world_from_camera, target_pose):
+    """The box of the target's shapes' bounds in the image for a camera and pose (pixels,
+    clipped to the frame); None when a corner is behind the camera."""
+    p = (np.linalg.inv(world_from_camera) @ np.asarray(target_pose, float) @ CORNERS.T)[:3]
+    if (p[2] > -1e-3).any():  # the camera looks along its -Z
+        return None
+    u = K[0, 2] + K[0, 0] * p[0] / -p[2]
+    v = K[1, 2] - K[1, 1] * p[1] / -p[2]
+    return np.clip([u.min(), v.min(), u.max(), v.max()], 0,
+                   [args.width, args.height, args.width, args.height])  # fmt: skip
+
+
+def lagging(box, step, last):
+    """Whether a frame's alpha box is still the last frame's: `last` is (its alpha box,
+    world_from_camera, target_pose) or None. False when the projected move is within 4 pixels
+    (nothing to tell apart), a box is empty or a corner is behind the camera."""
+    if last is None or box == (0, 0, 0, 0) or last[0] == (0, 0, 0, 0):
+        return False
+    own = projected_box(step.world_from_camera, step.target_pose)
+    prev = projected_box(last[1], last[2])
+    if own is None or prev is None or np.abs(own - prev).max() <= 4:
+        return False
+    stayed = np.abs(np.subtract(box, last[0])).max()
+    moved = np.abs(np.subtract(box, np.add(last[0], own - prev))).max()
+    return bool(stayed < moved)
+
+
+if args.capture == "direct":
+    print(f"frame latency: a render reaches the annotator {latency} updates later (updates to "
+          f"the new frame {latency_needed}): {args.subframes + latency} updates a capture",
+          flush=True)  # fmt: skip
+else:
+    print(f"stale-frame test: one update gives "
+          f"{ {True: 'the current frame', False: 'the frame before', None: 'no answer'}[stale]} "
+          f"(box errors {[t['error_px'] for t in stale_trials]} px, moves "
+          f"{[t['moved_px'] for t in stale_trials]} px): {capture_steps} update(s) a capture",
+          flush=True)  # fmt: skip
+if stale is False and capture_steps == 1:
+    print("WARNING: --capture-steps 1 with a frame that lags one update", flush=True)
 writer = RunWriter(args.output, args.width, args.height, K, stage0, engine="isaac-sim-rtx",
                    k_rgb=k_rgb.tolist(),
                    extra={"asset": args.target_usd or "built-in",
-                          "earthshine": {"dome_per_unit": per_unit, "check": earthshine_check},
-                          "hdr": "HdrColor: linear RGB and alpha (zero-alpha background)"})
+                          "earthshine": {"dome_per_unit": per_unit, "check": earthshine_check,
+                                         "dome_rgb": (dome_rgb.tolist() if dome_rgb is not None
+                                                      else None),
+                                         "load_updates": load_updates,
+                                         "switches": dome_switches},
+                          "hdr": "HdrColor: linear RGB and alpha (zero-alpha background)",
+                          "capture": {"preset": preset, "subframes": args.subframes,
+                                      "updates": capture_steps,
+                                      "spp": args.spp, "path": args.capture,
+                                      "latency": latency,
+                                      "latency_trials": latency_needed,
+                                      "renderer": args.renderer, "aa": args.aa,
+                                      "dlss_mode": args.dlss_mode, "read": args.read,
+                                      "settings": {k: settings.get(k)
+                                                   for k in RENDER_SETTINGS},
+                                      "stale_frame_test": {"current": stale,
+                                                           "trials": stale_trials}},
+                          "raw_dropped": args.drop_raw,
+                          "earth": {"quality": args.earth_quality,
+                                    "environment_raw": args.environment_raw}},
+                   background=True, arrays=not args.drop_raw)  # fmt: skip
+files = ThreadPoolExecutor(1)  # the frame's float32 copy and its writing, in order
 # the first step's map is the check's, already on the dome
 earth_peak, map_path, last = (peak0, first_map, None) if earth_light else (0.0, None, None)
+shown = None  # the last frame taken: its alpha box, camera and pose
 for step in steps:
+    t0 = time.perf_counter()
+    times = {}
     stage, when = step.stage, step.when
+    earth = None
+    if args.compose and server:  # rendered by the server while RTX renders
+        earth = server.earth(step.world_from_camera, K, args.width, args.height, stage,
+                             step.utc, scale=args.compose_scale)  # fmt: skip
     # the Sun along the ephemeris, dimmed and reddened by the Earth's shadow
     sun = stage.sun(when)
     set_transform(light.GetPrim(), facing(sun))
@@ -477,38 +860,80 @@ for step in steps:
     new = False
     if earth_light:  # the Earth's light for this step's state
         map_path, new = earth_light.at(step)
-        if new:
-            texture, earth_peak = dome_texture(map_path)
-            dome.GetTextureFileAttr().Set(str(texture))
+        if new:  # its texture and brightest face, made as it arrived
+            texture, earth_peak = earth_light.prepared
+            dome.GetTextureFileAttr().Set(texture)
     gain = exposure_gain(peak * float(k_rgb.max()), earth_peak)
     light.GetIntensityAttr().Set(args.sun_intensity * peak * gain)
     light.GetColorAttr().Set(Gf.Vec3f(*(float(c) for c in (shine / peak if peak > 0 else
                                                             np.ones(3)))))  # fmt: skip
     if earth_light:
-        dome.GetIntensityAttr().Set(gain / per_unit)
+        dome.GetIntensityAttr().Set(gain * dome_scale / per_unit)
         for _ in range(load_updates if new else 0):  # until RTX lights with the new texture
             rep.orchestrator.step(rt_subframes=1, delta_time=0.0)
     set_transform(target.GetPrim(), step.target_pose)
     set_transform(main_cam.GetPrim(), step.world_from_camera)
-    rgba = capture(hdr)
-    writer.add(step.name, step.utc, step.world_from_camera, rgba, frame=stage,
-               target_quaternion_wxyz=step.raw["target"].get("quaternion_wxyz"),
-               sunlight_rgb=shine.round(6).tolist(), gain=gain, earthshine_peak=earth_peak,
-               earthshine=str(map_path) if map_path else None)
-    answer = {"name": step.name, "rgba": str(args.output / f"{step.name}.npy"),
+    t1 = time.perf_counter()
+    rgba = take(hdr)
+    box = frame_box(rgba)
+    retakes = 0
+    lags = capture_steps == 1 and lagging(box, step, shown)
+    while lags and retakes < 2:
+        rgba = take(hdr, 1)  # the frame lagged: one more update
+        box = frame_box(rgba)
+        retakes += 1
+        lags = lagging(box, step, shown)
+    # a frame still lagging is no reference for the next step's
+    shown = None if lags else (box, step.world_from_camera, step.target_pose)
+    t2 = time.perf_counter()
+    x0, y0, x1, y1 = box
+    part = on_cpu(rgba[y0:y1, x0:x1])  # what the server composes
+    # the whole frame for the .npy: on the GPU a copy there (the annotator's buffer is the next
+    # update's), brought to the CPU in the files' thread
+    whole = None if args.drop_raw else rgba if isinstance(rgba, np.ndarray) else rgba.clone()
+    written = files.submit(
+        lambda frame_rgba, **entry: writer.add(rgba=on_cpu(frame_rgba) if frame_rgba is not None
+                                               else None, **entry),
+        whole, name=step.name, utc=step.utc, world_from_camera=step.world_from_camera,
+        frame=stage, target_quaternion_wxyz=step.raw["target"].get("quaternion_wxyz"),
+        sunlight_rgb=shine.round(6).tolist(), gain=gain, earthshine_peak=earth_peak,
+        earthshine=str(map_path) if map_path else None,
+        updates=(args.subframes + latency if args.capture == "direct" else capture_steps)
+        + retakes)  # fmt: skip
+    answer = {"name": step.name,
+              "rgba": None if args.drop_raw else str(args.output / f"{step.name}.npy"),
               "k_rgb": k_rgb.tolist(), "gain": gain, "sunlight_rgb": shine.round(6).tolist()}
+    t3 = time.perf_counter()
     if args.compose and server:
         dt = (when - last).total_seconds() if last else 0.0
-        answer["composed"] = server.compose(
-            step.world_from_camera, K, args.width, args.height, stage, step.utc, rgba,
+        composed = server.compose(
+            step.world_from_camera, K, args.width, args.height, stage, step.utc, part,
             k_rgb, args.output / "composed" / f"{step.name}.png", gain=gain, dt=dt,
-            scale=args.compose_scale)["out"]
+            scale=args.compose_scale, earth=earth, bbox=box,
+            reply="png" if args.compose_png else "none", profile=args.timing)  # fmt: skip
+        answer["composed"] = composed["out"]
+        if args.timing:
+            times["server"] = composed.get("profile")
+    t4 = time.perf_counter()
+    if not args.drop_raw:  # the frame's files on disk before it is answered (none to wait for
+        written.result()  # with --drop-raw: run.json's entry is written behind the answer)
+        writer.wait(step.name)
     last = when
+    if args.timing:
+        t5 = time.perf_counter()
+        times.update(lights=1e3 * (t1 - t0), frame=1e3 * (t2 - t1), files=1e3 * (t3 - t2),
+                     compose=1e3 * (t4 - t3), files_wait=1e3 * (t5 - t4),
+                     step=1e3 * (t5 - t0), bbox=list(box), new_map=bool(new),
+                     retakes=retakes)  # fmt: skip
+        answer["timing"] = {k: round(v, 2) if isinstance(v, float) else v
+                            for k, v in times.items()}  # fmt: skip
     reply(stream=_replies, **answer)
     print(f"{step.name} {step.utc} sunlight {shine.round(3)} earthshine {earth_peak:.3g} gain "
-          f"{gain:.3g} alpha {float(rgba[..., 3].mean()):.3f}", flush=True)  # fmt: skip
+          f"{gain:.3g} box {box}", flush=True)  # fmt: skip
+files.shutdown()  # the frames' entries all handed to the writer, then written
+writer.close()
 if server:
     earth_light.close()
-    server.close()
+    server.close()  # once the composed images are all written
 print("written", args.output, flush=True)
 app.close()
