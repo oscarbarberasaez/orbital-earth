@@ -174,6 +174,10 @@ parser.add_argument("--compose-supersample-where", choices=("all", "grazing"), d
                     "where the Earth is seen grazing, near the limb (grazing: one ray elsewhere; "
                     "1080p: 3 x faster with no limb in view, 1.5 x with it; see "
                     "orbital_earth.server)")
+parser.add_argument("--compose-exposure", type=json.loads, default=None,
+                    help="JSON added to every compose request to tune the automatic exposure, "
+                    "e.g. '{\"metering\": {\"open_ev\": 0.5}}' or '{\"exposure\": \"frame\"}' "
+                    "(the exposure before the live sequence metering; see orbital_earth.server)")
 parser.add_argument("--compose-png", action="store_true",
                     help="the composed PNG written before the step is answered (its encoding, "
                     "~35 ms at 1080p, then on every step's time); by default the server writes "
@@ -1087,10 +1091,10 @@ for step in steps:
             step.world_from_camera, K, args.width, args.height, stage, step.utc, rgba,
             k_rgb, args.output / "composed" / f"{step.name}.png", dt=dt,
             scale=args.compose_scale, supersample=args.compose_supersample, earth=earth,
-            supersample_where=args.compose_supersample_where,
+            supersample_where=args.compose_supersample_where, exposure=args.compose_exposure,
             bbox=covered, premultiplied=True, reply="png" if args.compose_png else "none",
             profile=args.timing)  # fmt: skip
-        answer["composed"] = composed["out"]
+        answer["composed"], answer["white"] = composed["out"], composed.get("white")
         if args.timing:
             times["server"] = composed.get("profile")
     t4 = time.perf_counter()

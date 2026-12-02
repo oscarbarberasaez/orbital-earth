@@ -276,7 +276,7 @@ class EarthServer:
     def compose(self, world_from_camera, K, width, height, frame, utc, rgba, k_rgb, out=None,
                 gain=1.0, sequence="", dt=0.0, lag=0.3, scale=0.5, supersample=1, earth=None,
                 bbox="auto", premultiplied=False, reply="png", profile=False,
-                supersample_where="all"):  # fmt: skip
+                supersample_where="all", exposure=None):  # fmt: skip
         """The Earth behind an engine's frame (`rgba`: linear RGBA, straight colour, in the
         units `k_rgb`, raised by `gain`; sent as half floats) for its camera, its rays at
         `scale` of the resolution (0.5: 4 x fewer, the fastest; for a video 1, with
@@ -296,7 +296,10 @@ class EarthServer:
           this returns), "raw" (the RGB, (H, W, 3) uint8, comes back as "rgb") or "none"; with
           "raw" or "none" the server writes `out` (a path as it sees it: Windows paths are
           read under /mnt) behind the answer, off the step's time: `flush` waits for them;
-        - `profile`: the server's time per stage in the answer's "profile" (ms).
+        - `profile`: the server's time per stage in the answer's "profile" (ms);
+        - `exposure`: {key: value} added to the request to tune the automatic exposure (the
+          server's docstring: "exposure", "lag_steps", "lag_steps_up", "metering"), e.g.
+          {"metering": {"open_ev": 0.5}}; None: the server's defaults.
 
         Returns {"png": bytes or None, "rgb": array or None, "white", "out", ...}."""
         t_in = time.perf_counter()
@@ -324,6 +327,8 @@ class EarthServer:
                "supersample": int(supersample)}  # fmt: skip
         if supersample_where != "all":
             req["supersample_where"] = supersample_where
+        if exposure:
+            req.update(exposure)
         if rgba is not None and rgba.size:
             rgba = np.ascontiguousarray(rgba, np.float16)
             req.update(shape=list(rgba.shape), dtype="float16")
