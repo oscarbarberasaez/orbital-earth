@@ -798,6 +798,39 @@ class EarthRenderer:
                                 k_luminance=self.camera_model.k_luminance,
                                 balance=self.balance(radiance, alpha))  # fmt: skip
 
+    def sequence_white(self, radiance, camera, when, alpha=None, sun=None, **settings):
+        """The white of one frame of a sequence exposed live (look.sequence_white, `settings`
+        its keywords), or None with nothing to meter on: metered on a grid of every
+        `stride`-th pixel (about 480 x 270 of them at most), split into the ground (the
+        pixels whose ray meets the Earth, the target's, `alpha` > 0.5, left out) with its
+        mean Sun cosine and the target."""
+        from ._core import pixel_rays
+
+        rgb = torch.as_tensor(radiance)
+        h, w = int(camera.height), int(camera.width)
+        stride = max(1, min(h // 270, w // 480))
+        dev = rgb.device
+        ys = torch.arange(stride // 2, h, stride, device=dev)
+        xs = torch.arange(stride // 2, w, stride, device=dev)
+        luminance = rgb[ys][:, xs].reshape(-1, 3).float() @ torch.as_tensor(
+            look.LUMA, device=dev)  # fmt: skip
+        target = torch.zeros(luminance.shape, dtype=torch.bool, device=dev)
+        if alpha is not None:
+            target = torch.as_tensor(alpha, device=dev)[ys][:, xs].reshape(-1) > 0.5
+        view = self.view(camera, when, sun)
+        v, u = torch.meshgrid(ys.double() + 0.5, xs.double() + 0.5, indexing="ij")
+        origin = view["origin"].to(dev)
+        rays = pixel_rays(view["frame_from_optical"].to(dev), tensor(camera.K, dev),
+                          u.reshape(-1), v.reshape(-1))  # fmt: skip
+        hit, d = ray_sphere(origin, rays)
+        ground = hit & ~target
+        p = origin + d[:, None] * rays
+        cosine = ((p / torch.linalg.norm(p, dim=1, keepdim=True)) @ view["sun"].to(dev))
+        n = int(ground.sum())
+        mean_cosine = float(cosine[ground].clamp(min=0).mean()) if n else 0.0
+        return look.sequence_white(luminance[ground], mean_cosine, luminance[target],
+                                   self.camera_model.k_luminance, **settings)  # fmt: skip
+
     def to_srgb(self, radiance, camera, when, alpha=None, white=None, exposure=1.0,
                 toe=look.TOE, blur=0.0, sun=None, settings=None):  # fmt: skip
         """8-bit sRGB image (H, W, 3) of a linear radiance with the camera look; `white`: the

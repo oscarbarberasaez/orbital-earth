@@ -18,10 +18,23 @@ Requests ("op"):
   engine's frame (its bytes after the request: linear RGBA of `shape` and `dtype`, float16 or
   float32, straight colour, in the engine's units k_rgb, raised by its gain), with the camera
   look and an automatic exposure that follows the sequence (sequence: a name, dt: s since its
-  last frame, lag: s). From a sequence's second frame on, the exposure follows the metering of
-  the frame before, made in a worker thread on its own CUDA stream while this frame is
-  finished (its waits for the GPU off the answer's path; one frame later in a lag of 0.3 s).
-  Answer: {"white"} and the 8-bit PNG's bytes. Optional (protocol 2):
+  last frame). Each frame is metered with `look.sequence_white` (`EarthRenderer.sequence_white`:
+  the ground's light, from the night's floor to the sunlit Earth's exposure and a band around
+  it, and the target kept unburnt where the Earth is dark), continuous through the terminator,
+  and the exposure (log2 of the white) follows it with `look.follow_exposure`: a time
+  constant of max(lag, lag_steps x dt), lag_steps_up when it rises (defaults 0.3 s, 6 and 2
+  steps: a camera's 0.3 s at 30 steps a second, a few steps in a time-lapse whose steps are
+  seconds apart). From a sequence's second frame on, it follows the metering of the frame
+  before, made in a worker thread on its own CUDA stream while this frame is finished (its
+  waits for the GPU off the answer's path). Answer: {"white"} and the 8-bit PNG's bytes.
+  Optional (protocol 2):
+
+  - "exposure": "sequence" (default, as above) or "frame": each frame metered as a still
+    (`EarthRenderer.white`) and followed with the lag alone (lag_steps 0): the exposure before
+    "sequence", whose rules switch at the terminator (jumps of several EV in a frame);
+  - "lag" (s), "lag_steps", "lag_steps_up": the follower's time constants (0: no following);
+  - "metering": {name: value} passed to `look.sequence_white` (e.g. "open_ev": the EV the
+    exposure opens by day at most beyond the sunlit Earth's, 1.0; "target_fade", "level");
 
   - "bbox": [x0, y0, x1, y1] (pixels, the ends excluded): the bytes are that box of the frame
     alone, the rest of the frame is the Earth (no bytes at all: the Earth alone);
@@ -86,7 +99,7 @@ import threading
 import time
 import traceback
 from collections import OrderedDict, deque
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import wait as wait_futures
 from pathlib import Path
 
@@ -575,6 +588,8 @@ class Session:
     def compose(self, req, payload):
         import torch
 
+        from . import look
+
         stages = _Stages(bool(req.get("profile")), self.device)
         camera = self.camera(req)
         earth, reused, marks, (hidden, fill, merge) = None, False, None, (None, None, None)
@@ -646,19 +661,22 @@ class Session:
             self.hidden[key] = self._hidden(rgba[..., 3] >= 1, (x0, y0), (height, width))
         else:
             self.hidden.pop(key, None)
-        dt, lag = float(req.get("dt", 0.0)), float(req.get("lag", 0.3))
-        follow = key in self.whites and dt > 0 and lag > 0
+        dt, (meter, lags) = float(req.get("dt", 0.0)), self._exposure(req)
+        follow = key in self.whites and dt > 0 and max(lags) > 0
         previous = self.metering.pop(key, None) if follow and self.meter_previous else None
         if previous is not None:  # the frame before's, made aside
-            metered = previous if isinstance(previous, float) else previous.result()
+            metered = previous if not isinstance(previous, Future) else previous.result()
         else:
-            metered = math.log2(r.white(composed, camera, req["utc"], alpha))
+            metered = meter(composed, camera, req["utc"], alpha)
+        if metered is None:  # nothing to meter on: the exposure kept (or the still's)
+            metered = (self.whites[key] if key in self.whites else
+                       math.log2(r.white(composed, camera, req["utc"], alpha)))  # fmt: skip
         if follow:
-            self.whites[key] += (1 - math.exp(-dt / lag)) * (metered - self.whites[key])
+            self.whites[key] = look.follow_exposure(self.whites[key], metered, dt, *lags)
         else:
             self.whites[key] = metered
-        if self.meter_previous and lag > 0:  # for this sequence's next frame
-            self.metering[key] = (self._meter_aside(composed, camera, req["utc"], alpha)
+        if self.meter_previous and max(lags) > 0:  # for this sequence's next frame
+            self.metering[key] = (self._meter_aside(meter, composed, camera, req["utc"], alpha)
                                   if previous is not None else metered)  # fmt: skip
         stages("metering")
         srgb = r.to_srgb(composed, camera, req["utc"], alpha=alpha,
@@ -708,9 +726,38 @@ class Session:
         out[y0 : y0 + opaque.shape[0], x0 : x0 + opaque.shape[1]] = opaque
         return out
 
-    def _meter_aside(self, composed, camera, utc, alpha):
-        """A future of log2 of the white of this composition, metered in a worker thread (on
-        its own CUDA stream, after the composition's work) while the request goes on."""
+    def _exposure(self, req):
+        """The request's exposure: its metering, (composed, camera, utc, alpha) -> log2 of a
+        white or None, and the follower's (lag, lag_steps, lag_steps_up), see the module's
+        docstring."""
+        from . import look
+
+        r = self.renderer
+        mode = req.get("exposure", "sequence")
+        if mode == "sequence":
+            settings = dict(req.get("metering") or {})
+
+            def meter(composed, camera, utc, alpha):
+                white = r.sequence_white(composed, camera, utc, alpha, **settings)
+                return None if white is None else math.log2(white)
+
+            steps = (look.SEQUENCE_LAG_STEPS, look.SEQUENCE_LAG_STEPS_UP)
+        elif mode == "frame":
+
+            def meter(composed, camera, utc, alpha):
+                return math.log2(r.white(composed, camera, utc, alpha))
+
+            steps = (0.0, 0.0)
+        else:
+            raise ValueError(f"unknown exposure {mode!r} (sequence or frame)")
+        lag_steps = float(req.get("lag_steps", steps[0]))
+        lags = (float(req.get("lag", 0.3)), lag_steps, float(req.get("lag_steps_up", steps[1])))
+        return meter, lags
+
+    def _meter_aside(self, meter, composed, camera, utc, alpha):
+        """A future of log2 of the white of this composition (`meter`'s), metered in a worker
+        thread (on its own CUDA stream, after the composition's work) while the request goes
+        on."""
         import torch
 
         if self._meter_pool is None:
@@ -722,17 +769,17 @@ class Session:
             ready = torch.cuda.Event()
             ready.record()
 
-        def meter():
+        def aside():
             with contextlib.ExitStack() as scope:
                 if ready is not None:
                     scope.enter_context(torch.cuda.stream(self._meter_stream))
                     self._meter_stream.wait_event(ready)
-                white = self.renderer.white(composed, camera, utc, alpha)
+                ev = meter(composed, camera, utc, alpha)
                 if ready is not None:  # its work done before the composition's memory is freed
                     self._meter_stream.synchronize()
-                return math.log2(white)
+                return ev
 
-        return self._meter_pool.submit(meter)
+        return self._meter_pool.submit(aside)
 
     def tcp(self, req):
         """Move to a TCP connection (see the module's docstring)."""

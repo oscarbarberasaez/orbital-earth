@@ -364,6 +364,101 @@ def plan_exposure(metered, sigma=2.0, night_white=SEQUENCE_NIGHT_WHITE, dusk=SEQ
     return [float(2.0**e) for e in ev]
 
 
+# a sequence exposed live, frame after frame (sequence_white, follow_exposure)
+SEQUENCE_OPEN = 1.0  # by day the exposure opens at most this many EV beyond the sunlit Earth's
+SEQUENCE_LEVEL = 2.0  # the ground's brightest 3 % stay below this times the white
+SEQUENCE_TARGET_FADE = 8.0  # the target's exposure (EV) given up from the night Earth to the day
+SEQUENCE_LAG_STEPS = 6.0  # the exposure's time constant is never shorter than these steps
+SEQUENCE_LAG_STEPS_UP = 2.0  # (when the white rises: a brightening scene is followed faster)
+
+
+def _percentiles(x, qs):
+    """Percentiles (0-100, np.percentile's interpolation) of a 1-D array or tensor."""
+    if _torch(x) is not None:  # one sort, the order statistics read with one wait
+        s = x.reshape(-1).float().sort().values
+        n = s.numel()
+        pos = [q / 100.0 * (n - 1) for q in qs]
+        at = [i for p in pos for i in (math.floor(p), min(math.floor(p) + 1, n - 1))]
+        v = np.array(s[at].tolist(), np.float32).reshape(-1, 2)
+        return [float(a + (b - a) * np.float32(p - math.floor(p))) for (a, b), p in zip(v, pos)]
+    return [float(v) for v in np.percentile(np.asarray(x, np.float32), qs)]
+
+
+def sequence_white(ground, cosine, target=None, k_luminance=1.0, open_ev=SEQUENCE_OPEN,
+                   night_white=SEQUENCE_NIGHT_WHITE, dusk=SEQUENCE_DUSK, level=SEQUENCE_LEVEL,
+                   target_level=TARGET_LEVEL, target_fade=SEQUENCE_TARGET_FADE):  # fmt: skip
+    """The white of one frame of a sequence exposed live, frame after frame (the server's
+    closed loop: the next frames are not known, so it cannot be planned as `plan_exposure`
+    does), from the luminance of its ground (`ground`, 1-D: the pixels whose ray meets the
+    Earth, the target's left out: space, the limb's glow and the Sun do not set it), the mean
+    Sun cosine over that ground (`cosine`, the night side's as 0) and the luminance of the
+    target's pixels (`target`, or None). Every rule is continuous in the image, so that a
+    dawn or a dusk goes through without a jump (`earth_white` switches between rules there):
+
+    - the ground's median at MID_GREY, raised so that its brightest 3 % stay below `level`
+      times the white (`sequence_meter`: a dusk's lit band keeps the exposure until it is
+      small, a dawn's band takes it over once it is that large);
+    - by day kept between `open_ev` EV below the sunlit-Earth exposure (`sun_white` of
+      `cosine`) and METER_CAP times above it, both bounds fading out under a Sun cosine of
+      CAP_COSINE (as `earth_white`'s cap): the exposure follows the light, the Sun's height
+      over the ground seen, while the content (sea or clouds, the framing) moves it only
+      within that band;
+    - held above `night_white` and, below the lowest exposure of the day (that band's at a
+      Sun cosine of MIN_SUN_COSINE), drawn toward it with `plan_exposure`'s `dusk` curve:
+      the twilight shows darker than the day, the night is a sequence's night;
+    - never below the target's 99th percentile over `target_level` over the night Earth (a
+      target lit by the Sun, at an orbital dawn or dusk, or by the night Earth alone, is
+      not burnt), that bound lowered by up to `target_fade` EV as the ground's exposure goes
+      from the night to the day (by the square of the way: it gives the target up for the
+      Earth mostly once the ground's twilight is bright; by day the Earth sets it).
+
+    None if there is neither ground nor a target (at least MIN_TARGET_PX pixels each)."""
+    ev = None
+    lit = 0.0  # 0 over the night Earth (or none), 1 by day
+    n_ground = int(ground.numel() if _torch(ground) is not None else np.size(ground))
+    if n_ground >= MIN_TARGET_PX:
+        median, high = _percentiles(ground, (50.0, 97.0))
+        white = max(median / MID_GREY, high / level)
+        exposure = sun_white(cosine, k_luminance)
+        x = min(max((float(cosine) - CAP_COSINE[0]) / (CAP_COSINE[1] - CAP_COSINE[0]), 0.0), 1.0)
+        weight = x * x * (3 - 2 * x)
+        if weight > 0:
+            white = min(white, METER_CAP * exposure / weight)
+            white = max(white, exposure * weight * 2.0 ** -float(open_ev))
+        night = math.log2(night_white * k_luminance)
+        ev = max(math.log2(white), night)
+        day = math.log2(sun_white(MIN_SUN_COSINE, k_luminance)) - float(open_ev)
+        if day > night:
+            if ev < day and dusk != 1.0:
+                ev = day - (day - night) * ((day - ev) / (day - night)) ** dusk
+            lit = min(max((ev - night) / (day - night), 0.0), 1.0)
+    n_target = 0 if target is None else int(
+        target.numel() if _torch(target) is not None else np.size(target))  # fmt: skip
+    if n_target >= MIN_TARGET_PX:
+        (peak,) = _percentiles(target, (99.0,))
+        if peak > 0:
+            bound = math.log2(peak / target_level) - target_fade * lit * lit
+            ev = bound if ev is None else max(ev, bound)
+    return None if ev is None else 2.0**ev
+
+
+def follow_exposure(ev, target_ev, dt, lag=0.3, lag_steps=SEQUENCE_LAG_STEPS,
+                    lag_steps_up=SEQUENCE_LAG_STEPS_UP):  # fmt: skip
+    """One step of a sequence's exposure in log2 (EV): `ev` drawn toward `target_ev` over
+    `dt` seconds by a first-order lag whose time constant is `lag` seconds (a camera's, at
+    real speed) but never shorter than `lag_steps` steps of `dt` (`lag_steps_up` when the
+    white rises: a brightening scene is followed faster, so it is not burnt meanwhile). In a
+    time-lapse, whose steps are seconds apart, the exposure then still moves smoothly from
+    frame to frame instead of following each frame's content; 0 steps: `lag` alone."""
+    if ev is None or dt <= 0:
+        return target_ev
+    steps = lag_steps_up if target_ev > ev else lag_steps
+    tau = max(float(lag), float(steps) * dt)
+    if tau <= 0:
+        return target_ev
+    return ev + (1 - math.exp(-dt / tau)) * (target_ev - ev)
+
+
 class AutoExposure:
     """Automatic exposure of a sequence: per image, the metered white followed in log2 (EV)
     with a first-order lag of time constant `tau_s` and a rate limit of `max_ev_per_s`; images

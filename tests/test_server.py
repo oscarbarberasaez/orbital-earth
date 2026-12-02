@@ -138,6 +138,8 @@ def test_every_new_way_gives_the_first_protocols_frame(tmp_path, device):
 
 @pytest.mark.parametrize("device", DEVICES)
 def test_a_sequence_follows_the_metering_of_the_frame_before(device):
+    # (the "frame" exposure, the first one: test_a_live_sequence_is_followed_by_steps has the
+    # default "sequence" one)
     import math
 
     sys.path.insert(0, str(TESTS))
@@ -146,9 +148,11 @@ def test_a_sequence_follows_the_metering_of_the_frame_before(device):
     from orbital_earth.server import Session
 
     r = renderer(device)
-    # a metering that follows the frame: the composition's mean (the target's gain changes it)
+    # a metering that follows the frame: the composition's mean (the target's gain changes it);
+    # "frame": the still's metering (EarthRenderer.white) followed with the lag alone
     r.white = lambda radiance, camera, when, alpha=None, sun=None: 1e-3 + 10 * float(
         radiance.float().mean())
+    exposure = {"exposure": "frame"}
     camera = {"world_from_camera": POSE.tolist(), "K": K.tolist(), "width": WIDTH,
               "height": HEIGHT, "world_to_ecef": STAGE.world_to_ecef.tolist()}  # fmt: skip
     gains = [2.0, 0.25, 0.25, 4.0, 1.0]
@@ -158,7 +162,7 @@ def test_a_sequence_follows_the_metering_of_the_frame_before(device):
         for gain, dt in zip(gains, dts, strict=True):
             req = {"op": "compose", "camera": camera, "utc": WHEN, "shape": [HEIGHT, WIDTH, 4],
                    "dtype": "float32", "k_rgb": [0.5, 0.6, 0.7], "gain": gain, "sequence": "s",
-                   "dt": dt, "lag": 0.3, "scale": 1.0, "reply": "none"}  # fmt: skip
+                   "dt": dt, "lag": 0.3, "scale": 1.0, "reply": "none", **exposure}  # fmt: skip
             answer, _ = session.compose(req, bytearray(target().tobytes()))
             whites.append(math.log2(answer["white"]))
         return whites
@@ -171,6 +175,46 @@ def test_a_sequence_follows_the_metering_of_the_frame_before(device):
         for m in lagged[1:]:
             expected.append(expected[-1] + k * (m - expected[-1]))
         assert run(Session(r, meter_previous=previous), dts) == pytest.approx(expected, abs=1e-9)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_a_live_sequence_is_followed_by_steps(device):
+    # the default exposure: the frame's EarthRenderer.sequence_white, the frame before's
+    # followed with a time constant of max(lag, steps x dt): 6 steps as the white falls, 2 as it
+    # rises at 0.774 s a step (a time-lapse), the lag of 0.3 s at 30 steps a second
+    import math
+
+    sys.path.insert(0, str(TESTS))
+    from test_render import renderer
+
+    from orbital_earth.server import Session
+
+    r = renderer(device)
+    r.sequence_white = lambda radiance, camera, when, alpha=None, sun=None, **kw: 1e-3 + 10 * (
+        float(radiance.float().mean()))  # fmt: skip
+    camera = {"world_from_camera": POSE.tolist(), "K": K.tolist(), "width": WIDTH,
+              "height": HEIGHT, "world_to_ecef": STAGE.world_to_ecef.tolist()}  # fmt: skip
+    gains = [2.0, 0.25, 0.25, 4.0, 1.0]
+
+    def run(session, dts):
+        whites = []
+        for gain, dt in zip(gains, dts, strict=True):
+            req = {"op": "compose", "camera": camera, "utc": WHEN, "shape": [HEIGHT, WIDTH, 4],
+                   "dtype": "float32", "k_rgb": [0.5, 0.6, 0.7], "gain": gain, "sequence": "s",
+                   "dt": dt, "scale": 1.0, "reply": "none"}  # fmt: skip
+            answer, _ = session.compose(req, bytearray(target().tobytes()))
+            whites.append(math.log2(answer["white"]))
+        return whites
+
+    metered = run(Session(r), [0.0] * len(gains))
+    for dt, k_down, k_up in ((0.774, 1 - math.exp(-1 / 6), 1 - math.exp(-1 / 2)),
+                             (1 / 30, 1 - math.exp(-1 / 9), 1 - math.exp(-1 / 9))):  # fmt: skip
+        expected = [metered[0]]
+        for m in metered[:-1]:  # the frame before's metering
+            k = k_up if m > expected[-1] else k_down
+            expected.append(expected[-1] + k * (m - expected[-1]))
+        got = run(Session(r), [0.0] + [dt] * (len(gains) - 1))
+        assert got == pytest.approx(expected, abs=1e-9)
 
 
 @pytest.mark.parametrize("device", DEVICES)

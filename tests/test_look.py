@@ -277,6 +277,70 @@ def test_a_sequence_exposure_is_planned_without_lag():
     assert look.sequence_meter(rad[1:], 0.3) == pytest.approx(0.3)  # no bright part left
 
 
+def test_a_live_sequence_exposure_goes_through_a_dawn_without_a_jump():
+    from orbital_earth import look
+
+    # the terminator crossing the ground seen, a twilight over 15 % of it between a night at
+    # 2e-6 and a sunlit ground at 0.3, the mean Sun cosine growing with the lit part
+    rng = np.random.default_rng(0)
+    x = np.linspace(0, 1, 4000)
+    texture = rng.uniform(0.6, 1.4, x.size)
+    live, still = [], []
+    for edge in np.linspace(-0.2, 1.0, 241):
+        s = np.clip((edge - x) / 0.15, 0, 1)
+        lum = (2e-6 * (0.3 / 2e-6) ** s * texture).astype(np.float32)
+        cosine = 0.3 * float(s.mean())
+        live.append(math.log2(look.sequence_white(lum, cosine)))
+        still.append(math.log2(earth_white(np.repeat(lum[:, None], 3, 1), cosine)))
+    live, still = np.array(live), np.array(still)
+    assert live[-1] - live[0] > 14  # from the night to the day
+    # every frame within 0.75 EV of the one before and the way up almost monotonic, where the
+    # still's metering jumps by ~4 EV and overshoots the day by ~2 EV (switching rules)
+    assert np.abs(np.diff(live)).max() < 0.75
+    assert (np.maximum.accumulate(live) - live).max() < 0.1
+    assert np.abs(np.diff(still)).max() > 3 and (np.maximum.accumulate(still) - still).max() > 1.5
+
+
+def test_a_live_sequence_exposure_follows_the_light_by_day():
+    from orbital_earth import look
+
+    day = sun_white(1.0)
+    sea, overcast = np.full(1000, 0.02, np.float32), np.full(1000, 0.6, np.float32)
+    # a dark sea opens the exposure by SEQUENCE_OPEN EV at most, an overcast closes it by
+    # METER_CAP at most: the content moves it within that band only
+    assert look.sequence_white(sea, 1.0) == pytest.approx(day * 2.0**-look.SEQUENCE_OPEN)
+    assert earth_white(np.repeat(sea[:, None], 3, 1), 1.0) == pytest.approx(0.02 / MID_GREY)
+    assert look.sequence_white(overcast, 1.0) == pytest.approx(METER_CAP * day)
+    assert look.sequence_white(sea, 1.0, open_ev=0.5) == pytest.approx(day * 2.0**-0.5)
+    # a sunlit target over the night Earth sets it (not burnt); by day the Earth does
+    night = np.full(1000, 1e-7, np.float32)  # under the night's floor: no daylight in it
+    target = np.full(200, 0.5, np.float32)
+    assert look.sequence_white(night, 0.0, target) == pytest.approx(0.5 / TARGET_LEVEL)
+    assert look.sequence_white(night, 0.0) == pytest.approx(look.SEQUENCE_NIGHT_WHITE)
+    assert look.sequence_white(sea, 1.0, target) == pytest.approx(day * 2.0**-look.SEQUENCE_OPEN)
+    assert look.sequence_white(np.zeros(5, np.float32), 0.0, target[:5]) is None  # too few
+
+
+def test_a_live_sequence_exposure_moves_by_steps_in_a_time_lapse():
+    from orbital_earth import look
+
+    # at real speed (30 steps a second) the camera's lag of 0.3 s; in a time-lapse whose
+    # steps are 0.774 s apart, still a time constant of SEQUENCE_LAG_STEPS steps (2 when the
+    # white rises), not a lag of 0.3 s that a step outlasts (the frame's content followed)
+    down = look.follow_exposure(0.0, -1.0, 0.774)
+    up = look.follow_exposure(0.0, 1.0, 0.774)
+    assert down == pytest.approx(-(1 - math.exp(-1 / look.SEQUENCE_LAG_STEPS)))
+    assert up == pytest.approx(1 - math.exp(-1 / look.SEQUENCE_LAG_STEPS_UP))
+    for target in (-1.0, 1.0):
+        assert look.follow_exposure(0.0, target, 1 / 30) == pytest.approx(
+            target * (1 - math.exp(-(1 / 30) / 0.3)))  # fmt: skip
+    # the old rule: lag alone (0 steps), and the first frame or no lag set it directly
+    assert look.follow_exposure(0.0, -1.0, 0.774, 0.3, 0, 0) == pytest.approx(
+        -(1 - math.exp(-0.774 / 0.3)))  # fmt: skip
+    assert look.follow_exposure(None, 2.0, 0.774) == 2.0
+    assert look.follow_exposure(0.0, 2.0, 0.774, 0.0, 0, 0) == 2.0
+
+
 # --- the tensor look against its first implementation ------------------------------------------
 # A frozen copy of the first PyTorch look (spatial blurs; metering by selecting and sorting the
 # pixels): the fast one (FFT blurs, fused passes, metering from one sort) must give the same
