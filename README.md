@@ -333,18 +333,18 @@ orbit with a tumbling target and an approaching camera stands in for a simulatio
 
 ```
 python examples/mujoco_render_target.py --output runs/mujoco --globe ~/earth/globe-2026-09-22 \
-    --server-python ~/venv/bin/python --preset iterate --compose
+    --server-python ~/venv/bin/python --compose
 python examples/closed_loop.py --output runs/loop -- python examples/mujoco_render_target.py \
     --output runs/loop --steps - --globe ~/earth/globe-2026-09-22 --server-python ~/venv/bin/python
 python examples/compose.py --run runs/mujoco --globe D:/earth/globe-2026-09-22 --tiles D:/earth/tiles-2026-09-22 --video 25
 ```
 
-**The reference configuration is `--preset iterate`**, the same option in the three examples,
+**The reference configuration is `--preset iterate`**, the default of the three examples,
 with `--compose --drop-raw --tiles <tiles>` and the server on the warp backend (the `fast`
 extra). It is the one to start from and the one the speeds below are measured with; every
 setting of it can still be given on its own.
 
-| | `--preset iterate` (the reference) | a 1080p step | `--preset production` | a 1080p step |
+| | `--preset iterate` (the default, the reference) | a 1080p step | `--preset production` | a 1080p step |
 |---|---|---|---|---|
 | Blender | EEVEE drawn off screen, 4 samples, the target's box alone; the realtime Earth | 0.049 s | Cycles, 128 samples, OptiX's denoiser; the exact Earth | ~0.27 s |
 | Isaac Sim | 2 RTX subframes of 4 samples; the realtime Earth | 0.041 s | 16 RTX subframes; the exact Earth | 0.100 s |

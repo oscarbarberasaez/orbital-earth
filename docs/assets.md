@@ -239,7 +239,7 @@ stage's time (ms) to the answers.
 
 `--preset` sets the render as a whole (each setting still overridden by its own option):
 
-- **`--preset iterate`, the reference configuration**: EEVEE drawn off screen, 4 samples, only
+- **`--preset iterate`, the default and the reference configuration**: EEVEE drawn off screen, 4 samples, only
   the target's box, and the server's realtime Earth (`--earth-quality realtime`). Jason-3 at
   1920 x 1080 over the tiled Earth, `--drop-raw`, on an RTX 5080: a median step of 35 ms in
   sunlight (the 90th percentile ~70 ms: the Earth's server's slow steps), the satellite 29.5 dB
@@ -272,8 +272,8 @@ What each setting trades:
   screen buffer that only grows: the same image as its render (63–113 dB on the composed frames
   of a 30-step sequence), the render at 1080p 134 → 45 ms, its box 82 → 35 ms. A new map of the
   Earth's light is drawn once ahead (EEVEE's first image after a change of the world is wrong).
-  `--eevee-render` uses Blender's render instead (through an EXR). 16 samples by default: 64
-  look the same; 8 and 4 (iterate) change little. EEVEE keeps its light probes and buffers in
+  `--eevee-render` uses Blender's render instead (through an EXR). At 16 samples it looks as at
+  64; 8 and 4 (iterate) change little. EEVEE keeps its light probes and buffers in
   half floats, which lose radiances under ~6e-5: in eclipse the target's only light, the
   Earth's night side (~1e-7), was lost (the target black, with a red speck from EEVEE's ray
   tracing). Its lights (the sun lamp and the world) are scaled by a power of two that brings the
@@ -305,7 +305,7 @@ What each setting trades:
   (the same frame to the bit). `--drop-raw` (with `--compose`) keeps only the composed images
   and `run.json`: no frame nor depth `.npy`, only the target's box sent to the server, and each
   step answered without waiting for files. `--earth-quality realtime` asks the server for its
-  approximate, faster Earth (`exact` by default). See §5 for the times.
+  approximate, faster Earth (the default, with `--preset iterate`; `production`: `exact`). See §5 for the times.
 - **The lights of a new map** are fitted in a thread as the map arrives; the step after the
   map's request waits for that fit (30–100 ms measured at 1080p). `--environment-no-wait` keeps
   the lights before until the fit is done and switches at the first step that finds it done
@@ -323,7 +323,7 @@ The asset is referenced under the target prim, posed every step, in metres (set
 materials. Isaac's Kit takes over Python's standard streams: the example reads the steps and
 writes its answers on the process's own, so `--steps -` works as with the others.
 
-**Two presets.** `--preset iterate` is **the reference configuration**: 2 subframes of 4
+**Two presets.** `--preset iterate`, the default, is **the reference configuration**: 2 subframes of 4
 samples, the server's
 realtime Earth and, with `--compose`, `--drop-raw`. `--preset production` is for the images
 you keep: 16 subframes of 1 sample, the exact Earth and the raw frames on disk. Options given

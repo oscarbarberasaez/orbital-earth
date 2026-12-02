@@ -76,7 +76,8 @@ def run(tmp_path_factory):
          "camera": {"world_from_camera": camera}}) + "\n" for i in range(2)),
         encoding="utf-8")  # fmt: skip
     output = folder / "run"
-    args = ["--cpu", "--output", output, "--steps", steps, "--asset", asset,
+    args = ["--preset", "production", "--cpu", "--output", output, "--steps", steps,
+            "--asset", asset,
             "--asset-rotation", -90, 0, -90, "--width", W, "--height", H,
             "--hfov-deg", HFOV, "--samples", 4]  # fmt: skip
     log = blender(*args)
