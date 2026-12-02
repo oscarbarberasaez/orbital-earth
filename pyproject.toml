@@ -52,6 +52,12 @@ src = ["orbital_earth", "tests", "examples"]
 [tool.ruff.lint]
 select = ["E", "W", "F", "I", "B", "UP", "SIM"]
 
+[tool.ruff.lint.per-file-ignores]
+# Warp kernels: a variable a branch assigns is declared by a call (float(0.0)), and their ifs
+# stay as the kernel compiles them
+"orbital_earth/fast/kernels.py" = ["SIM102", "SIM108", "UP018"]
+"orbital_earth/fast/veil.py" = ["SIM102", "SIM108", "UP018"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"

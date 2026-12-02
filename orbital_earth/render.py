@@ -513,7 +513,7 @@ class EarthRenderer:
             return
         (w1, t1, c1), (w2, t2, c2) = seen
         dt = (t2 - t1).total_seconds()
-        if not 0.0 < dt <= AUTO_PREFETCH_MAX_DT or not 0.0 < now - w1 or (
+        if not 0.0 < dt <= AUTO_PREFETCH_MAX_DT or not now - w1 > 0.0 or (
                 c1.width, c1.height) != (c2.width, c2.height):  # fmt: skip
             self._auto_next = None
             return

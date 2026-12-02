@@ -360,7 +360,8 @@ def test_a_live_sequence_exposure_goes_one_way_through_an_orbital_dawn():
     assert ev[-1] - ev[0] > 15  # from the night to the day
     # the white only rises (the image never goes dark and comes back), frame by frame by
     # less than 0.4 EV; the Sun reaching the small target moves it by 5 % of the way to its
-    # exposure, under 0.2 EV (the target burns, the Earth does not go dark). It falls back by under 0.2 EV once, late,
+    # exposure, under 0.2 EV (the target burns, the Earth does not go dark). It falls back by
+    # under 0.2 EV once, late,
     # as the band takes over from the arc and the target, while the ground brightens 20 EV
     assert (np.maximum.accumulate(ev[:300]) - ev[:300]).max() < 1e-6
     assert (np.maximum.accumulate(ev) - ev).max() < 0.2

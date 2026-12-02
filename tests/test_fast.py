@@ -216,7 +216,8 @@ def test_the_adaptive_supersampling_is_the_whole_frames_where_it_refines():
             fast.options = RealtimeOptions()
             chosen = []
             listed = fast._listed
-            fast._listed = lambda c, w, h: chosen.append(c) or listed(c, w, h)
+            fast._listed = lambda c, w, h, chosen=chosen, listed=listed: (
+                chosen.append(c) or listed(c, w, h))
             a = r.render(cam, WHEN, supersample=2, sun=sun, as_tensor=True)
             del fast._listed
             assert torch.equal(a, r.render(cam, WHEN, supersample=2, sun=sun, as_tensor=True))

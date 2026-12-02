@@ -126,10 +126,8 @@ class TiledLayer:
                 return self.cache[key]
         row, col = key
         path = self.folder / f"b{row:03d}_{col:03d}.npz"
-        if path.exists():
-            arrays = load_npz(path)
-        else:  # not built (a partial product): the global layer's, resampled
-            arrays = self._from_globe(row, col)
+        # (not built, a partial product: the global layer's, resampled)
+        arrays = load_npz(path) if path.exists() else self._from_globe(row, col)
         with self.lock:
             self.cache[key] = arrays
             while len(self.cache) > self.cache_blocks:
@@ -440,7 +438,8 @@ class _Joined:
         # memory); the copy is queued on the current stream and the buffer kept until it is
         # done (PyTorch's pinned allocator)
         host = torch.empty((r1 - r0, c1 - c0) + first.shape[2:],
-                           dtype=torch.from_numpy(first[:1, :1]).dtype, pin_memory=cuda)  # fmt: skip
+                           dtype=torch.from_numpy(first[:1, :1]).dtype,
+                           pin_memory=cuda)  # fmt: skip
         joined = host.numpy()
         for i, row in enumerate(self.grid):
             y0, y1 = max(r0, i * b), min(r1, (i + 1) * b)

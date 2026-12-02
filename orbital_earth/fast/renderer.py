@@ -4,6 +4,7 @@ one, a frame's rays and lights per call, one radiance launch per frame (after tw
 night: whether the Moon's pass is drawn and the gate of the night lights), no host
 synchronisation of its own."""
 
+import contextlib
 import math
 from dataclasses import dataclass, fields
 
@@ -120,10 +121,8 @@ def _cover_max(patch, globe):
     c = torch.nn.functional.pad(c, (0, 0, dr, dr), mode="replicate")
     c = torch.nn.functional.max_pool2d(c, (2 * dr + 1, 2 * dc + 1), stride=1)
     out = c[0, 0].half().contiguous()
-    try:
+    with contextlib.suppress(AttributeError):  # (a NamedTuple patch: not cached)
         patch._fast_cover_max = out
-    except AttributeError:  # (a NamedTuple patch: not cached)
-        pass
     return out
 
 
@@ -742,8 +741,9 @@ class FastRenderer:
             drawn = ~hid | near | grid
             skip = (~drawn).to(torch.uint8).contiguous()
             pick, mode = wp.from_torch(skip.view(-1), dtype=wp.uint8), 1
-        wp.launch(k.radiance, dim=n_out, inputs=[*inputs, pick, mode, 1, self._list_stub, *pair,
-                                                 flat], device=self.device, stream=stream)  # fmt: skip
+        wp.launch(k.radiance, dim=n_out,
+                  inputs=[*inputs, pick, mode, 1, self._list_stub, *pair, flat],
+                  device=self.device, stream=stream)  # fmt: skip
         white = self._adaptive_white(first, grid)
         chosen = self._chosen(first, last, white)
         torch.add(first, last, alpha=1.0, out=out).mul_(0.5)

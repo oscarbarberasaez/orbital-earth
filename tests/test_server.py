@@ -143,9 +143,8 @@ def test_a_sequence_follows_the_metering_of_the_frame_before(device):
     import math
 
     sys.path.insert(0, str(TESTS))
-    from test_render import renderer
-
     from orbital_earth.server import Session
+    from test_render import renderer
 
     r = renderer(device)
     # a metering that follows the frame: the composition's mean (the target's gain changes it);
@@ -185,9 +184,8 @@ def test_a_live_sequence_is_followed_by_steps(device):
     import math
 
     sys.path.insert(0, str(TESTS))
-    from test_render import renderer
-
     from orbital_earth.server import Session
+    from test_render import renderer
 
     r = renderer(device)
     r.sequence_white = lambda radiance, camera, when, alpha=None, sun=None, **kw: 1e-3 + 10 * (
@@ -224,9 +222,8 @@ def test_an_earth_without_what_the_target_hid_gives_the_same_frames(device):
     # as rendering everything, the target moving, gone, back, with a map between and with
     # two earths sent before their composes (the first then rendered again, whole)
     sys.path.insert(0, str(TESTS))
-    from test_render import renderer
-
     from orbital_earth.server import Session
+    from test_render import renderer
 
     r = renderer(device)
     camera = {"world_from_camera": POSE.tolist(), "K": K.tolist(), "width": WIDTH,
@@ -280,9 +277,9 @@ def test_supersampled_where_the_earth_is_seen_grazing():
     # incidences the cone test gives, checked against each ray met with the ellipsoid in
     # float64), the one ray elsewhere, to the bit; the same frames with the Earth rendered
     # ahead, what the target hid left out; looking down, no pixel grazing: the one ray
-    import torch.nn.functional as F
-
     import importlib.util
+
+    import torch.nn.functional as F
 
     from orbital_earth import CameraModel, EarthRenderer
     from orbital_earth import server as srv

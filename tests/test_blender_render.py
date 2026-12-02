@@ -125,7 +125,7 @@ def test_render_scale_half_upscales_the_target_into_place(runs):
         bx0, by0, bx1, by1 = b["timing"]["bbox"]
         outside = np.ones((H, W), bool)
         outside[by0:by1, bx0:bx1] = False
-        assert not rb[outside].any() and 0 <= rb[..., 3].min() and rb[..., 3].max() <= 1
+        assert not rb[outside].any() and rb[..., 3].min() >= 0 and rb[..., 3].max() <= 1
         # in place: the box within 3 small-frame pixels of the whole frame's (the pixel filter
         # twice as wide, the cubic's reach: faint alpha further out), the alpha's mass the same
         # and its centroid within a pixel (the target, ~350 pixels with thin parts, sampled
@@ -143,7 +143,7 @@ def test_render_scale_half_upscales_the_target_into_place(runs):
             assert abs((grid * aa).sum() / aa.sum() - (grid * ab).sum() / ab.sum()) < 1.0
         light_a = (ra[..., :3] * ra[..., 3:]).sum((0, 1))
         light_b = (rb[..., :3] * rb[..., 3:]).sum((0, 1))
-        assert (0.6 < light_b / light_a).all() and (light_b / light_a < 1.7).all()
+        assert (light_b / light_a > 0.6).all() and (light_b / light_a < 1.7).all()
 
 
 RAMP_CHECK = '''

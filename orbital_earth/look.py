@@ -381,7 +381,8 @@ def _percentiles(x, qs):
         pos = [q / 100.0 * (n - 1) for q in qs]
         at = [i for p in pos for i in (math.floor(p), min(math.floor(p) + 1, n - 1))]
         v = np.array(s[at].tolist(), np.float32).reshape(-1, 2)
-        return [float(a + (b - a) * np.float32(p - math.floor(p))) for (a, b), p in zip(v, pos)]
+        frac = [np.float32(p - math.floor(p)) for p in pos]
+        return [float(a + (b - a) * f) for (a, b), f in zip(v, frac, strict=True)]
     return [float(v) for v in np.percentile(np.asarray(x, np.float32), qs)]
 
 
