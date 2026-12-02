@@ -328,22 +328,33 @@ which works while the engine renders; with `--compose` it also renders the Earth
 frame, sent to it through the pipe, and exposes the sequence as a camera would: metered
 continuously through the day, the dusk, the night and the dawn, the white following it with a
 lag (`--compose-scale 0.5` traces a quarter of the Earth's rays: faster, with a limb in steps
-in a video). For sequences near 30 steps a second, `--preset iterate` takes the engine's fast
-render (Blender: EEVEE; Isaac Sim: 2 RTX subframes) and the server's realtime Earth
-(`--earth-quality realtime`, which MuJoCo's example takes too); `--preset production` is the reference one. On an RTX 5080 at 1080p,
-with the server on the warp backend and the tiled product behind, through a sunrise in orbit
-(851 steps, a model of Jason-3, the median step): Blender 0.049 s (`iterate`, the 2 × 2 rays
-near the limb), Isaac Sim 0.041 s (`iterate`), MuJoCo 0.024 s; with the PyTorch server the three engines took
-0.4–0.8 s (docs/assets.md, §5). Without `--steps`, a scripted
+in a video). Without `--steps`, a scripted
 orbit with a tumbling target and an approaching camera stands in for a simulation:
 
 ```
 python examples/mujoco_render_target.py --output runs/mujoco --globe ~/earth/globe-2026-09-22 \
-    --server-python ~/venv/bin/python --compose
+    --server-python ~/venv/bin/python --preset iterate --compose
 python examples/closed_loop.py --output runs/loop -- python examples/mujoco_render_target.py \
     --output runs/loop --steps - --globe ~/earth/globe-2026-09-22 --server-python ~/venv/bin/python
 python examples/compose.py --run runs/mujoco --globe D:/earth/globe-2026-09-22 --tiles D:/earth/tiles-2026-09-22 --video 25
 ```
+
+**The reference configuration is `--preset iterate`**, the same option in the three examples,
+with `--compose --drop-raw --tiles <tiles>` and the server on the warp backend (the `fast`
+extra). It is the one to start from and the one the speeds below are measured with; every
+setting of it can still be given on its own.
+
+| | `--preset iterate` (the reference) | a 1080p step | `--preset production` | a 1080p step |
+|---|---|---|---|---|
+| Blender | EEVEE drawn off screen, 4 samples, the target's box alone; the realtime Earth | 0.049 s | Cycles, 128 samples, OptiX's denoiser; the exact Earth | ~0.27 s |
+| Isaac Sim | 2 RTX subframes of 4 samples; the realtime Earth | 0.041 s | 16 RTX subframes; the exact Earth | 0.100 s |
+| MuJoCo | the realtime Earth | 0.024 s | the exact Earth | 0.028 s |
+
+Measured on an RTX 5080 at 1920 x 1080 with a model of Jason-3 and the Earth composed in the
+loop: `iterate` through a sunrise in orbit (851 steps, the median step; Blender with the
+Earth's 2 × 2 rays near the limb, `--compose-supersample 2 --compose-supersample-where
+grazing`), `production` on a shorter sequence in sunlight. With the server on the PyTorch
+backend the three engines take 0.4–0.8 s a step (docs/assets.md, §5).
 
 [docs/assets.md](docs/assets.md) explains the steps and the closed loop, the stage, the
 cameras, the light's units and the earthshine per engine, how to bring in assets, the run
@@ -433,9 +444,13 @@ for the engine examples.
   - The gaps between one satellite's swaths are filled from the other two VIIRS of the day;
     where none of them saw the ground, there are no clouds.
   - A daily mosaic jumps by a day somewhere: at the antimeridian, or on the night side of the
-    instant a global product is built for (`globe --at`), so a product serves renders within
-    a few hours of that instant. There the two days are blended over ~4.5° (their clouds a day
-    apart overlap, softly, instead of a straight cut).
+    instant a global product is built for (`globe --at`). There the two days are blended
+    over ~4.5° (their clouds a day apart overlap, softly, instead of a straight cut). The jump
+    is fixed to the ground, at the longitude where it is 1:30 local at that instant, and the
+    Sun goes on: it stays in the dark from ~7.5 h before the instant to ~4.5 h after it (at
+    the equator; less towards a summer pole), and outside that span it shows by day. So one
+    product serves a simulation of up to ~12 h, built for the instant 1.5 h after its middle;
+    a longer one sees the jump by day somewhere.
   - The seams between a satellite's passes are filled from the other two; where all three
     have a seam or a gap, or where only a satellite with glint saw the ground, a faint seam can
     remain.

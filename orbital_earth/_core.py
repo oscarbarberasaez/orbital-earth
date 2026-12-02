@@ -240,11 +240,6 @@ def constant(values, device):
     return tensor(values, device)
 
 
-def rotation_z(angle):
-    c, s = math.cos(angle), math.sin(angle)
-    return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
-
-
 def inverse(m):
     """Inverse of a small, well-conditioned matrix without a host synchronisation."""
     return torch.linalg.inv_ex(m).inverse
