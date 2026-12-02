@@ -450,9 +450,10 @@ The colour is *not* premultiplied by the alpha; pixels where the Earth shows hav
 **In the loop** (`--compose`): after every frame the engine sends it to the server through
 the pipe (half floats, no files: 16 MB at 1080p in ~0.013 s), which renders the Earth for the
 engine's camera at the step's instant, composes the object over it in linear light and applies
-the camera look on the GPU, with an automatic exposure that follows the sequence (a white
-lagging by ~0.3 s, as a camera's; from the second frame on it follows the metering of the frame
-before, made aside while the frame is finished: under a GPU shared with the engine its waits
+the camera look on the GPU, with an automatic exposure that follows the sequence (metered
+continuously through dawn and dusk, `look.sequence_white`, see [the model](model.md); a white
+lagging by ~0.3 s at real speed, as a camera's, and by a few steps in a time-lapse; from the
+second frame on it follows the metering of the frame before, made aside while the frame is finished: under a GPU shared with the engine its waits
 cost the step nothing, 47 → 40 ms median at 1080p under a synthetic full load, and through a dusk
 at 10 steps a second the white differs by at most 0.03 EV), and sends back the PNG, written as
 `<output>/composed/<name>.png` and named in the answer. **All the Earth's rays are traced by

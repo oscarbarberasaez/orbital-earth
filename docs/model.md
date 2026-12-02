@@ -327,6 +327,34 @@ exposure follows only part of the darkening: the whites' log2 drop *t* (0 at day
 is rendered as *t*^1.3 (`dusk`), so a twilight 6 EV darker than the day shows as a deepening
 blue instead of noon in blue; day and night keep their exposures, with no jump.
 
+**Live sequences** (`look.sequence_white`, `look.follow_exposure`, the server's "compose").
+In a closed loop the future is unknown, so the exposure is metered frame by frame and followed.
+A still's metering does not do for that: its rules switch where the terminator crosses the
+image centre or the lit ground falls under 5 % of it (the night rule on, the cap on or off),
+and along an orbit its white jumped by up to 4.6 EV from one frame to the next (8 EV for the
+ground-only metering of `render_orbit.py`), the image going black or burnt in one frame. The
+live metering is instead one continuous function of the ground (the target left out):
+
+- the ground's median at mid-grey, with its brightest 3 % below twice the white (as offline);
+- by day, a band around the sunlit Earth's exposure for the *mean* Sun cosine over the ground
+  seen (not the centre's): at most 1.45 times it (an overcast stays white) and at most
+  `open_ev` = 1 EV more open (a dark sea is not lifted to mid-grey, so the day does not
+  "breathe" with the clouds and the framing); the band fades out with the Sun's cosine as the
+  still's cap does;
+- the night floor of 2e-6 and the dusk's *t*^1.3, as offline;
+- the target kept below its 99th percentile at 0.8 of the white where the ground is dark, a
+  term given up by 8 EV × (day-ness)² as the ground lights up (a sunlit target is not burnt over
+  the night Earth; by day the Earth sets the exposure, as in the offline plan).
+
+The exposure (log2 of the white) follows it with a time constant of max(`lag`, `lag_steps` × dt):
+a camera's 0.3 s at 30 steps a second, and 6 steps (2 as it rises, so a dawn is not burnt for
+long) in a time-lapse whose steps are seconds apart, where a lag of 0.3 s alone followed every
+frame's content. Along the same orbit the largest change of the metering between frames is
+0.2–0.3 EV, and dawn and dusk are a smooth fade. What remains is inherent to not knowing the
+future: in the twilight the exposure dips and rises by 3–4 EV over a few hundred time-lapse
+frames as the target's term fades out. `"exposure": "frame"` keeps the still's metering with the
+lag alone (the behaviour before).
+
 These constants were fitted on the geometries of International Space Station photographs:
 desert, sea, overcast and twilight scenes. The automatic exposure is a convenience, an aesthetic
 choice; for physical images use a camera in manual mode (below).
