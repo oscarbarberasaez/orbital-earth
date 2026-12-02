@@ -110,6 +110,11 @@ def test_supersampling_averages_the_sub_pixels(cpu_renderer):
     one = cpu_renderer.render(cam, WHEN, sun=SUN_OVER_0_0)
     two = cpu_renderer.render(cam, WHEN, sun=SUN_OVER_0_0, supersample=2)
     assert np.allclose(one, two, rtol=0.05)  # a uniform land scene
+    # the camera is left as it was (on the CPU its K shares memory with the renderer's): the
+    # same render again is the same image
+    k = np.array(cam.K)
+    again = cpu_renderer.render(cam, WHEN, sun=SUN_OVER_0_0, supersample=2)
+    assert np.array_equal(k, cam.K) and np.array_equal(two, again)
 
 
 def test_the_patch_replaces_clouds_and_surface_in_its_box(tmp_path):

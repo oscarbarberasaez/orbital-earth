@@ -683,7 +683,7 @@ class EarthRenderer:
         when = as_utc(when)
         view = self.view(camera, when, sun)
         ss = int(supersample)
-        k = tensor(camera.K, self.device)
+        k = tensor(camera.K, self.device).clone()  # (on the CPU it shares the camera's memory)
         k[0, :] *= ss
         k[1, :] *= ss
         first, last = (0, camera.height) if rows is None else rows

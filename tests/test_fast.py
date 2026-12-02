@@ -332,6 +332,7 @@ def test_the_veil_kernels_match_their_torch_code():
     assert float((fib1 - fib0).abs().max()) < 0.02  # (measured 3e-3)
 
 
+@pytest.mark.skipif(not HAS_WARP, reason="needs warp-lang")
 def test_the_host_day_test_never_misses_ground_at_night():
     # FastRenderer._all_day may skip the night gate and the Moon's pass only where no ground
     # point in view has the Sun's cosine to its vertical below 0.05 (kernels.dark_flags)
