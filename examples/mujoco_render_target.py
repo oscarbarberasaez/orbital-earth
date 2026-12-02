@@ -23,11 +23,13 @@ also renders the Earth behind every frame (the camera look, an automatic exposur
 the sequence): the image the loop would see. MuJoCo's rasteriser is linear in the light and 8
 bits deep: in the Earth's shadow every light of the step is raised by a gain that brings its
 brightest face back to --sun-diffuse (recorded per frame as `gain`; the composition divides by
-it).
+it). --earth-quality realtime asks the server for its approximate, faster Earth.
 
 For each step the run folder gets the linear colour and alpha (<name>.npy, 2x2 supersampled by
 default, the alpha from the segmentation), the depth (<name>-depth.npy, metres along the view,
-inf where nothing is), and in run.json the camera, the stage's place and the light.
+inf where nothing is), and in run.json the camera, the stage's place and the light. With
+--drop-raw (and --compose) the composed images are the frames: no .npy is written, the answer's
+`rgba` and `depth` are null, and only the box the target covers is reduced and sent.
 
 Your satellite: --asset model.xml (an MJCF: its bodies are attached to the target, with their
 meshes and materials) or --asset mesh.obj|stl (one mesh, --asset-scale to metres).
@@ -42,7 +44,10 @@ Run with a Python that has MuJoCo (>= 3.2) and NumPy (not PyTorch; the server ha
 import argparse
 import itertools
 import math
+import os
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import mujoco
@@ -88,16 +93,41 @@ parser.add_argument("--server-python", default="python3",
 parser.add_argument("--server-vram", type=float, default=8.0,
                     help="the GPU memory the server may take (GB): the rest stays the engine's "
                     "(without a bound it takes what is free and the engine falls back slowly)")
+parser.add_argument("--earth-quality", choices=("exact", "realtime"), default="exact",
+                    help="the server's estimator of the Earth (its warp backend): exact, or "
+                    "realtime (approximations, for video)")
 parser.add_argument("--environment-every", type=float, default=1.0,
                     help="seconds of the steps' time between maps of the Earth's light (0: "
                     "every step)")
 parser.add_argument("--environment-width", type=int, default=256,
                     help="the maps' width (pixels; the lights are fitted to them)")
+parser.add_argument("--environment-raw", action="store_true",
+                    help="ask the server for each map's floats in its answer (no .hdr read "
+                    "back; a server that cannot sends none and the file is read)")
+parser.add_argument("--environment-no-wait", action="store_true",
+                    help="do not wait for a map's lights to be fitted at the step after its "
+                    "request (~35 ms at 1080p): keep the lights before until the fit is done, "
+                    "usually one step later")
 parser.add_argument("--compose", action="store_true",
                     help="also the Earth behind every frame, in the loop (<output>/composed)")
-parser.add_argument("--compose-scale", type=float, default=0.5,
-                    help="the composed Earth's rays at this fraction of the resolution (0.5, "
-                    "the recommended: 4 x fewer rays; 1: all)")
+parser.add_argument("--compose-scale", type=float, default=1.0,
+                    help="the composed Earth's rays at this fraction of the resolution (1: "
+                    "all; 0.5: 4 x fewer, faster, the limb in steps that change in a video)")
+parser.add_argument("--compose-png", action="store_true",
+                    help="the composed PNG written before the step is answered (its encoding, "
+                    "~35 ms at 1080p, then on every step's time); by default the server writes "
+                    "it behind the answer (complete when it appears; all of them before the "
+                    "run ends)")
+parser.add_argument("--drop-raw", action="store_true",
+                    help="with --compose: no frame nor depth (.npy) written, the composed "
+                    "images kept (a video's frames); only the box the target covers is "
+                    "reduced, and the step is answered without waiting for files")
+parser.add_argument("--render-check", action="store_true",
+                    help="also render every frame the first way (three renders) and stop if "
+                    "it is not the same to the bit")
+parser.add_argument("--timing", action="store_true",
+                    help="each step's answer carries the time of its stages (ms), the server's "
+                    "too")
 parser.add_argument("--check-earthshine", action="store_true",
                     help="measure the earthshine's lights on panels facing the axes and the "
                     "diagonals against the irradiance the first map predicts")
@@ -105,19 +135,39 @@ parser.add_argument("--check-earthshine", action="store_true",
 
 # --- the Earth's light as MuJoCo lights ------------------------------------------------------
 
-def irradiance(radiance, normals):
+_WEIGHTS = {}  # (width, normals) -> irradiance_weights
+
+
+def irradiance_weights(width, normals, keep=True):
+    """The weight of each pixel of an equirectangular map `width` wide (its own layout,
+    orbital_earth.frames.latlong_directions) in the irradiance of each normal (N, 3):
+    max(0, n.d) dOmega / pi, (H W, N) float64; kept for the next maps (`keep`, up to 512 MB:
+    a 256-wide map's for 400 normals is 105 MB)."""
+    normals = np.ascontiguousarray(np.atleast_2d(normals), np.float64)
+    key = (int(width), normals.tobytes())
+    weights = _WEIGHTS.get(key)
+    if weights is not None:
+        return weights
+    h = width // 2
+    dirs = latlong_directions(width).reshape(-1, 3)
+    elevation = math.pi / 2 - (np.arange(h) + 0.5) * math.pi / h
+    solid = np.repeat((2 * math.pi / width) * (math.pi / h) * np.cos(elevation), width)
+    weights = dirs @ normals.T
+    np.maximum(weights, 0, out=weights)
+    weights *= (solid / math.pi)[:, None]
+    if keep and weights.nbytes <= 512 << 20:
+        _WEIGHTS[key] = weights
+    return weights
+
+
+def irradiance(radiance, normals, keep=False):
     """(1 / pi) x the integral of L(d) max(0, n.d) dOmega over an equirectangular map in its
     own layout (orbital_earth.frames.latlong_directions), for each normal (N, 3): what a
-    MuJoCo directional light needs to light a face square to it as the map does."""
+    MuJoCo directional light needs to light a face square to it as the map does. One product
+    with irradiance_weights (`keep`: kept for the next maps)."""
     h, w = radiance.shape[:2]
-    dirs = latlong_directions(w)
-    elevation = math.pi / 2 - (np.arange(h) + 0.5) * math.pi / h
-    solid = (2 * math.pi / w) * (math.pi / h) * np.cos(elevation)[:, None]
-    out = []
-    for n in np.atleast_2d(normals):
-        weight = np.clip(dirs @ n, 0, None) * solid
-        out.append((radiance * weight[..., None]).sum((0, 1)) / math.pi)
-    return np.array(out)
+    weights = irradiance_weights(w, normals, keep)
+    return (np.asarray(radiance, np.float64).reshape(h * w, -1).T @ weights).T
 
 
 def fibonacci(count):
@@ -136,15 +186,32 @@ EARTH_LIGHTS = 7  # MuJoCo's renderer draws 8 lights: these and the Sun
 def irradiance_target(radiance, to_map):
     """The light the map gives each of NORMALS (in the stage; `to_map` turns them into the
     map's axes), per unit albedo: (400, 3). Linear in the map: blend these to blend maps."""
-    return irradiance(radiance, NORMALS @ to_map.T)
+    return irradiance(radiance, NORMALS @ to_map.T, keep=True)
+
+
+_GRAMS = {}  # design's bytes -> (its Gram matrix, the step)
 
 
 def _nnls(design, target, iterations):
-    """min |design x - target| with x >= 0, per column of target, by projected gradient."""
-    step = 1.0 / np.linalg.eigvalsh(design.T @ design).max()
+    """min |design x - target| with x >= 0, per column of target, by projected gradient:
+    x <- max(0, x - step (D^T D x - D^T t)), the Gram matrix D^T D (and the step, 1 / its
+    largest eigenvalue) kept per design (the same iterates as with D itself, to the rounding)."""
+    key = (design.shape, design.tobytes())
+    if key not in _GRAMS:
+        if len(_GRAMS) > 16:
+            _GRAMS.clear()
+        gram = design.T @ design
+        _GRAMS[key] = gram, 1.0 / np.linalg.eigvalsh(gram).max()
+    gram, step = _GRAMS[key]
+    rhs = design.T @ target
     x = np.zeros((design.shape[1], target.shape[1]))
+    g = np.empty_like(x)
     for _ in range(iterations):
-        x = np.clip(x - step * design.T @ (design @ x - target), 0, None)
+        np.matmul(gram, x, out=g)
+        g -= rhs
+        g *= step
+        x -= g
+        np.maximum(x, 0, out=x)
     return x
 
 
@@ -231,8 +298,235 @@ def add_asset(spec, body, path, scale):
     g.contype = g.conaffinity = 0
 
 
+# --- the frame: colour, alpha and depth -------------------------------------------------------
+
+def render_reference(renderer, data, cam_id, option, s):
+    """Linear colour and alpha (h x w x 4, the colour not premultiplied: the mean of the s x s
+    sub-pixels the target covers, the alpha the fraction it covers) and the depth (metres along
+    the view, the nearest sub-pixel's, inf where nothing is) of an s x s supersampled render,
+    in three renders (colour, depth, segmentation): the reference FastRender is checked
+    against (--render-check, tests/test_mujoco_render.py)."""
+    renderer.disable_segmentation_rendering()
+    renderer.disable_depth_rendering()
+    renderer.update_scene(data, camera=cam_id, scene_option=option)
+    colour = renderer.render().astype(np.float32) / 255.0
+    renderer.enable_depth_rendering()
+    renderer.update_scene(data, camera=cam_id, scene_option=option)
+    depth = renderer.render().copy()
+    renderer.disable_depth_rendering()
+    renderer.enable_segmentation_rendering()
+    renderer.update_scene(data, camera=cam_id, scene_option=option)
+    covered = (renderer.render()[..., 0] >= 0).astype(np.float32)
+    renderer.disable_segmentation_rendering()
+    h, w = covered.shape[0] // s, covered.shape[1] // s
+    cover = covered.reshape(h, s, w, s).sum((1, 3))
+    rgb = (colour * covered[..., None]).reshape(h, s, w, s, 3).sum((1, 3))
+    rgba = np.zeros((h, w, 4), np.float32)
+    rgba[..., :3] = rgb / np.maximum(cover, 1)[..., None]
+    rgba[..., 3] = cover / (s * s)
+    depth = np.where(covered > 0, depth, np.inf).reshape(h, s, w, s).min((1, 3))
+    return rgba, depth
+
+
+class FastRender:
+    """render_reference's frame to the bit in a single render: its colour and depth read back
+    together, the coverage from the depth buffer (reverse Z: nothing at 0, so a covered
+    sub-pixel is one whose depth is above 0, the segmentation's coverage), the reductions in
+    bands of rows over threads with render_reference's own arithmetic, the depth converted to
+    metres as mujoco.Renderer does once per pixel (the nearest sub-pixel's is the conversion of
+    the largest buffer value: the conversion decreases, also once rounded). The colour's
+    levels from a table, the sub-pixels summed in render_reference's order (the same bits;
+    tests/test_mujoco_render.py, --render-check).
+
+    Only the box the drawn geoms can cover is read back and reduced (`crop`): each geom's
+    bounding box (MuJoCo's geom_aabb, in its frame) projected through the scene's camera, a
+    margin of MARGIN pixels around them; outside it nothing is drawn (zero colour and alpha,
+    infinite depth, as render_reference gives). The whole frame is read instead when a corner
+    is behind the camera, when the scene draws something that is not a model geom, or when
+    what is read reaches the box's edge inside the frame (a safeguard: the frame is the same
+    either way). The buffers are allocated once: the frames returned are reused `ring` calls
+    later."""
+
+    LEVELS = np.arange(256).astype(np.float32) / 255.0
+    MARGIN = 2  # pixels around the geoms' projected boxes
+    _CORNERS = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], float)
+
+    def __init__(self, model, renderer, bands=32, threads=None, crop=True, ring=2):
+        self.model, self.renderer, self.bands, self.crop = model, renderer, bands, crop
+        self.pool = ThreadPoolExecutor(threads or min(16, os.cpu_count() or 4))
+        H, W = renderer.height, renderer.width
+        self._rgb8 = np.empty(H * W * 3, np.uint8)  # the read-back, a box's at its start
+        self._zbuf = np.empty(H * W, np.float32)
+        self._ring, self._turn = [None] * ring, 0  # (rgba, depth, half, box written)
+        self.edge_reads = 0  # frames read whole by the safeguard (none expected)
+
+    def _drawn_box(self, s):
+        """The box (x0, y0, x1, y1) of the frame's pixels the scene's geoms can cover, or None
+        (the whole frame)."""
+        r, m = self.renderer, self.model
+        scene = r._scene
+        h, w = r.height // s, r.width // s
+        n = scene.ngeom
+        if n == 0:
+            return (0, 0, 0, 0)
+        objtype = np.array([scene.geoms[i].objtype for i in range(n)])
+        if (objtype != int(mujoco.mjtObj.mjOBJ_GEOM)).any():
+            return None
+        ids = np.array([scene.geoms[i].objid for i in range(n)])
+        aabb = m.geom_aabb[ids]  # (centre, half sizes) in each geom's frame
+        local = aabb[:, None, :3] + aabb[:, None, 3:] * self._CORNERS  # (n, 8, 3)
+        pos = np.array([scene.geoms[i].pos for i in range(n)], float)
+        mat = np.array([scene.geoms[i].mat for i in range(n)], float).reshape(n, 3, 3)
+        world = np.einsum("nij,nkj->nki", mat, local) + pos[:, None]
+        cams = scene.camera
+        eye = 0.5 * (np.array(cams[0].pos, float) + np.array(cams[1].pos, float))
+        forward = 0.5 * (np.array(cams[0].forward, float) + np.array(cams[1].forward, float))
+        up = 0.5 * (np.array(cams[0].up, float) + np.array(cams[1].up, float))
+        right = np.cross(forward, up)
+        cam = cams[0]
+        rel = world.reshape(-1, 3) - eye
+        depth = rel @ forward
+        if (depth <= float(cam.frustum_near)).any():
+            return None
+        x, y = (rel @ right) / depth, (rel @ up) / depth  # on the plane at unit distance
+        near = float(cam.frustum_near)
+        bottom, top = float(cam.frustum_bottom) / near, float(cam.frustum_top) / near
+        half = 0.5 * (top - bottom) * r.width / r.height
+        centre = float(cam.frustum_center) / near
+        u = (x - (centre - half)) / (2 * half) * w  # pixels, from the left
+        v = (top - y) / (top - bottom) * h  # from the top
+        x0 = max(int(math.floor(u.min())) - self.MARGIN, 0)
+        x1 = min(int(math.ceil(u.max())) + self.MARGIN, w)
+        y0 = max(int(math.floor(v.min())) - self.MARGIN, 0)
+        y1 = min(int(math.ceil(v.max())) + self.MARGIN, h)
+        if x1 <= x0 or y1 <= y0:
+            return (0, 0, 0, 0)
+        return (x0, y0, x1, y1)
+
+    def _read(self, box, s):
+        """The colour (8 bits) and the reverse-Z depth of the frame's box (x0, y0, x1, y1, in
+        pixels: s x s sub-pixels each), rows top first."""
+        r = self.renderer
+        x0, y0, x1, y1 = box
+        bw, bh = (x1 - x0) * s, (y1 - y0) * s
+        rgb8 = self._rgb8[:bw * bh * 3].reshape(bh, bw, 3)
+        zbuf = self._zbuf[:bw * bh].reshape(bh, bw)
+        if r._gl_context:  # OpenGL's rows bottom first, as mujoco.Renderer flips them
+            rect = mujoco.MjrRect(x0 * s, r.height - y1 * s, bw, bh)
+            mujoco.mjr_readPixels(rgb8, zbuf, rect, r._mjr_context)
+            return rgb8[::-1], zbuf[::-1]
+        rect = mujoco.MjrRect(x0 * s, y0 * s, bw, bh)
+        mujoco.mjr_readPixels(rgb8, zbuf, rect, r._mjr_context)
+        return rgb8, zbuf
+
+    def _frames(self, h, w):
+        """The next frame buffers of the ring, nothing drawn in them: (rgba, depth, half)."""
+        k = self._turn
+        self._turn = (k + 1) % len(self._ring)
+        slot = self._ring[k]
+        if slot is None or slot[0].shape[:2] != (h, w):
+            slot = [np.zeros((h, w, 4), np.float32), np.full((h, w), np.inf, np.float32),
+                    np.zeros((h, w, 4), np.float16), (0, 0, 0, 0)]  # fmt: skip
+            self._ring[k] = slot
+        x0, y0, x1, y1 = slot[3]
+        if x1 > x0 and y1 > y0:  # what the last frame drew, cleared
+            slot[0][y0:y1, x0:x1] = 0
+            slot[1][y0:y1, x0:x1] = np.inf
+            slot[2][y0:y1, x0:x1] = 0
+            slot[3] = (0, 0, 0, 0)
+        return slot
+
+    def depth_coefficients(self):
+        """mujoco.Renderer's: depth = d / (z + c), z the reverse-Z buffer's value."""
+        extent = self.model.stat.extent
+        zfar = np.float32(self.model.vis.map.zfar * extent)
+        znear = np.float32(self.model.vis.map.znear * extent)
+        c_coef = -(zfar + znear) / (zfar - znear)
+        d_coef = -(np.float32(2) * zfar * znear) / (zfar - znear)
+        return np.float32(-0.5) * c_coef - np.float32(0.5), np.float32(-0.5) * d_coef
+
+    def __call__(self, data, cam_id, option, s, times=None, frame=True):
+        """(rgba float32, depth float32, rgba float16, the box (x0, y0, x1, y1) the target
+        covers); `times` (a dict) gets the render's and the reductions' ms. Without `frame`,
+        rgba and depth are None and the half floats are the box's alone."""
+        r = self.renderer
+        t0 = time.perf_counter()
+        r.update_scene(data, camera=cam_id, scene_option=option)
+        if r._scene.camera[0].orthographic:
+            raise ValueError("FastRender: a perspective camera")
+        if r._gl_context:
+            r._gl_context.make_current()
+        H, W = r.height, r.width
+        h, w = H // s, W // s
+        mujoco.mjr_render(r._rect, r._scene, r._mjr_context)
+        whole = (0, 0, w, h)
+        read = (self._drawn_box(s) if self.crop else None) or whole
+        rgb8, zbuf = self._read(read, s) if read[2] > read[0] else (None, None)
+        if read != whole and zbuf is not None:  # what is read reaching the box's edge inside
+            x0, y0, x1, y1 = read  # the frame: the whole frame read instead
+            edges = ((x0 > 0 and (zbuf[:, :s] > 0).any()) or (y0 > 0 and (zbuf[:s] > 0).any())
+                     or (x1 < w and (zbuf[:, -s:] > 0).any())
+                     or (y1 < h and (zbuf[-s:] > 0).any()))  # fmt: skip
+            if edges:
+                self.edge_reads += 1
+                read = whole
+                rgb8, zbuf = self._read(read, s)
+        t1 = time.perf_counter()
+        rx0, ry0, rx1, ry1 = read
+        rh, rw = ry1 - ry0, rx1 - rx0
+        rgba_f, depth_f, half_f, _ = slot = self._frames(h, w)
+        slot[3] = read
+        rgba = rgba_f[ry0:ry1, rx0:rx1]
+        depth = depth_f[ry0:ry1, rx0:rx1]
+        half = half_f[ry0:ry1, rx0:rx1]
+        covers = np.zeros((rh, rw), bool)
+        c_coef, d_coef = self.depth_coefficients()
+        bands = min(self.bands, rh // 16) or min(rh, 1)  # bands of 16 rows at least
+
+        def band(k):
+            r0, r1 = k * rh // bands, (k + 1) * rh // bands
+            z, c8 = zbuf[r0 * s:r1 * s], rgb8[r0 * s:r1 * s]
+            hit = z > 0
+            rgb = cover = nearest = None
+            for i in range(s):  # the sub-pixels in the order NumPy's sum over them takes
+                for j in range(s):
+                    covered = hit[i::s, j::s]
+                    colour = self.LEVELS[c8[i::s, j::s]]  # astype(float32) / 255
+                    colour *= covered[..., None]
+                    if rgb is None:
+                        rgb, cover = colour, covered.astype(np.float32)
+                        nearest = z[i::s, j::s].copy()
+                    else:
+                        rgb += colour
+                        cover += covered
+                        np.maximum(nearest, z[i::s, j::s], out=nearest)
+            rgba[r0:r1, :, :3] = rgb / np.maximum(cover, 1)[..., None]
+            rgba[r0:r1, :, 3] = cover / (s * s)
+            metres = (d_coef / (nearest.astype(np.float64) + c_coef)).astype(np.float32)
+            depth[r0:r1] = np.where(nearest > 0, metres, np.inf)
+            half[r0:r1] = rgba[r0:r1]
+            covers[r0:r1] = cover > 0
+
+        if bands:
+            list(self.pool.map(band, range(bands)))
+        rows, cols = np.flatnonzero(covers.any(axis=1)), np.flatnonzero(covers.any(axis=0))
+        box = ((int(cols[0]) + rx0, int(rows[0]) + ry0, int(cols[-1]) + 1 + rx0,
+                int(rows[-1]) + 1 + ry0) if len(rows) else (0, 0, 0, 0))  # fmt: skip
+        if frame:
+            rgba, depth, half = rgba_f, depth_f, half_f
+        else:
+            rgba = depth = None
+            half = half_f[box[1]:box[3], box[0]:box[2]]
+        if times is not None:
+            times.update(render=1e3 * (t1 - t0), post=1e3 * (time.perf_counter() - t1),
+                         read=[int(v) for v in read])  # fmt: skip
+        return rgba, depth, half, box
+
+
 def main():
     a = parser.parse_args()
+    if a.drop_raw and not a.compose:
+        parser.error("--drop-raw keeps only the composed images: it needs --compose")
     steps = (read_steps(a.steps) if a.steps else
              (Step.from_dict(d, i) for i, d in enumerate(demo_steps(
                  a.utc, a.lat, a.lon, seconds=a.seconds, fps=a.fps))))  # fmt: skip
@@ -296,29 +590,24 @@ def main():
         mujoco.mju_mat2Quat(quat, np.ascontiguousarray(pose[:3, :3]).flatten())
         data.mocap_quat[mocap] = quat
 
-    def render(option):
-        """Linear colour and alpha (H x W x 4, the colour not premultiplied) and the depth."""
+    fast = FastRender(model, renderer)
+
+    def render(option, times=None, frame=True):
+        """Linear colour and alpha (H x W x 4, the colour not premultiplied), the depth, the
+        colour and alpha as half floats and the box the target covers (FastRender; without
+        `frame`, the half floats of the box alone)."""
         mujoco.mj_forward(model, data)
-        renderer.disable_segmentation_rendering()
-        renderer.disable_depth_rendering()
-        renderer.update_scene(data, camera=cam_id, scene_option=option)
-        colour = renderer.render().astype(np.float32) / 255.0
-        renderer.enable_depth_rendering()
-        renderer.update_scene(data, camera=cam_id, scene_option=option)
-        depth = renderer.render().copy()
-        renderer.disable_depth_rendering()
-        renderer.enable_segmentation_rendering()
-        renderer.update_scene(data, camera=cam_id, scene_option=option)
-        covered = (renderer.render()[..., 0] >= 0).astype(np.float32)
-        renderer.disable_segmentation_rendering()
-        h, w = covered.shape[0] // s, covered.shape[1] // s
-        cover = covered.reshape(h, s, w, s).sum((1, 3))
-        rgb = (colour * covered[..., None]).reshape(h, s, w, s, 3).sum((1, 3))
-        rgba = np.zeros((h, w, 4), np.float32)
-        rgba[..., :3] = rgb / np.maximum(cover, 1)[..., None]
-        rgba[..., 3] = cover / (s * s)
-        depth = np.where(covered > 0, depth, np.inf).reshape(h, s, w, s).min((1, 3))
-        return rgba, depth
+        out = fast(data, cam_id, option, s, times, frame=frame)
+        if a.render_check:  # the first way, three renders: the same to the bit
+            rgba, depth = render_reference(renderer, data, cam_id, option, s)
+            if frame:
+                same = np.array_equal(rgba, out[0]) and np.array_equal(depth, out[1])
+            else:
+                x0, y0, x1, y1 = out[3]
+                same = np.array_equal(rgba[y0:y1, x0:x1].astype(np.float16), out[2])
+            if not same:
+                raise RuntimeError("the fast render differs from the reference one")
+        return out
 
     def point(normal, centre):
         """The panel at `centre`, its face (+Z) along `normal`, and the camera 3 m in front."""
@@ -367,19 +656,26 @@ def main():
     server = None
     if a.globe:
         server = EarthServer.start(a.globe, a.server_python, vram=a.server_vram,
-                                   tiles=a.tiles if a.compose else None)  # fmt: skip
-        earth_light = EarthLightLoop(server.environment, a.output / "earthshine",
-                                     a.environment_every, a.environment_width,
-                                     start=server.environment_async)  # fmt: skip
+                                   tiles=a.tiles if a.compose else None,
+                                   quality=a.earth_quality)  # fmt: skip
+        print("the Earth server through", server.transport, file=sys.stderr, flush=True)
 
-        def fit_map(path):
+        def fit_map(path, radiance=None):
             """The lights fitted to a map (in the stage's axes of its step, the server's
-            units rescaled to this light)."""
-            radiance = read_hdr(path) * (np.array(k_rgb) / np.array(server.k_rgb))
+            units rescaled to this light): its file read, or its floats from the server."""
+            radiance = read_hdr(path) if radiance is None else radiance
+            radiance = radiance * (np.array(k_rgb) / np.array(server.k_rgb))
             return (*fit_lights(irradiance_target(radiance, np.eye(3))), radiance)
 
-        path, _ = earth_light.at(first)
-        earth_dirs, diffuse, ambient, rms, earth_peak, radiance = fit_map(path)
+        # the maps after the first fitted in a worker thread as soon as they arrive (while
+        # the server composes the step that asked for them), used from the next step
+        earth_light = EarthLightLoop(server.environment, a.output / "earthshine",
+                                     a.environment_every, a.environment_width,
+                                     start=server.environment_async, prepare=fit_map,
+                                     raw=a.environment_raw,
+                                     wait=not a.environment_no_wait)  # fmt: skip
+        earth_light.at(first)
+        earth_dirs, diffuse, ambient, rms, earth_peak, radiance = earth_light.prepared
         print(f"earthshine: {len(diffuse)} lights and an ambient {ambient.round(6)}, fitted to "
               f"the map within {rms * 100:.1f} % rms; its brightest face {earth_peak:.3g}",
               file=sys.stderr, flush=True)  # fmt: skip
@@ -408,12 +704,25 @@ def main():
             set_lights(np.ones(3), 1.0)
 
     # the steps: render each as it comes
+    # the steps: render each as it comes. The Earth is asked for as soon as a step's state is
+    # known (the server renders it while MuJoCo renders the target); the frame's files are
+    # written in threads while the server composes, and are on disk when the step is answered
+    # (--drop-raw: run.json's entries alone, the composed images are the frames: no .npy)
     writer = RunWriter(a.output, a.width, a.height, K, first.stage, engine="mujoco",
                        k_rgb=k_rgb, extra={"mujoco": mujoco.__version__,
-                                           "asset": str(a.asset) if a.asset else "built-in"})
+                                           "asset": str(a.asset) if a.asset else "built-in",
+                                           "raw_dropped": a.drop_raw},
+                       background=True, arrays=not a.drop_raw)  # fmt: skip
+    files = ThreadPoolExecutor(1)
     last = None
     for step in steps:
+        t0 = time.perf_counter()
+        times = {}
         stage, when = step.stage, step.when
+        earth = None
+        if a.compose and server:  # rendered by the server while MuJoCo renders
+            earth = server.earth(step.world_from_camera, K, a.width, a.height, stage, step.utc,
+                                 scale=a.compose_scale)  # fmt: skip
         sun_stage = stage.sun(when)
         shine = sunlight_approx(stage.origin, stage.axes @ sun_stage)  # the Earth's shadow
         model.light_dir[sun_id] = -sun_stage
@@ -421,36 +730,57 @@ def main():
         if server:  # the Earth's light for this step's state
             map_path, new = earth_light.at(step)
             if new:
-                earth_dirs, diffuse, ambient, rms, earth_peak, _ = fit_map(map_path)
+                earth_dirs, diffuse, ambient, rms, earth_peak, _ = earth_light.prepared
         gain = exposure_gain(a.sun_diffuse * float(shine.max()), earth_peak)
         set_lights(shine, gain)
         place(target_mocap, step.target_pose)
         place(chaser_mocap, step.world_from_camera)
-        rgba, depth = render(show_target)
+        t1 = time.perf_counter()
+        rgba, depth, half, box = render(show_target, times, frame=not a.drop_raw)
+        t2 = time.perf_counter()
         depth_path = a.output / f"{step.name}-depth.npy"
-        np.save(depth_path, depth.astype(np.float32))
         writer.add(step.name, step.utc, step.world_from_camera, rgba, frame=stage,
                    target_quaternion_wxyz=step.raw["target"].get("quaternion_wxyz"),
                    sunlight_rgb=shine.round(6).tolist(), gain=gain,
                    earthshine=str(map_path) if map_path else None,
                    earthshine_peak=float(earth_peak),
                    earthshine_fit_rms=float(rms) if rms is not None else None)
-        answer = {"name": step.name, "rgba": str(a.output / f"{step.name}.npy"),
-                  "depth": str(depth_path), "gain": gain, "k_rgb": k_rgb,
+        depth_written = None if a.drop_raw else files.submit(np.save, depth_path, depth)
+        answer = {"name": step.name, "gain": gain, "k_rgb": k_rgb,
+                  "rgba": None if a.drop_raw else str(a.output / f"{step.name}.npy"),
+                  "depth": None if a.drop_raw else str(depth_path),
                   "sunlight_rgb": shine.round(6).tolist()}  # fmt: skip
+        t3 = time.perf_counter()
         if a.compose and server:
             dt = (when - last).total_seconds() if last else 0.0
-            answer["composed"] = server.compose(
-                step.world_from_camera, K, a.width, a.height, stage, step.utc, rgba,
+            composed = server.compose(
+                step.world_from_camera, K, a.width, a.height, stage, step.utc, half,
                 k_rgb, a.output / "composed" / f"{step.name}.png", gain=gain, dt=dt,
-                scale=a.compose_scale)["out"]
+                scale=a.compose_scale, earth=earth, bbox=box,
+                reply="png" if a.compose_png else "none", profile=a.timing)  # fmt: skip
+            answer["composed"] = composed["out"]
+            if a.timing:
+                times["server"] = composed.get("profile")
+        t4 = time.perf_counter()
+        writer.wait(step.name)  # the frame's files on disk before it is answered
+        if depth_written is not None:
+            depth_written.result()
         last = when
+        if a.timing:
+            t5 = time.perf_counter()
+            times.update(lights=1e3 * (t1 - t0), frame=1e3 * (t2 - t1), files=1e3 * (t3 - t2),
+                         compose=1e3 * (t4 - t3), files_wait=1e3 * (t5 - t4),
+                         step=1e3 * (t5 - t0), bbox=list(box))  # fmt: skip
+            answer["timing"] = {k: round(v, 2) if isinstance(v, float) else v
+                                for k, v in times.items()}  # fmt: skip
         reply(**answer)
         print(f"{step.name} {step.utc} sunlight {shine.round(3)} earthshine {earth_peak:.3g} "
               f"gain {gain:.3g}", file=sys.stderr, flush=True)  # fmt: skip
+    writer.close()
+    files.shutdown()
     if server:
         earth_light.close()
-        server.close()
+        server.close()  # once the composed images are all written
     print("run written to", a.output, file=sys.stderr)
 
 

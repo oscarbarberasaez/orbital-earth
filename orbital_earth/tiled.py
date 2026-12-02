@@ -13,6 +13,7 @@ centred on it and at most `max_px` texels on a side (the patch's memory: ~34 byt
 `EarthRenderer` builds a new patch only when the needed part leaves the current one.
 """
 
+import functools
 import json
 import math
 import threading
@@ -25,7 +26,67 @@ import torch
 import torch.nn.functional as F
 
 from ._core import srgb_decode_table
+from .constants import EARTH_RADIUS
 from .patch import patch_from_arrays
+
+VEIL_RING_BLOCKS = 2  # blocks around a patch whose cirrus orients its veil (_veil_wide)
+# the threads reading blocks for a patch assembled in the background (`patch_for(background=
+# True)`, a prefetch): fewer than for a patch a frame waits for (8): each takes the
+# interpreter's lock back after each member it inflates, and the frames' thread waits as often
+BACKGROUND_READERS = 4
+
+
+def load_npz(path, names=None):
+    """The arrays of an .npz file as np.load gives them, in its order (or those of `names` it
+    holds, in that order), each member read and inflated in one call: the file read, zlib and
+    the copy release the interpreter's lock for the whole member, where np.load takes it back
+    every 256 kB (8 block readers then held the frames' thread ~45 ms a frame while a patch was
+    assembled). Members it does not read (another compression, encrypted, an object or empty
+    array, a format above 2.0, a file not .npy) come from np.load."""
+    import io
+    import struct
+    import zipfile
+    import zlib
+
+    out, rest = {}, []
+    with zipfile.ZipFile(path) as z, open(path, "rb") as f:
+        for info in z.infolist():
+            name = info.filename[:-4] if info.filename.endswith(".npy") else info.filename
+            if names is not None and name not in names:
+                continue
+            if (not info.filename.endswith(".npy") or info.flag_bits & 1
+                    or info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)):
+                out[name] = None
+                rest.append(name)
+                continue
+            f.seek(info.header_offset)
+            local = f.read(30)
+            if local[:4] != b"PK\x03\x04":
+                raise zipfile.BadZipFile(f"{path}: no local header for {info.filename}")
+            n_name, n_extra = struct.unpack("<HH", local[26:30])
+            f.seek(info.header_offset + 30 + n_name + n_extra)
+            data = f.read(info.compress_size)
+            if info.compress_type == zipfile.ZIP_DEFLATED:
+                data = zlib.decompress(data, -15, max(info.file_size, 1))
+            if len(data) != info.file_size or zlib.crc32(data) != info.CRC:
+                raise zipfile.BadZipFile(f"{path}: bad size or CRC-32 of {info.filename}")
+            head = io.BytesIO(data[:65536])
+            version = np.lib.format.read_magic(head)
+            read_header = {(1, 0): np.lib.format.read_array_header_1_0,
+                           (2, 0): np.lib.format.read_array_header_2_0}.get(version)  # fmt: skip
+            shape, fortran, dtype = read_header(head) if read_header else (None, None, None)
+            if read_header is None or dtype.hasobject or math.prod(shape) == 0:
+                out[name] = None
+                rest.append(name)
+                continue
+            flat = np.frombuffer(data, dtype=dtype, count=math.prod(shape), offset=head.tell())
+            array = np.empty(shape[::-1] if fortran else shape, dtype=dtype)
+            np.copyto(array.reshape(-1), flat)  # (a view: the new array is C-contiguous)
+            out[name] = array.transpose() if fortran else array
+    if rest:
+        with np.load(path) as z:
+            out.update({name: z[name] for name in rest})
+    return out if names is None else {k: out[k] for k in names if k in out}
 
 
 class TiledLayer:
@@ -45,9 +106,12 @@ class TiledLayer:
             self.field = {k: f[k] for k in ("lat", "lon", "src_lat", "src_lon")}
         self.cache = OrderedDict()
         self.cache_blocks = int(cache_blocks)
+        self.veil_cache = OrderedDict()  # (row, col) -> the block's coarse veil sheet (host)
+        self.veil_cache_blocks = 4096  # 64 kB each: the whole product's would fit
         self.lock = threading.Lock()
         self.globe_lock = threading.Lock()
         self.pool = ThreadPoolExecutor(8)  # zlib and NumPy release the interpreter's lock
+        self.background_pool = None  # BACKGROUND_READERS threads, made when first used
         # the patches' fading into the global layer (_core.patch_weight), set by the renderer:
         # the global layer's texel (m) and the width of the fade around the focus (deg)
         self.fade_m = None
@@ -62,11 +126,8 @@ class TiledLayer:
                 return self.cache[key]
         row, col = key
         path = self.folder / f"b{row:03d}_{col:03d}.npz"
-        if path.exists():
-            with np.load(path) as z:
-                arrays = {k: z[k] for k in z.files}
-        else:  # not built (a partial product): the global layer's, resampled
-            arrays = self._from_globe(row, col)
+        # (not built, a partial product: the global layer's, resampled)
+        arrays = load_npz(path) if path.exists() else self._from_globe(row, col)
         with self.lock:
             self.cache[key] = arrays
             while len(self.cache) > self.cache_blocks:
@@ -110,11 +171,12 @@ class TiledLayer:
         out["cirrus"] = np.zeros((px, px), bool)
         return out
 
-    def assemble(self, r0, r1, c0, c1):
+    def assemble(self, r0, r1, c0, c1, background=False):
         """The maps of block rows r0..r1 and columns c0..c1 (inclusive, columns wrapping)
         joined into one image each."""
         keys = [(r, c % self.cols) for r in range(r0, r1 + 1) for c in range(c0, c1 + 1)]
-        blocks = dict(zip(keys, self.pool.map(self._read, keys), strict=True))
+        pool = self._readers(background)
+        blocks = dict(zip(keys, pool.map(self._read, keys), strict=True))
         names = set.intersection(*(set(b) for b in blocks.values()))
         out = {}
         for name in names:
@@ -124,18 +186,110 @@ class TiledLayer:
             out[name] = np.concatenate(rows, axis=0)
         return out
 
+    def _readers(self, background):
+        """The pool of threads that read blocks (see BACKGROUND_READERS)."""
+        if not background:
+            return self.pool
+        if self.background_pool is None:
+            self.background_pool = ThreadPoolExecutor(BACKGROUND_READERS)
+        return self.background_pool
+
+    def blocks_on(self, r0, r1, c0, c1, device, background=False):
+        """The blocks of rows r0..r1 and columns c0..c1 (as `assemble`), read now, as a map
+        whose maps are joined on `device` when asked for, one at a time (`_Joined`)."""
+        keys = [(r, c % self.cols) for r in range(r0, r1 + 1) for c in range(c0, c1 + 1)]
+        pool = self._readers(background)
+        blocks = dict(zip(keys, pool.map(self._read, keys), strict=True))
+        names = set.intersection(*(set(b) for b in blocks.values()))
+        grid = [[blocks[(r, c % self.cols)] for c in range(c0, c1 + 1)] for r in range(r0, r1 + 1)]
+        return _Joined(grid, names, self.block_px, device)
+
+    def _veil_read(self, key):
+        """("coarse", the block's cached coarse cirrus sheet) or ("arrays", the maps it is made
+        of) (read in the pool's threads: no GPU work there, it would run on their stream)."""
+        with self.lock:
+            if key in self.veil_cache:
+                self.veil_cache.move_to_end(key)
+                return "coarse", self.veil_cache[key]
+            arrays = self.cache.get(key)
+        if arrays is None:  # only the maps it needs (not the block cache's whole block)
+            path = self.folder / f"b{key[0]:03d}_{key[1]:03d}.npz"
+            if path.exists():
+                arrays = load_npz(path, ("own", "cirrus", "veil_tau", "veil_halo_tau"))
+            else:
+                arrays = self._from_globe(*key)
+        return "arrays", arrays
+
+    def _veil_coarse(self, keys, background=False):
+        """The blocks' cirrus sheets at 1/VEIL_Q resolution (patch.veil_block_coarse), cached;
+        None for a block without cirrus maps."""
+        from .patch import veil_block_coarse
+
+        out = {}
+        read = self._readers(background).map(self._veil_read, keys)
+        for key, (kind, value) in zip(keys, read, strict=True):
+            if kind == "arrays":
+                value = veil_block_coarse(self.atm, value, self.g, self.atm.device)
+                with self.lock:
+                    self.veil_cache[key] = value
+                    while len(self.veil_cache) > self.veil_cache_blocks:
+                        self.veil_cache.popitem(last=False)
+            out[key] = value
+        return out
+
+    def _veil_wide(self, r0, r1, c0, c1, device, background=False):
+        """The cirrus sheet at 1/VEIL_Q resolution over the blocks r0..r1, c0..c1 grown by
+        VEIL_RING_BLOCKS (its streaks' orientation reaches ~1800 texels, beyond the patch's
+        margin), moved by the wind like the patch's maps: (map, (row, col) of the patch's first
+        coarse texel in it), or None without cirrus maps. A function of the place only: two
+        patches over the same ground get the same orientation."""
+        from .patch import VEIL_Q
+
+        ring = VEIL_RING_BLOCKS
+        wr0, wr1 = max(0, r0 - ring), min(self.rows - 1, r1 + ring)
+        wc0, wc1 = c0 - ring, c1 + ring
+        b = self.block_px // VEIL_Q  # coarse texels a block
+        step = self.deg * VEIL_Q  # deg a coarse texel
+        lat_max, lon_min = 90.0 - wr0 * self.block_deg, -180.0 + wc0 * self.block_deg
+        if self.field is None:
+            sr0, sr1, sc0, sc1 = wr0, wr1, wc0, wc1
+        else:  # the sources: grown by the largest move (as patch_for)
+            lat = np.linspace(lat_max, 90.0 - (wr1 + 1) * self.block_deg, 64)
+            lon = np.linspace(lon_min, -180.0 + (wc1 + 1) * self.block_deg, 64)
+            dlat, dlon = self._offsets(lat, lon, device)
+            gr = math.ceil((float(dlat.abs().max()) + step) / self.block_deg)
+            gc = math.ceil((float(dlon.abs().max()) + step) / self.block_deg)
+            sr0, sr1, sc0, sc1 = max(0, wr0 - gr), min(self.rows - 1, wr1 + gr), wc0 - gc, wc1 + gc
+        keys = [(r, c % self.cols) for r in range(sr0, sr1 + 1) for c in range(sc0, sc1 + 1)]
+        coarse = self._veil_coarse(keys, background)
+        if any(v is None for v in coarse.values()):
+            return None
+        source = np.concatenate([np.concatenate([coarse[(r, c % self.cols)]
+                                                 for c in range(sc0, sc1 + 1)], axis=1)
+                                 for r in range(sr0, sr1 + 1)], axis=0)  # fmt: skip
+        source = torch.as_tensor(source, device=device)
+        if self.field is not None:
+            rows = (wr0 - sr0) * b + np.arange((wr1 + 1 - wr0) * b) + 0.5
+            cols = (wc0 - sc0) * b + np.arange((wc1 + 1 - wc0) * b) + 0.5
+            s_lat, s_lon = 90.0 - sr0 * self.block_deg, -180.0 + sc0 * self.block_deg
+            dlat, dlon = self._offsets(s_lat - rows * step, s_lon + cols * step, device)
+            h, w = source.shape
+            src_r = torch.as_tensor(rows, dtype=torch.float32, device=device)[:, None] - dlat / step
+            src_c = torch.as_tensor(cols, dtype=torch.float32, device=device)[None, :] + dlon / step
+            grid = torch.stack([(src_c / w) * 2 - 1, (src_r / h) * 2 - 1], dim=-1)[None]
+            source = F.grid_sample(source[None, None], grid, mode="bilinear",
+                                   align_corners=False, padding_mode="border")[0, 0]  # fmt: skip
+        return source, ((r0 - wr0) * b, (c0 - wc0) * b)
+
     # --- the wind's displacement ---------------------------------------------------------------
 
     def _offsets(self, lat, lon, device):
         """The field's (source - here) in degrees at latitudes (H,) and longitudes (W,) of a
         grid: (H, W) each, bilinear in the field's grid (longitude periodic)."""
         f = self.field
-        dlat = (f["src_lat"] - f["lat"][:, None]).astype(np.float32)
-        dlon = (((f["src_lon"] - f["lon"][None, :]) + 180.0) % 360.0 - 180.0).astype(np.float32)
         grid_lat, grid_lon = f["lat"], f["lon"]
         n_lon = len(grid_lon)
-        field = torch.as_tensor(np.stack([dlat, dlon]), device=device)[None]
-        field = torch.cat([field, field[..., :1]], dim=-1)  # one column more: the wrap
+        field = self._field_on(str(device))
         step_lon = 360.0 / n_lon
         i = (float(grid_lat[0]) - np.asarray(lat)) / (float(grid_lat[0]) - float(grid_lat[-1]))
         j = ((np.asarray(lon) - float(grid_lon[0])) % 360.0) / step_lon  # in [0, n_lon)
@@ -145,6 +299,19 @@ class TiledLayer:
         out = F.grid_sample(field, grid, mode="bilinear", align_corners=True,
                             padding_mode="border")[0]  # fmt: skip
         return out[0], out[1]
+
+    @functools.lru_cache(maxsize=2)  # noqa: B019 (one layer per renderer, held as long)
+    def _field_on(self, device):
+        """The field's offsets (1, 2, H, W + 1) on `device`, its first column repeated (the
+        wrap): made once (~20 ms of NumPy and an upload a call, four calls a patch)."""
+        f = self.field
+        dlat = (f["src_lat"] - f["lat"][:, None]).astype(np.float32)
+        dlon = (((f["src_lon"] - f["lon"][None, :]) + 180.0) % 360.0 - 180.0).astype(np.float32)
+        field = torch.as_tensor(np.stack([dlat, dlon]), device=device)[None]
+        field = torch.cat([field, field[..., :1]], dim=-1)
+        if field.is_cuda:  # made on one thread's stream, read on others': done before
+            torch.cuda.current_stream(field.device).synchronize()
+        return field
 
     def _moved(self, arrays, box, target, device):
         """The cloud maps of `arrays` (on the block box `box`) on the `target` box (rows, cols
@@ -156,18 +323,23 @@ class TiledLayer:
         lat = (lat_max - rows * self.deg).cpu().numpy()
         lon = (lon_min + cols * self.deg).cpu().numpy()
         dlat, dlon = self._offsets(lat, lon, device)
-        h, w = arrays["own"].shape[:2]
+        h, w = arrays.shape if isinstance(arrays, _Joined) else arrays["own"].shape[:2]
         # source texel coordinates in `arrays`, normalised for grid_sample (texel centres)
         src_r = torch.as_tensor(rows, dtype=torch.float32)[:, None] - dlat / self.deg
         src_c = torch.as_tensor(cols, dtype=torch.float32)[None, :] + dlon / self.deg
         grid = torch.stack([(src_c / w) * 2 - 1, (src_r / h) * 2 - 1], dim=-1)[None]
         lut = torch.tensor(srgb_decode_table(), device=device)
         out = {}
-        for name, value in arrays.items():
+        for name in list(arrays.keys()):
             if name in ("surface", "terrain"):  # the ground does not move
-                out[name] = value[r0:r1, c0:c1]
+                if isinstance(arrays, _Joined):
+                    out[name] = arrays.region(name, r0, r1, c0, c1)
+                else:
+                    out[name] = arrays[name][r0:r1, c0:c1]
                 continue
-            t = torch.as_tensor(np.ascontiguousarray(value), device=device)
+            value = arrays[name]
+            t = torch.as_tensor(np.ascontiguousarray(value) if isinstance(value, np.ndarray)
+                                else value, device=device)  # fmt: skip
             channels = []
             # one channel at a time (a source of ~60 Mpx: its RGB at once as int64 indices and
             # float32 took ~2.5 GB while the current patch was held)
@@ -198,8 +370,10 @@ class TiledLayer:
         c1 = int(math.ceil((lon_max + 180.0) / self.block_deg)) - 1
         return r0, max(r0, r1), c0, max(c0, c1)
 
-    def patch_for(self, lat_min, lat_max, lon_min, lon_max):
-        """The patch of the blocks covering the box (deg), its clouds moved by the wind."""
+    def patch_for(self, lat_min, lat_max, lon_min, lon_max, background=False):
+        """The patch of the blocks covering the box (deg), its clouds moved by the wind.
+        `background`: made while frames are rendered (a prefetch): its blocks read by fewer
+        threads (BACKGROUND_READERS)."""
         device = self.atm.device
         r0, r1, c0, c1 = self.block_range(lat_min, lat_max, lon_min, lon_max)
         meta = {"deg_per_px": self.deg,
@@ -208,7 +382,7 @@ class TiledLayer:
                             "lon_min": -180.0 + c0 * self.block_deg,
                             "lon_max": -180.0 + (c1 + 1) * self.block_deg}}  # fmt: skip
         if self.field is None:
-            arrays = self.assemble(r0, r1, c0, c1)
+            arrays = self.assemble(r0, r1, c0, c1, background)
         else:
             # the sources: the box grown by the largest move inside it (in whole blocks)
             lat = np.linspace(meta["box_deg"]["lat_max"], meta["box_deg"]["lat_min"], 64)
@@ -220,14 +394,17 @@ class TiledLayer:
             gc = math.ceil(m_lon / self.block_deg)
             sr0, sr1 = max(0, r0 - gr), min(self.rows - 1, r1 + gr)
             sc0, sc1 = c0 - gc, c1 + gc
-            source = self.assemble(sr0, sr1, sc0, sc1)
+            source = self.blocks_on(sr0, sr1, sc0, sc1, device, background)
             box = (90.0 - (sr1 + 1) * self.block_deg, 90.0 - sr0 * self.block_deg,
                    -180.0 + sc0 * self.block_deg)  # fmt: skip
             b = self.block_px
             target = (((r0 - sr0) * b, (r1 + 1 - sr0) * b), ((c0 - sc0) * b, (c1 + 1 - sc0) * b))
             arrays = self._moved(source, box, target, device)
             del source
-        patch = patch_from_arrays(arrays, meta, self.atm, self.g, self.texture_dtype)
+        wide = None
+        if self.atm.cirrus and "cirrus" in arrays:
+            wide = self._veil_wide(r0, r1, c0, c1, device, background)
+        patch = patch_from_arrays(arrays, meta, self.atm, self.g, self.texture_dtype, wide)
         if self.fade_m:
             def scalar(x):
                 return torch.tensor(float(x), dtype=torch.float64, device=device)
@@ -238,36 +415,98 @@ class TiledLayer:
         return patch
 
 
+class _Joined:
+    """The maps of a grid of blocks (rows of block dicts), each joined into one tensor on the
+    device when asked for (no copy kept: one map at a time in memory)."""
+
+    def __init__(self, grid, names, block_px, device):
+        self.grid, self.names, self.b, self.device = grid, names, block_px, device
+        self.shape = (len(grid) * block_px, len(grid[0]) * block_px)
+
+    def keys(self):
+        return sorted(self.names)
+
+    def __getitem__(self, name):
+        return self.region(name, 0, self.shape[0], 0, self.shape[1])
+
+    def region(self, name, r0, r1, c0, c1):
+        """Rows r0..r1 and columns c0..c1 (texels, exclusive ends) of a map."""
+        b = self.b
+        first = self.grid[0][0][name]
+        cuda = torch.device(self.device).type == "cuda"
+        # joined on the host in pinned memory, then one copy (not one a block from pageable
+        # memory); the copy is queued on the current stream and the buffer kept until it is
+        # done (PyTorch's pinned allocator)
+        host = torch.empty((r1 - r0, c1 - c0) + first.shape[2:],
+                           dtype=torch.from_numpy(first[:1, :1]).dtype,
+                           pin_memory=cuda)  # fmt: skip
+        joined = host.numpy()
+        for i, row in enumerate(self.grid):
+            y0, y1 = max(r0, i * b), min(r1, (i + 1) * b)
+            if y0 >= y1:
+                continue
+            for j, block in enumerate(row):
+                x0, x1 = max(c0, j * b), min(c1, (j + 1) * b)
+                if x0 >= x1:
+                    continue
+                joined[y0 - r0 : y1 - r0, x0 - c0 : x1 - c0] = block[name][
+                    y0 - i * b : y1 - i * b, x0 - j * b : x1 - j * b]  # fmt: skip
+        return host.to(self.device, non_blocking=cuda)
+
+
+@functools.lru_cache(maxsize=8)
+def _sample_rays(camera_k, width, height, samples):
+    """needed_box's sample grid of pixels as rays of the camera's optical frame, unnormalised
+    (N, 3), float64."""
+    u = np.linspace(0.5, width - 0.5, samples)
+    v = np.linspace(0.5, height - 0.5, max(2, samples * height // max(width, 1)))
+    vv, uu = np.meshgrid(v, u, indexing="ij")
+    pixels = np.stack([uu.reshape(-1), vv.reshape(-1), np.ones(uu.size)], axis=1)
+    rays = pixels @ np.linalg.inv(np.asarray(camera_k, np.float64)).T
+    rays.setflags(write=False)
+    return rays
+
+
 def needed_box(view, camera_k, width, height, globe_texel_m, max_deg, samples=48):
     """The box (lat_min, lat_max, lon_min, lon_max; deg, longitudes possibly past 180) a view
     needs at full resolution: around the ground its pixels see with a footprint finer than
     `globe_texel_m`, at most `max_deg` on a side (the finest footprints kept first), or None
-    when no pixel needs it. `view`: the renderer's view dict; `camera_k`: its intrinsics."""
-    from ._core import geodetic, pixel_rays, ray_sphere
+    when no pixel needs it. `view`: the renderer's view dict (its tensors on any device: read
+    on the host); `camera_k`: its intrinsics."""
+    from ._core import SHAPE
 
-    dev = view["origin"].device
-    u = torch.linspace(0.5, width - 0.5, samples, dtype=torch.float64, device=dev)
-    v = torch.linspace(0.5, height - 0.5, max(2, samples * height // max(width, 1)),
-                       dtype=torch.float64, device=dev)  # fmt: skip
-    vv, uu = torch.meshgrid(v, u, indexing="ij")
-    k = torch.as_tensor(camera_k, dtype=torch.float64, device=dev)
-    rays = pixel_rays(view["frame_from_optical"], k, uu.reshape(-1), vv.reshape(-1))
-    hit, d = ray_sphere(view["origin"], rays)
-    if not bool(hit.any()):
+    def host(x):
+        return x.detach().cpu().numpy().astype(np.float64) if torch.is_tensor(x) else (
+            np.asarray(x, np.float64))  # fmt: skip
+
+    k = host(camera_k)
+    rays = _sample_rays(tuple(map(tuple, k)), int(width), int(height), int(samples))
+    rays = rays @ host(view["frame_from_optical"]).T
+    rays /= np.sqrt((rays * rays).sum(axis=1))[:, None]
+    origin = host(view["origin"]).reshape(3)
+    b = rays @ origin
+    disc = b * b - (origin @ origin - EARTH_RADIUS**2)
+    d = -b - np.sqrt(np.maximum(disc, 0.0))
+    hit = (disc > 0) & (d > 0)
+    if not hit.any():
         return None
-    p = view["origin"] + d[:, None] * rays
-    normal = p / torch.linalg.norm(p, dim=1, keepdim=True)
-    cosine = torch.clamp(-(rays * normal).sum(dim=1), min=0.05)
-    footprint = d / float(k[0, 0]) / torch.sqrt(cosine)  # m per pixel on the ground
+    p = origin + d[:, None] * rays
+    normal = p / np.sqrt((p * p).sum(axis=1))[:, None]
+    cosine = np.maximum(-(rays * normal).sum(axis=1), 0.05)
+    footprint = d / float(k[0, 0]) / np.sqrt(cosine)  # m per pixel on the ground
     fine = hit & (footprint < globe_texel_m)
-    if not bool(fine.any()):
+    if not fine.any():
         return None
-    fixed = (p[fine] @ view["turn"].T).to(torch.float64)
-    r = torch.linalg.norm(fixed, dim=1)
-    lat = torch.rad2deg(geodetic(torch.arcsin(torch.clamp(fixed[:, 2] / r, -1, 1))))
-    lon = torch.rad2deg(torch.atan2(fixed[:, 1], fixed[:, 0]))
-    order = torch.argsort(footprint[fine])
-    lat, lon = lat[order].cpu().numpy(), lon[order].cpu().numpy()
+    fixed = p[fine] @ host(view["turn"]).T
+    r = np.sqrt((fixed * fixed).sum(axis=1))
+    lat = np.arcsin(np.clip(fixed[:, 2] / r, -1, 1))
+    stretch = SHAPE["stretch"]
+    if stretch != 1.0:  # (_core.geodetic)
+        lat = np.clip(np.arctan2(stretch * np.sin(lat), np.cos(lat)), -np.pi / 2, np.pi / 2)
+    lat = np.rad2deg(lat)
+    lon = np.rad2deg(np.arctan2(fixed[:, 1], fixed[:, 0]))
+    order = np.argsort(footprint[fine], kind="stable")
+    lat, lon = lat[order], lon[order]
     # longitudes unwrapped around the finest point; then the finest points that fit the size
     lon = lon[0] + ((lon - lon[0] + 180.0) % 360.0 - 180.0)
     keep = (np.abs(lat - lat[0]) <= max_deg / 2) & (np.abs(lon - lon[0]) <= max_deg / 2)

@@ -1,0 +1,494 @@
+"""The server's second protocol (orbital_earth.server, orbital_earth.client.EarthServer) on a
+small synthetic Earth (tests/test_render.py's): every new way of asking for a frame gives the
+first protocol's frame to the bit."""
+
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+torch = pytest.importorskip("torch")
+cv2 = pytest.importorskip("cv2")
+
+from orbital_earth.client import EarthServer, covered_box  # noqa: E402
+from orbital_earth.stage import StageFrame, look_at_gl  # noqa: E402
+
+TESTS = Path(__file__).resolve().parent
+WHEN = "2026-09-22T12:00:00Z"
+WIDTH, HEIGHT = 32, 24
+K = np.array([[60.0, 0, WIDTH / 2], [0, 60.0, HEIGHT / 2], [0, 0, 1]])
+STAGE = StageFrame.enu(5.0, 10.0, 400e3)  # by day, the Sun over 0 N 0 E
+POSE = look_at_gl((0.0, 0.0, 0.0), (0.3, 0.2, -1.0))  # looking down at the Earth
+
+SERVER = """
+import sys
+sys.path[:0] = [{repo!r}, {tests!r}]
+from test_render import renderer
+from orbital_earth.server import Session
+out = sys.stdout.buffer
+sys.stdout = sys.stderr
+Session(renderer({device!r})).run(sys.stdin.buffer, out)
+"""
+
+DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+
+
+def start(tmp_path, device="cpu", transport="pipe"):
+    script = tmp_path / f"server_{device}.py"
+    script.write_text(SERVER.format(repo=str(TESTS.parent), tests=str(TESTS), device=device),
+                      encoding="utf-8")  # fmt: skip
+    return EarthServer([sys.executable, str(script)], transport=transport)
+
+
+def target(premultiplied=False):
+    """A target in the middle of the frame: dyadic values, exact in half floats and when
+    premultiplied by its alpha (0, 0.5 or 1)."""
+    rgba = np.zeros((HEIGHT, WIDTH, 4), np.float32)
+    yy, xx = np.mgrid[0:HEIGHT, 0:WIDTH]
+    rgba[6:15, 9:21, 0] = 0.25 + (xx[6:15, 9:21] % 4) / 8
+    rgba[6:15, 9:21, 1] = 0.5
+    rgba[6:15, 9:21, 2] = (yy[6:15, 9:21] % 3) / 4
+    rgba[6:15, 9:21, 3] = 1.0
+    rgba[6:15, 9, 3] = rgba[14, 9:21, 3] = 0.5  # a soft edge
+    if premultiplied:
+        rgba[..., :3] *= rgba[..., 3:]
+    return rgba
+
+
+def compose(server, rgba, **kw):
+    kw = {"scale": 1.0, "supersample": 1, "gain": 2.0, "dt": 0.0, **kw}
+    return server.compose(POSE, K, WIDTH, HEIGHT, STAGE, WHEN, rgba, [0.5, 0.6, 0.7], **kw)
+
+
+def first_protocol(server, rgba):
+    """The request as the first protocol's client made it: the whole frame, a PNG back."""
+    rgba = np.asarray(rgba, np.float16)
+    camera = {"world_from_camera": POSE.tolist(), "K": K.tolist(), "width": WIDTH,
+              "height": HEIGHT, "world_to_ecef": STAGE.world_to_ecef.tolist()}  # fmt: skip
+    answer = server.request(rgba.tobytes(), op="compose", camera=camera, utc=WHEN,
+                            shape=list(rgba.shape), dtype="float16", k_rgb=[0.5, 0.6, 0.7],
+                            gain=2.0, sequence="", dt=0.0, lag=0.3, scale=1.0,
+                            supersample=1)  # fmt: skip
+    return bytes(answer["_payload"])
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_every_new_way_gives_the_first_protocols_frame(tmp_path, device):
+    server = start(tmp_path, device)
+    try:
+        assert server.protocol == 2
+        reference = first_protocol(server, target())
+        image = cv2.imdecode(np.frombuffer(reference, np.uint8), cv2.IMREAD_COLOR)[..., ::-1]
+        assert image.shape == (HEIGHT, WIDTH, 3) and image.std() > 0
+        # the client's default: the box the target covers alone, a PNG back
+        a = compose(server, target(), bbox=None)
+        b = compose(server, target())
+        assert a["png"] == reference and b["png"] == reference
+        assert covered_box(target()) == (9, 6, 21, 15)
+        # the box given, the frame already cut to it
+        c = compose(server, target()[6:15, 9:21], bbox=(9, 6, 21, 15))
+        assert c["png"] == reference
+        # premultiplied colour
+        d = compose(server, target(premultiplied=True), premultiplied=True)
+        assert d["png"] == reference
+        # float32 bytes (exact in half floats here)
+        camera = {"world_from_camera": POSE.tolist(), "K": K.tolist(), "width": WIDTH,
+                  "height": HEIGHT, "world_to_ecef": STAGE.world_to_ecef.tolist()}  # fmt: skip
+        f32 = server.request(target().tobytes(), op="compose", camera=camera, utc=WHEN,
+                             shape=[HEIGHT, WIDTH, 4], dtype="float32", k_rgb=[0.5, 0.6, 0.7],
+                             gain=2.0, scale=1.0)  # fmt: skip
+        assert bytes(f32["_payload"]) == reference
+        # the raw 8-bit image back
+        e = compose(server, target(), reply="raw")
+        assert e["png"] is None and np.array_equal(e["rgb"], image)
+        # the Earth rendered ahead, while "the engine renders", then used
+        earth = server.earth(POSE, K, WIDTH, HEIGHT, STAGE, WHEN, scale=1.0)
+        f = compose(server, target(), earth=earth, reply="raw")
+        assert f["earth_reused"] and np.array_equal(f["rgb"], image)
+        # rendered ahead for another view: rendered again, still the right frame
+        other = server.earth(look_at_gl((0, 0, 0), (0, 0, -1)), K, WIDTH, HEIGHT, STAGE, WHEN,
+                             scale=1.0)  # fmt: skip
+        g = compose(server, target(), earth=other)
+        assert not g["earth_reused"] and g["png"] == reference
+        # nothing covered: the Earth alone, as with a zero alpha everywhere
+        alone = first_protocol(server, np.zeros((HEIGHT, WIDTH, 4), np.float32))
+        h = compose(server, np.zeros((HEIGHT, WIDTH, 4), np.float32))
+        assert h["png"] == alone and h["png"] != reference
+        # no answer's bytes, the PNG written behind it
+        out = tmp_path / "frames" / "f0.png"
+        i = compose(server, target(), reply="none", out=out)
+        assert i["png"] is None and i["rgb"] is None
+        server.flush()
+        assert out.read_bytes() == reference
+        assert not list(out.parent.glob("*.part"))
+        j = compose(server, target(), reply="png", profile=True)
+        assert j["png"] == reference and set(j["profile"]) >= {"earth", "look", "encode"}
+        # the Earth rendered ahead: its host time and its own wait in the profile
+        earth = server.earth(POSE, K, WIDTH, HEIGHT, STAGE, WHEN, scale=1.0)
+        k = compose(server, target(), earth=earth, reply="png", profile=True)
+        assert k["earth_reused"] and k["png"] == reference
+        assert k["profile"]["earth_host"] >= 0.0
+        if device == "cuda":
+            assert k["profile"]["earth_wait"] >= 0.0 and k["profile"]["earth_gpu"] >= 0.0
+    finally:
+        server.close()
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_a_sequence_follows_the_metering_of_the_frame_before(device):
+    # (the "frame" exposure, the first one: test_a_live_sequence_is_followed_by_steps has the
+    # default "sequence" one)
+    import math
+
+    sys.path.insert(0, str(TESTS))
+    from orbital_earth.server import Session
+    from test_render import renderer
+
+    r = renderer(device)
+    # a metering that follows the frame: the composition's mean (the target's gain changes it);
+    # "frame": the still's metering (EarthRenderer.white) followed with the lag alone
+    r.white = lambda radiance, camera, when, alpha=None, sun=None: 1e-3 + 10 * float(
+        radiance.float().mean())
+    exposure = {"exposure": "frame"}
+    camera = {"world_from_camera": POSE.tolist(), "K": K.tolist(), "width": WIDTH,
+              "height": HEIGHT, "world_to_ecef": STAGE.world_to_ecef.tolist()}  # fmt: skip
+    gains = [2.0, 0.25, 0.25, 4.0, 1.0]
+
+    def run(session, dts):
+        whites = []
+        for gain, dt in zip(gains, dts, strict=True):
+            req = {"op": "compose", "camera": camera, "utc": WHEN, "shape": [HEIGHT, WIDTH, 4],
+                   "dtype": "float32", "k_rgb": [0.5, 0.6, 0.7], "gain": gain, "sequence": "s",
+                   "dt": dt, "lag": 0.3, "scale": 1.0, "reply": "none", **exposure}  # fmt: skip
+            answer, _ = session.compose(req, bytearray(target().tobytes()))
+            whites.append(math.log2(answer["white"]))
+        return whites
+
+    metered = run(Session(r), [0.0] * len(gains))  # each frame alone: its own metering
+    k = 1 - math.exp(-0.1 / 0.3)
+    dts = [0.0] + [0.1] * (len(gains) - 1)
+    for previous, lagged in ((False, metered), (True, [metered[0]] + metered[:-1])):
+        expected = [metered[0]]
+        for m in lagged[1:]:
+            expected.append(expected[-1] + k * (m - expected[-1]))
+        assert run(Session(r, meter_previous=previous), dts) == pytest.approx(expected, abs=1e-9)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_a_live_sequence_is_followed_by_steps(device):
+    # the default exposure: the frame's EarthRenderer.sequence_white, the frame before's
+    # followed with a time constant of max(lag, steps x dt): 6 steps as the white falls, 2 as it
+    # rises at 0.774 s a step (a time-lapse), the lag of 0.3 s at 30 steps a second
+    import math
+
+    sys.path.insert(0, str(TESTS))
+    from orbital_earth.server import Session
+    from test_render import renderer
+
+    r = renderer(device)
+    r.sequence_white = lambda radiance, camera, when, alpha=None, sun=None, **kw: 1e-3 + 10 * (
+        float(radiance.float().mean()))  # fmt: skip
+    camera = {"world_from_camera": POSE.tolist(), "K": K.tolist(), "width": WIDTH,
+              "height": HEIGHT, "world_to_ecef": STAGE.world_to_ecef.tolist()}  # fmt: skip
+    gains = [2.0, 0.25, 0.25, 4.0, 1.0]
+
+    def run(session, dts):
+        whites = []
+        for gain, dt in zip(gains, dts, strict=True):
+            req = {"op": "compose", "camera": camera, "utc": WHEN, "shape": [HEIGHT, WIDTH, 4],
+                   "dtype": "float32", "k_rgb": [0.5, 0.6, 0.7], "gain": gain, "sequence": "s",
+                   "dt": dt, "scale": 1.0, "reply": "none"}  # fmt: skip
+            answer, _ = session.compose(req, bytearray(target().tobytes()))
+            whites.append(math.log2(answer["white"]))
+        return whites
+
+    metered = run(Session(r), [0.0] * len(gains))
+    for dt, k_down, k_up in ((0.774, 1 - math.exp(-1 / 6), 1 - math.exp(-1 / 2)),
+                             (1 / 30, 1 - math.exp(-1 / 9), 1 - math.exp(-1 / 9))):  # fmt: skip
+        expected = [metered[0]]
+        for m in metered[:-1]:  # the frame before's metering
+            k = k_up if m > expected[-1] else k_down
+            expected.append(expected[-1] + k * (m - expected[-1]))
+        got = run(Session(r), [0.0] + [dt] * (len(gains) - 1))
+        assert got == pytest.approx(expected, abs=1e-9)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_an_earth_without_what_the_target_hid_gives_the_same_frames(device):
+    # an "earth" leaves out what the sequence's target hid in its frame before (eroded by the
+    # margin) and the compose renders what of it the new frame shows: the same 8-bit frames
+    # as rendering everything, the target moving, gone, back, with a map between and with
+    # two earths sent before their composes (the first then rendered again, whole)
+    sys.path.insert(0, str(TESTS))
+    from orbital_earth.server import Session
+    from test_render import renderer
+
+    r = renderer(device)
+    camera = {"world_from_camera": POSE.tolist(), "K": K.tolist(), "width": WIDTH,
+              "height": HEIGHT, "world_to_ecef": STAGE.world_to_ecef.tolist()}  # fmt: skip
+    shifts = [0, 1, 3, None, 2, -2, 0, 4]  # columns the target moved by; None: no target
+    position = (STAGE.world_to_ecef @ np.array([0.0, 0.0, 0.0, 1.0]))[:3]
+
+    def run(session):
+        frames, left_out = [], 0
+
+        def earth(i):
+            nonlocal left_out
+            session.earth({"camera": camera, "utc": WHEN, "id": f"e{i}", "scale": 1.0,
+                           "sequence": "s"})  # fmt: skip
+            left_out += session.earths[f"e{i}"][3][1] is not None
+
+        def compose(i):
+            rgba = None if shifts[i] is None else np.roll(target(), shifts[i], axis=1)
+            req = {"camera": camera, "utc": WHEN, "k_rgb": [0.5, 0.6, 0.7], "gain": 2.0,
+                   "sequence": "s", "dt": 0.1 if i else 0.0, "scale": 1.0, "reply": "raw",
+                   "earth": f"e{i}"}  # fmt: skip
+            if rgba is None:
+                answer, rgb = session.compose({**req, "bbox": [0, 0, 0, 0]}, None)
+            else:
+                answer, rgb = session.compose({**req, "shape": [HEIGHT, WIDTH, 4],
+                                               "dtype": "float32"},
+                                              bytearray(rgba.tobytes()))  # fmt: skip
+            assert answer["earth_reused"]
+            frames.append(np.array(rgb))
+
+        for i in range(6):
+            earth(i)
+            if i == 2:
+                session.environment({"position_ecef": position.tolist(), "utc": WHEN,
+                                     "axes": np.eye(3).tolist(), "width": 32,
+                                     "reply": "raw"})  # fmt: skip
+            compose(i)
+        earth(6), earth(7), compose(6), compose(7)
+        return frames, left_out
+
+    full, none = run(Session(r, skip_hidden=False))
+    behind, left_out = run(Session(r, hide_margin=1))
+    assert none == 0 and all(np.array_equal(a, b) for a, b in zip(full, behind, strict=True))
+    if device == "cuda" and r.backend == "warp":
+        assert left_out >= 5  # (after a frame with a target, at scale 1)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="pixels left out: the warp backend")
+def test_supersampled_where_the_earth_is_seen_grazing():
+    # "supersample_where": "grazing": 2 x 2 rays in the pixels near the limb (the band of
+    # incidences the cone test gives, checked against each ray met with the ellipsoid in
+    # float64), the one ray elsewhere, to the bit; the same frames with the Earth rendered
+    # ahead, what the target hid left out; looking down, no pixel grazing: the one ray
+    import importlib.util
+
+    import torch.nn.functional as F
+
+    from orbital_earth import CameraModel, EarthRenderer
+    from orbital_earth import server as srv
+    from orbital_earth.atmosphere import Atmosphere
+    from orbital_earth.constants import EARTH_RADIUS
+    from orbital_earth.globe import Globe, Texture
+    from orbital_earth.server import Session
+
+    if importlib.util.find_spec("warp") is None:
+        pytest.skip("pixels left out: the warp backend")
+    # tests/test_render.py's synthetic Earth in the products' half floats (the warp kernel's)
+    atm = Atmosphere({"multiple_scattering": False, "steps": 8, "sun_steps": 8}, "cuda")
+    image = np.empty((90, 180, 3), np.uint8)
+    image[:, :90], image[:, 90:] = (2, 18, 60), (150, 120, 80)
+    lat = 90 - (np.arange(90) + 0.5) * 2
+    own = np.zeros((90, 180, 3), np.float32)
+    own[(lat > 30) & (lat < 40)] = 0.7
+    own = torch.as_tensor(own, device=atm.device)
+    alpha = (torch.clamp((own[..., 1] - 0.03) / 0.05, 0, 1) * 255).to(torch.uint8)
+    globe = Globe(Texture.from_srgb(image, atm.device, torch.float16), own, alpha, 2000.0, atm,
+                  {"volume_steps": 16}, dtype=torch.float16)  # fmt: skip
+    r = EarthRenderer.from_parts(globe, None, atm, CameraModel(), backend="warp")
+    width, height = 48, 32
+    k = np.array([[40.0, 0, width / 2], [0, 40.0, height / 2], [0, 0, 1]])
+    pose = look_at_gl((0.0, 0.0, 0.0), (1.0, 0.0, -0.36))  # the limb across the frame
+    camera = {"world_from_camera": pose.tolist(), "K": k.tolist(), "width": width,
+              "height": height, "world_to_ecef": STAGE.world_to_ecef.tolist()}  # fmt: skip
+    base = {"camera": camera, "utc": WHEN, "scale": 1.0}
+    grazing = {**base, "supersample": 2, "supersample_where": "grazing"}
+    session = Session(r)
+    cam = session.camera(base)
+    mask = session._grazing(cam)
+    assert mask is not None and 0.05 < float(mask.float().mean()) < 0.5
+
+    # the band, ray by ray: incidence cosine under GRAZING_COS, or a miss lower than
+    # GRAZING_MISS_M (in the space where the ellipsoid is a sphere)
+    position, rotation = cam.in_ecef(None)
+    s = np.array([1.0, 1.0, r.stretch])
+    v, u = np.mgrid[0:height, 0:width] + 0.5
+    rays = np.stack([u, v, np.ones_like(u)], -1) @ (rotation @ np.linalg.inv(k)).T * s
+    rays /= np.linalg.norm(rays, axis=-1, keepdims=True)
+    o = np.asarray(position) * s
+    b = rays @ o
+    disc = b * b - (o @ o - EARTH_RADIUS**2)
+    hit = (disc > 0) & (b < 0)
+    t = -b - np.sqrt(np.maximum(disc, 0))
+    cos_inc = -np.einsum("hwc,hwc->hw", rays, o + t[..., None] * rays) / EARTH_RADIUS
+    closest = np.linalg.norm(o + np.maximum(-b, 0)[..., None] * rays, axis=-1) - EARTH_RADIUS
+    exact = np.where(hit, cos_inc < srv.GRAZING_COS, closest < srv.GRAZING_MISS_M)
+    grown = F.max_pool2d(torch.as_tensor(exact, dtype=torch.float32)[None, None], 3, 1, 1)
+    got = mask.cpu().numpy()
+    assert exact.any() and not (exact & ~got).any()
+    assert (got & ~(grown[0, 0].numpy() > 0)).sum() <= 2  # (float32 at the band's edges)
+
+    one = session.render(cam, {**base, "supersample": 1})
+    two = session.render(cam, {**base, "supersample": 2})
+    mixed = session.render(cam, grazing)
+    assert torch.equal(mixed[mask], two[mask]) and torch.equal(mixed[~mask], one[~mask])
+    assert not torch.equal(one[mask], two[mask])
+    assert torch.equal(session.render(cam, {**grazing, "supersample_where": "all"}), two)
+    with pytest.raises(ValueError, match="supersample_where"):
+        session.render(cam, {**grazing, "supersample_where": "edges"})
+    down = {**base, "camera": {**camera, "world_from_camera": POSE.tolist()}}
+    assert session._grazing(session.camera(down)) is None
+    assert torch.equal(session.render(session.camera(down), {**grazing, **down}),
+                       session.render(session.camera(down), {**down, "supersample": 1}))
+
+    assert mask[6:20, 14:35].any() and not mask[6:20, 14:35].all()  # (the target across both)
+
+    def run(session):
+        frames, left_out = [], 0
+        for i, shift in enumerate([0, 2, 5, None, 1, 0]):
+            req = {**grazing, "k_rgb": [0.5, 0.6, 0.7], "gain": 2.0, "sequence": "s",
+                   "dt": 0.1 if i else 0.0, "reply": "raw", "earth": f"e{i}"}  # fmt: skip
+            session.earth({**grazing, "id": f"e{i}", "sequence": "s"})
+            left_out += session.earths[f"e{i}"][3][0] is not None
+            if shift is None:
+                answer, rgb = session.compose({**req, "bbox": [0, 0, 0, 0]}, None)
+            else:
+                rgba = np.zeros((height, width, 4), np.float32)
+                rgba[6:20, 14 + shift:30 + shift] = [0.5, 0.25, 0.75, 1.0]
+                answer, rgb = session.compose({**req, "shape": [height, width, 4],
+                                               "dtype": "float32"},
+                                              bytearray(rgba.tobytes()))  # fmt: skip
+            assert answer["earth_reused"]
+            frames.append(np.array(rgb))
+        return frames, left_out
+
+    full, none = run(Session(r, skip_hidden=False))
+    behind, left_out = run(Session(r, hide_margin=1))
+    assert none == 0 and left_out >= 4  # (after a frame with a target)
+    assert all(np.array_equal(a, b) for a, b in zip(full, behind, strict=True))
+
+
+def test_a_file_the_server_cannot_write_is_an_error_at_close(tmp_path):
+    server = start(tmp_path)
+    blocked = tmp_path / "not-a-folder"
+    blocked.write_text("a file", encoding="utf-8")
+    compose(server, target(), reply="none", out=blocked / "f0.png")
+    compose(server, target(), reply="none", out=tmp_path / "ok" / "f1.png")
+    with pytest.raises(RuntimeError, match="could not write"):
+        server.close()
+    assert (tmp_path / "ok" / "f1.png").exists()  # the others written all the same
+
+
+def test_the_files_are_all_written_when_the_server_quits(tmp_path):
+    server = start(tmp_path)
+    outs = [tmp_path / "frames" / f"f{i}.png" for i in range(12)]
+    for out in outs:
+        compose(server, target(), reply="none", out=out)
+    server.close()  # no flush: quitting waits for them
+    assert len({o.read_bytes() for o in outs}) == 1
+
+
+def test_an_environment_map_in_the_answer_and_its_files_written_behind_it(tmp_path):
+    from orbital_earth.stage import read_hdr
+
+    server = start(tmp_path)
+    try:
+        before = tmp_path / "env" / "a.hdr"
+        assert server.environment(STAGE, WHEN, 16, before) == str(before)
+        assert before.exists() and before.with_suffix(".json").exists()  # before the answer
+        behind = tmp_path / "env" / "b.hdr"
+        got = []
+        pending = server.environment_async(STAGE, WHEN, 16, behind, raw=True)
+        pending.on_ready(lambda path, env: got.append((path, env)))
+        assert pending.result() == str(behind)
+        server.flush()
+        (path, env), = got
+        assert path == str(behind) and env.shape == (8, 16, 3) and env.dtype == np.float32
+        assert env.max() > 0
+        # the same map, in its file (RGBE: 8 bits of mantissa) and in the first one's
+        assert behind.read_bytes() == before.read_bytes()
+        meta = [json.loads(p.with_suffix(".json").read_text(encoding="utf-8"))
+                for p in (before, behind)]  # fmt: skip
+        assert meta[0] == meta[1] and meta[0]["width"] == 16
+        stored = read_hdr(behind)
+        assert np.all(np.abs(stored - env) <= env.max(axis=-1, keepdims=True) / 128 + 1e-30)
+        assert not list(behind.parent.glob("*.part*"))
+        # the map alone, no file
+        answer = server.request(op="environment", position_ecef=np.asarray(STAGE.origin).tolist(),
+                                axes=np.asarray(STAGE.axes).tolist(), utc=WHEN, width=16,
+                                reply="raw")  # fmt: skip
+        assert answer["out"] is None
+        assert np.array_equal(server.environment_map(answer), env)
+    finally:
+        server.close()
+
+
+def test_tcp_carries_the_same_frames_as_the_pipe(tmp_path):
+    pipe = start(tmp_path)
+    try:
+        reference = compose(pipe, target(), reply="raw")["rgb"]
+    finally:
+        pipe.close()
+    tcp = start(tmp_path, transport="tcp")
+    try:
+        assert tcp.transport.startswith("tcp")
+        earth = tcp.earth(POSE, K, WIDTH, HEIGHT, STAGE, WHEN, scale=1.0)
+        a = compose(tcp, target(), earth=earth, reply="raw")
+        assert a["earth_reused"] and np.array_equal(a["rgb"], reference)
+        b = compose(tcp, target())
+        assert np.array_equal(cv2.imdecode(np.frombuffer(b["png"], np.uint8),
+                                           cv2.IMREAD_COLOR)[..., ::-1], reference)
+    finally:
+        tcp.close()
+
+
+def test_no_tcp_connection_leaves_the_pipe(tmp_path, monkeypatch):
+    import orbital_earth.client as client
+
+    def refuse(*args, **kwargs):
+        raise OSError("refused")
+
+    monkeypatch.setattr(client.socket, "create_connection", refuse)
+    server = start(tmp_path, transport="auto")
+    try:
+        assert server.transport == "pipe"
+        assert compose(server, target())["png"] == first_protocol(server, target())
+    finally:
+        server.close()
+
+
+def test_a_first_protocol_server_gets_first_protocol_requests(tmp_path):
+    # a server without "protocol" in its ready line: no "earth", the whole frame, a PNG
+    script = tmp_path / "old_server.py"
+    script.write_text("""
+import json, sys
+inp, out = sys.stdin.buffer, sys.stdout.buffer
+out.write(json.dumps({"ready": True, "k_rgb": [1, 1, 1]}).encode() + b"\\n"); out.flush()
+while True:
+    line = inp.readline()
+    if not line:
+        break
+    req = json.loads(line)
+    payload = inp.read(req["payload"]) if req.get("payload") else b""
+    if req["op"] == "quit":
+        out.write(b'{"ok": true}\\n'); out.flush(); break
+    body = json.dumps(sorted(req)).encode()
+    out.write(json.dumps({"white": len(payload), "payload": len(body)}).encode() + b"\\n")
+    out.write(body); out.flush()
+""", encoding="utf-8")
+    server = EarthServer([sys.executable, str(script)], transport="auto")
+    try:
+        assert server.protocol == 1 and server.transport == "pipe"
+        assert server.earth(POSE, K, WIDTH, HEIGHT, STAGE, WHEN) is None
+        answer = compose(server, target(), reply="raw", earth="earth0")
+        assert answer["white"] == HEIGHT * WIDTH * 4 * 2  # the whole frame, half floats
+        assert "bbox" not in json.loads(answer["png"]) and "reply" not in json.loads(
+            answer["png"])
+    finally:
+        server.close()

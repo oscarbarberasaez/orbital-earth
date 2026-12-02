@@ -17,7 +17,8 @@ surface): R = x / (2 + x), x = (1 - g) tau, so tau = 2 R / ((1 - g)(1 - R)), g =
 
 Light. Each ray crosses the shell between the sphere of the highest top (plus the noise's lift)
 and the ground (rays above the limb: the whole chord) in `volume_steps` samples, jittered per
-ray. Each sample stands for the stretch of length ds of the ray back to the previous sample;
+ray. Each sample stands for the stretch of length ds of the ray back to the previous sample
+(and a last, shorter one at the end of the span for the stretch the jitter leaves there);
 its optical depth is the column's between the heights of its two ends, tau s |P(h_end) -
 P(h_start)| / (P(1) |muv|) (exact for a horizontally uniform column), and
 
@@ -72,6 +73,75 @@ from .globe import ground_albedo
 CLOUD_SKY_ALBEDO = 0.8  # a thick cloud reflecting the diffuse skylight
 MU_MIN = 0.02  # Sun cosine floor of the normalisation and the shadows (grazing light)
 AIRGLOW_FLOOR = 1e-5  # radiance (per unit k_rgb) above which the airglow is left out
+TOP_TILE_PX = 64  # the tiles of a patch's highest-top grid (a divisor of the tiled blocks)
+TOP_QUANTUM_M = 1000.0  # a fading patch's highest top, rounded up (a texel's float rounding)
+_TOP_TILES = {}  # id(patch.top) -> (weak reference to it, tiles, box): see patch_top_tiles
+
+
+def patch_top_tiles(patch):
+    """The highest cloud (top + 0.1 thickness, m) of each TOP_TILE_PX square of a patch's grid
+    (a (rows, cols) NumPy array, the last tiles partial) and its box (lat0, lat1, lon0, span;
+    rad), on the host. Made once per patch (a host synchronisation: a prefetched patch has it
+    made in its thread) and kept while the patch lives."""
+    import weakref
+
+    import numpy as np
+    import torch.nn.functional as F
+
+    key = id(patch.top)
+    held = _TOP_TILES.get(key)
+    if held is not None and held[0]() is patch.top:
+        return held[1], held[2]
+    rows = TOP_TILE_PX * max(1, (1 << 21) // (TOP_TILE_PX * patch.top.shape[1]))
+    parts = []
+    for r in range(0, patch.top.shape[0], rows):
+        t = patch.top[r : r + rows].float() + 0.1 * patch.thick[r : r + rows].float()
+        parts.append(F.max_pool2d(t[None, None], TOP_TILE_PX, ceil_mode=True)[0, 0])
+    tiles = torch.cat(parts).cpu().numpy().astype(np.float64)
+    box = tuple(float(x) for x in torch.stack([patch.lat0, patch.lat1, patch.lon0,
+                                               patch.span]).cpu())  # fmt: skip
+    for k in [k for k, v in _TOP_TILES.items() if v[0]() is None]:
+        _TOP_TILES.pop(k, None)
+    _TOP_TILES[key] = (weakref.ref(patch.top), tiles, box)
+    return tiles, box
+
+
+def highest_top(globe, patch, focus=None):
+    """The height (m) of the highest cloud the march must hold (its shell, clouds.radiance's
+    top_r): the globe's, or the patch's tops where they can stand higher. A patch that fades
+    into the global layer (a tiled product's) counts only around its `focus` (lat0, lat1, lon0,
+    span; rad; its own focus when None), where its weight can be positive, rounded up to
+    TOP_QUANTUM_M: the same for any patch box that holds the view (the patch's box does not
+    change the image). A hard patch counts everywhere in its box."""
+    import numpy as np
+
+    top_m = globe.top_m
+    if patch is None:
+        return top_m
+    tiles, box = patch_top_tiles(patch)
+    if getattr(patch, "fade", None) is None:
+        return max(top_m, float(tiles.max()))
+    lat0, lat1, lon0, span = (patch.focus.tolist() if focus is None else focus)
+    if lat1 < lat0 or span < 0:  # an empty focus: the global layer everywhere
+        return top_m
+    f = float(patch.feather)
+    lo, hi = lat0 - f, lat1 + f
+    widen = f / max(math.cos(min(max(abs(lo), abs(hi)), 0.5 * math.pi * 0.999)), 1e-3)
+    n_rows, n_cols = tiles.shape
+    deg_lat = (box[1] - box[0]) / patch.top.shape[0] * TOP_TILE_PX  # a tile's size (rad)
+    deg_lon = box[3] / patch.top.shape[1] * TOP_TILE_PX
+    r_a = int(np.clip(math.floor((box[1] - hi) / deg_lat), 0, n_rows - 1))
+    r_b = int(np.clip(math.floor((box[1] - lo) / deg_lat), 0, n_rows - 1))
+    x_lo = (lon0 - widen - box[2] + math.pi) % (2 * math.pi) - math.pi
+    x_hi = x_lo + span + 2 * widen
+    c_a = int(np.clip(math.floor(x_lo / deg_lon), 0, n_cols - 1))
+    c_b = int(np.clip(math.floor(x_hi / deg_lon), 0, n_cols - 1))
+    if x_hi < 0 or x_lo > box[3] or hi < box[0] or lo > box[1]:
+        return top_m
+    seen = float(tiles[r_a : r_b + 1, c_a : c_b + 1].max())
+    # rounded up even below the globe's: a texel a few metres apart in two patches (their
+    # resampling's float rounding) gives the same shell unless it crosses a whole quantum
+    return max(top_m, math.ceil(seen / TOP_QUANTUM_M) * TOP_QUANTUM_M)
 
 
 def profile_integral(x, low, high):
@@ -169,7 +239,7 @@ def _step(d, ray, origin, b, q, turn32, sun32, ds, light, trans, entered, covera
     radius = norm(point)
     z = (q + d * (2 * b + d)) / (radius + EARTH_RADIUS)
     normal = point / radius[:, None]
-    fixed = point @ turn32.T
+    fixed = times(point, turn32.T)  # (a matrix product here is an sgemm per step)
     footprint = d / k00 / samples
     sigma, _, tau, source, h, s_cov, thick = _medium(
         fixed, z, coverage, top_map, tau_map, height_scale, thickness, amplitude, edge, scales,
@@ -212,8 +282,10 @@ def _step(d, ray, origin, b, q, turn32, sun32, ds, light, trans, entered, covera
 
 def _cloud_march(ray, b, start, jit, ds, origin, q, turn32, sun32, steps, *rest):
     """The march of rays (N) through the cloud shell: `steps` of `_step` from distances `start`
-    (float32), `ds` apart, dithered by `jit`. Returns the light (N, 3), the transmittance and
-    the distance where each entered the cloud (NaN: never)."""
+    (float32), `ds` apart, dithered by `jit`, and a last one over the (1 - jit) ds the others
+    leave before the end of the span (each step covers the ds before its sample). Returns the
+    light (N, 3), the transmittance and the distance where each entered the cloud (NaN:
+    never)."""
     n = ray.shape[0]
     light = torch.zeros((3, n), dtype=torch.float32, device=ray.device)
     trans = torch.ones(n, dtype=torch.float32, device=ray.device)
@@ -222,6 +294,8 @@ def _cloud_march(ray, b, start, jit, ds, origin, q, turn32, sun32, steps, *rest)
         d = start + (i + jit) * ds
         light, trans, entered = _step(d, ray, origin, b, q, turn32, sun32, ds, light, trans,
                                       entered, *rest)  # fmt: skip
+    light, trans, entered = _step(start + steps * ds, ray, origin, b, q, turn32, sun32,
+                                  (1 - jit) * ds, light, trans, entered, *rest)  # fmt: skip
     return light.T, trans, entered
 
 
@@ -243,8 +317,8 @@ def _lat_lon(origin, rays, d, turn32):
 def _occupied_sample(origin, rays, d, turn32, coverage_max, amplitude, edge, patch):
     lat, lon = _lat_lon(origin, rays, d, turn32)
     hit = grid_bilinear(coverage_max, lat, lon) * (1 + amplitude) > edge
-    if patch is not None:
-        hit = hit | patch_coords(lat, lon, patch)[0]
+    if patch is not None:  # where the patch has a share (its box, a fading patch's focus)
+        hit = hit | (patch_weight(patch_coords(lat, lon, patch)[0], lat, lon, None, patch) > 0)
     return hit
 
 
@@ -254,7 +328,8 @@ def _occupied(globe, patch, origin, rays, start, stop, turn32):
 
 def _occupied_loop(globe, patch, origin, rays, start, stop, turn32):
     """Whether each ray can meet a cloud: the dilated coverage at `skip_samples` points along
-    its path can pass the edge, or the path enters the patch. Rays with a path longer than
+    its path can pass the edge, or the path enters the patch where it has a share (a fading
+    patch: around its focus, whatever its box). Rays with a path longer than
     `skip_max_path_m` (grazing, sparse samples) always march."""
     hit = stop - start > globe.skip_max_path_m
     for j in range(globe.skip_samples):
@@ -275,7 +350,8 @@ def _shell_sample(origin, rays, d, turn32, top_max, patch, highest):
         inside, lat_p, lon_p = patch_coords(lat, lon, patch)
         top_p = (grid_bilinear(patch.top, lat_p, lon_p).float()
                  + 0.1 * grid_bilinear(patch.thick, lat_p, lon_p).float())  # fmt: skip
-        top = torch.where(inside, torch.maximum(top, top_p), top)
+        share = patch_weight(inside, lat, lon, None, patch) > 0  # not the box: its share
+        top = torch.where(share, torch.maximum(top, top_p), top)
     return torch.maximum(highest, top)
 
 
@@ -286,7 +362,8 @@ def _shell(globe, patch, origin, rays, start, stop, turn32):
 def _shell_loop(globe, patch, origin, rays, start, stop, turn32):
     """The march's span of each ray: the part of [start, stop] (the shell of the highest cloud
     anywhere) below the highest cloud near the ray's path (the globe's `top_max` and the
-    patch's tops at `skip_samples` points along it), so that low clouds keep the steps of a
+    patch's tops where it has a share, at `skip_samples` points along it), so that low clouds
+    keep the steps of a
     low shell where no storm stands near."""
     highest = torch.zeros(len(rays), dtype=torch.float32, device=rays.device)
     n = 2 * globe.skip_samples
@@ -476,12 +553,7 @@ def radiance(view, k, u, v, globe, atm, patch, k_rgb, samples=1, chunk=8_000_000
 
     if globe.top_m <= 0:
         return done()
-    top_m = globe.top_m
-    if patch is not None:  # the patch's own tops (full resolution) can stand higher
-        rows = max(1, (1 << 21) // patch.top.shape[1])  # by blocks: no float32 copy of maps
-        top_m = max(top_m, max(float((patch.top[r : r + rows].float()
-                                      + 0.1 * patch.thick[r : r + rows].float()).max())
-                               for r in range(0, patch.top.shape[0], rows)))  # fmt: skip
+    top_m = highest_top(globe, patch)  # the patch's own tops (full resolution) can be higher
     top_r = EARTH_RADIUS + (top_m + 0.1 * globe.thickness_m) * globe.height_scale + 1.0
     b = dot(rays, origin)
     disc = b * b - (origin @ origin - top_r**2)

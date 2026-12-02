@@ -225,6 +225,15 @@ saturated value): it never opens up further, so a moonlit night stays dark, as a
 photograph from orbit does, instead of being brought up to the brightness of a day. A longer
 exposure is `to_srgb(..., exposure=k)`.
 
+With a target in the image (`alpha`), the night's exposure also closes until the target's 99th
+percentile is at 0.8 of the white (`look.TARGET_LEVEL`, as over space). A satellite in the
+Earth's shadow is lit only by the night Earth, yet in a Blender frame over a moonlit night its
+highlights were 9.5 times the city lights' white and it rendered as a white block. Exposed for
+it, its faces keep their colour and the night Earth behind it goes ~3.6 stops darker. The rule
+applies only when the Sun is below the horizon of the ground under the image's centre (its
+cosine <= 0), so a sunlit or low-Sun ground keeps its white bit for bit. A target too faint to
+raise the white (a silhouette against the night Earth) keeps the city lights' exposure.
+
 Against an ISS photograph of north-western Europe at night (iss070e075895, measured on its
 published JPEG decoded as sRGB): with this exposure no city burns (0 % of the lit pixels at the
 clip; the photograph 0.6 %) and the airglow is a faint line, as in the photograph. The lit
@@ -295,7 +304,9 @@ The automatic exposure (`look.earth_white`) works as follows:
 - it meters the median of the lit background to mid-grey;
 - it is capped at 1.45 times a white proportional to the Sun's cosine at the ground, so a
   sunlit overcast stays white;
-- it is spared for a wide band of saturated colour (twilight).
+- it is spared for a wide band of saturated colour (twilight);
+- at night it never opens beyond the city lights' white (`look.NIGHT_WHITE`), nor beyond the
+  target's 99th percentile at 0.8 of the white.
 
 The white balance is by default "daylight", so sunlit clouds come out neutral white.
 `CameraModel(white_balance="auto")` balances each image instead, as a camera's automatic white
@@ -315,6 +326,48 @@ seen; darker than a still's night of 9e-7, where the airglow shows). Between day
 exposure follows only part of the darkening: the whites' log2 drop *t* (0 at day, 1 at night)
 is rendered as *t*^1.3 (`dusk`), so a twilight 6 EV darker than the day shows as a deepening
 blue instead of noon in blue; day and night keep their exposures, with no jump.
+
+**Live sequences** (`look.sequence_white`, `look.follow_exposure`, the server's "compose").
+In a closed loop the future is unknown, so the exposure is metered frame by frame and followed.
+A still's metering does not do for that: its rules switch where the terminator crosses the
+image centre or the lit ground falls under 5 % of it (the night rule on, the cap on or off),
+and along an orbit its white jumped by up to 4.6 EV from one frame to the next (8 EV for the
+ground-only metering of `render_orbit.py`), the image going black or burnt in one frame. The
+live metering is instead one continuous function of the ground, of the air seen beyond it
+and of the target:
+
+- the ground's median at mid-grey, with its brightest 3 % below twice the white (as offline);
+- by day, a band around the sunlit Earth's exposure for the *mean* Sun cosine over the ground
+  seen (not the centre's): at most 1.45 times it (an overcast stays white) and at most
+  `open_ev` = 1 EV more open (a dark sea is not lifted to mid-grey, so the day does not
+  "breathe" with the clouds and the framing); the band fades out with the Sun's cosine as the
+  still's cap does;
+- the night floor of 2e-6 and the dusk's *t*^1.3, as offline;
+- the brightest 0.5 % of the Earth and its air (the rays through the atmosphere that miss the
+  ground: the limb's glow) below twice the white, up to the top of the day's band at the lowest
+  Sun, a bound that falls to the band's bottom as the band fades in (so by day the band alone
+  sets the exposure). Before an orbital dawn the arc of the air lit beyond the limb is already
+  as bright as the day while the ground below is night: it closes the exposure step by step as
+  it brightens (the night ground fades out behind it, the arc is not burnt), and the ground
+  then brightens into that exposure; a dusk is the same backwards;
+- a target brighter than that (its 99th percentile at 0.8 of the white) closes the exposure by
+  its share of the Earth seen, all the way at a quarter of it or more (or with no Earth seen),
+  as a camera's average metering counts it by its area, and only where the band has not faded
+  in. A small satellite in front of the Earth then burns for the twilight (about as much as by
+  day) rather than the Earth going dark when the Sun reaches it; a close one is exposed for.
+
+So through a dawn the white only rises: the night, the arc on a black Earth, then the ground
+lighting up into the day's exposure, never dark and bright again (a dusk the other way). The
+exposure (log2 of the white) follows it with a time constant of max(`lag`, `lag_steps` × dt): a
+camera's 0.3 s at 30 steps a second, and 6 steps (2 as it rises, so a dawn is not burnt for
+long) in a time-lapse whose steps are seconds apart, where a lag of 0.3 s alone followed every
+frame's content. Along the same orbit the largest change of the white between frames is
+0.12 EV, at 30 steps a second 0.005 EV, the two within 0.15 EV of each other. What remains is
+inherent to not knowing the future: the moonlit night ground, visible at the night's white,
+fades out as the arc brightens and comes back as it sets (the image's mean before and after
+the arc's stretch is higher than during it), and the arc's stretch is long at dusk (the dusk's
+arc dims for ~4 minutes of orbit). `"exposure": "frame"` keeps the still's metering with the lag
+alone (the behaviour before the live metering).
 
 These constants were fitted on the geometries of International Space Station photographs:
 desert, sea, overcast and twilight scenes. The automatic exposure is a convenience, an aesthetic

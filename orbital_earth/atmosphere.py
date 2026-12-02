@@ -640,16 +640,18 @@ class Atmosphere:
         so a grazing crossing (hundreds of km long, the Gaussian a few tens wide) is resolved.
         The near crossing is above nearly all the air; the far one is dimmed by the column of
         air through the tangent point (all of it for rays grazing the lower air)."""
+        origin = origin.to(rays.dtype)
+        # b = rays . origin out of the compiled function: inside, its 3-wide reduction makes
+        # the compiler emit one reduction kernel carrying all the per-ray work (~15x slower)
+        b = (rays * origin).sum(dim=1)
         if rays.is_cuda and _compile_enabled():  # ~200 operations in a few kernels
             if "airglow" not in self._compiled:
                 self._compiled["airglow"] = torch.compile(self._airglow, dynamic=True)
-            return self._compiled["airglow"](origin, rays, end, zenith, height, width, steps)
-        return self._airglow(origin, rays, end, zenith, height, width, steps)
+            return self._compiled["airglow"](origin, b, end, zenith, height, width, steps)
+        return self._airglow(origin, b, end, zenith, height, width, steps)
 
-    def _airglow(self, origin, rays, end, zenith, height, width, steps):
+    def _airglow(self, origin, b, end, zenith, height, width, steps):
         f32 = torch.float32
-        origin = origin.to(rays.dtype)
-        b = (rays * origin).sum(dim=1)
         r_t2 = torch.clamp((origin * origin).sum() - b * b, min=0.0)
         r_t = torch.sqrt(r_t2)
         # float32 from here (float64 transcendentals are slow on most GPUs): heights from the

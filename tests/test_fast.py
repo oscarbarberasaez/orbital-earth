@@ -1,0 +1,356 @@
+"""The renderer's backends (torch, and the Warp kernel of orbital_earth.fast) and the tiled
+patch's independence of its box."""
+
+import importlib.util
+import json
+import math
+import os
+
+import numpy as np
+import pytest
+import torch
+
+from orbital_earth import Camera, CameraModel, EarthRenderer
+from orbital_earth._core import EARTH_RADIUS, drop_cuda_graphs
+from orbital_earth.atmosphere import Atmosphere
+from orbital_earth.globe import Globe, Texture
+
+WHEN = "2026-09-22T12:00:00Z"
+SUN = (0.8, 0.6, 0.0)  # the Sun over 0 N 37 E (ECEF)
+HAS_WARP = importlib.util.find_spec("warp") is not None
+needs_warp = pytest.mark.skipif(not (HAS_WARP and torch.cuda.is_available()),
+                                reason="needs warp-lang and a CUDA GPU")  # fmt: skip
+
+
+def _globe(atm, height=90, width=180):
+    """Ocean west of 0 E, land east; a band of thick cloud between 30 N and 40 N and a broken
+    one between 0 and 20 N."""
+    image = np.empty((height, width, 3), np.uint8)
+    image[:, : width // 2] = (2, 18, 60)
+    image[:, width // 2 :] = (150, 120, 80)
+    ground = Texture.from_srgb(image, atm.device, torch.float16)  # the products' textures
+    lat = 90 - (np.arange(height) + 0.5) * 180 / height
+    lon = -180 + (np.arange(width) + 0.5) * 360 / width
+    own = np.zeros((height, width, 3), np.float32)
+    own[(lat > 30) & (lat < 40)] = 0.7
+    broken = ((lat[:, None] > 0) & (lat[:, None] < 20)) & (np.sin(np.radians(lon) * 9) > 0)
+    own[broken] = 0.5
+    own = torch.as_tensor(own, device=atm.device)
+    alpha = (torch.clamp((own[..., 1] - 0.03) / 0.05, 0, 1) * 255).to(torch.uint8)
+    return Globe(ground, own, alpha, 2000.0, atm, {"volume_steps": 16}, dtype=torch.float16)
+
+
+def _renderer(device, backend="torch", **kwargs):
+    atm = Atmosphere({"multiple_scattering": False, "steps": 8, "sun_steps": 8}, device)
+    return EarthRenderer.from_parts(_globe(atm), None, atm, CameraModel(), backend=backend,
+                                    **kwargs)  # fmt: skip
+
+
+def _views(width=40, height=30):
+    return {"nadir": Camera.over(32.0, 20.0, 420e3, 32.0001, 20.0, width, height, 30.0),
+            "oblique": Camera.over(10.0, -10.0, 420e3, 25.0, 15.0, width, height, 40.0),
+            "limb": Camera.over(10.0, -10.0, 420e3, 20.0, 40.0, width, height, 70.0)}  # fmt: skip
+
+
+def test_the_backend_choice():
+    r = _renderer("cpu", backend="auto")  # no CUDA device: the torch backend
+    assert r.backend == "torch" and r.quality == "exact"
+    with pytest.raises(ValueError):
+        _renderer("cpu", backend="vulkan")
+    with pytest.raises(ValueError):
+        _renderer("cpu", backend="torch", quality="realtime")
+    with pytest.raises(RuntimeError):
+        _renderer("cpu", backend="warp")  # the kernel runs on a CUDA device only
+    with pytest.warns(UserWarning):  # auto falling back to torch: the exact quality
+        assert _renderer("cpu", backend="auto", quality="realtime").quality == "exact"
+
+
+@needs_warp
+def test_warp_matches_torch_on_a_synthetic_globe():
+    # the same maths: with the reference's jitter ("exact"), the two backends agree to float
+    # rounding (the kernel's float32 sums in another order)
+    ref = _renderer("cuda", backend="torch")
+    fast = _renderer("cuda", backend="warp", jitter="exact")
+    assert fast.backend == "warp"
+    for name, cam in _views().items():
+        for sun in (SUN, (-0.8, -0.6, 0.0)):  # day and night
+            a = ref.render(cam, WHEN, sun=sun, as_tensor=True).double()
+            b = fast.render(cam, WHEN, sun=sun, as_tensor=True).double()
+            scale = float(a.max()) + 1e-12
+            assert float((a - b).abs().max()) < 2e-3 * scale, (name, sun)
+            assert float((a - b).abs().mean()) < 1e-4 * scale, (name, sun)
+
+
+@needs_warp
+@pytest.mark.skipif("ORBITAL_EARTH_GLOBE" not in os.environ,
+                    reason="set ORBITAL_EARTH_GLOBE to a global product")  # fmt: skip
+def test_warp_matches_torch_on_the_global_product():
+    globe = os.environ["ORBITAL_EARTH_GLOBE"]
+    ref = EarthRenderer(globe, backend="torch")
+    fast = EarthRenderer(globe, backend="warp", jitter="exact")
+    for name, cam in _views(96, 64).items():
+        a = ref.render(cam, "2026-09-22T22:30:00Z", as_tensor=True).double()
+        b = fast.render(cam, "2026-09-22T22:30:00Z", as_tensor=True).double()
+        scale = float(a.max())
+        assert float((a - b).abs().mean()) < 1e-3 * scale, name
+        assert float(((a - b).abs() > 1e-2 * scale).double().mean()) < 1e-3, name
+
+
+def _tiled_product(folder):
+    """A tiled product of blocks of 4.5 deg, 64 px each (~8 km texels: a global layer of 2 deg
+    texels is ~28 times coarser, as the real products) written around 0-20 N, 0-20 E, the rest
+    the global layer's (a partial product; its own folder `folder / "globe"`). The clouds' own
+    luminance and tops change from block to block: tops 2-11 km, highest in the east; no wind
+    and no cirrus (the veil's orientation reaches ~1800 texels: blocks of 1024 px)."""
+    import cv2
+
+    px, deg = 64, 4.5
+    rows, cols = round(180 / deg), round(360 / deg)
+    globe = folder / "globe"
+    globe.mkdir()
+    cv2.imwrite(str(globe / "own.png"), np.full((90, 180, 3), 8, np.uint8))
+    cv2.imwrite(str(globe / "surface.png"), np.full((90, 180, 3), 60, np.uint8))
+    y, x = np.mgrid[0:px, 0:px]
+    for r in range(15, 22):  # 22.5 N to 9 S
+        for c in range(38, 47):  # 9 W to 31.5 E
+            own = np.full((px, px, 3), 70 + 15 * ((r * 3 + c) % 7), np.uint8)
+            own[np.sin(x / 3.0 + r) * np.sin(y / 4.0 + c) < -0.2] = 8  # broken: clear holes
+            np.savez_compressed(folder / f"b{r:03d}_{c:03d}.npz", own=own,
+                                surface=np.full((px, px, 3), 60, np.uint8),
+                                tops=np.full((px, px), 2000.0 + 1000.0 * (c - 38), np.float16),
+                                thick=np.full((px, px), 1000.0, np.float16))  # fmt: skip
+    (folder / "index.json").write_text(json.dumps({
+        "deg_per_px": deg / px, "block_deg": deg, "block_px": px, "rows": rows, "cols": cols,
+        "globe": str(globe)}))  # fmt: skip
+    return folder
+
+
+def _with_tiles(r, folder):
+    """`r` drawing the tiled product in `folder` (as EarthRenderer(tiles=...) does), patches of
+    2 x 2 blocks."""
+    from orbital_earth.tiled import TiledLayer
+
+    r.tiled = TiledLayer(folder, r.atmosphere, r.globe.g)
+    r.tiled_deg = 2 * r.tiled.block_deg
+    r.tiled_box, r.tiled_pending, r.tiled_worker = None, None, None
+    h = int(r.globe.ground.levels[0][1])
+    r.globe_texel_m = math.pi * EARTH_RADIUS / h
+    r.tiled.fade_m = r.globe_texel_m
+    r.auto_prefetch = False
+    return r
+
+
+@needs_warp
+def test_the_realtime_air_tables_converge_to_the_march():
+    # quality "realtime" reads the air's marches and the airglow from tables of the exact march
+    # made per frame: the same image from call to call, near the exact quality's and nearer
+    # with finer tables; with the camera inside the air (no tables) the exact quality's image
+    from orbital_earth.fast import RealtimeOptions
+
+    r = _renderer("cuda", backend="warp")
+    fast = r._fast
+    for name, cam in _views(64, 48).items():
+        for sun in (SUN, (-0.8, -0.6, 0.0)):  # day, and night (the airglow)
+            fast.quality = "exact"
+            exact = r.render(cam, WHEN, sun=sun, as_tensor=True).double()
+            scale = float(exact.max())
+            assert scale > 0
+            errors = []
+            for u, phi in ((16, 8), (256, 64)):
+                fast.options = RealtimeOptions(air_u=u, air_phi=phi, glow_u=4 * u)
+                fast.quality = "realtime"
+                a = r.render(cam, WHEN, sun=sun, as_tensor=True).double()
+                assert torch.equal(a, r.render(cam, WHEN, sun=sun, as_tensor=True).double())
+                errors.append(float((a - exact).abs().mean()) / scale)
+            assert errors[1] < 1e-3, (name, sun, errors)
+            assert errors[1] < errors[0] or errors[0] < 1e-5, (name, sun, errors)
+    low = Camera.over(10.0, -10.0, 60e3, 25.0, 15.0, 40, 30, 40.0)  # below the air's top
+    fast.options = RealtimeOptions()
+    fast.quality = "exact"
+    exact = r.render(low, WHEN, sun=SUN, as_tensor=True)
+    fast.quality = "realtime"
+    assert torch.equal(exact, r.render(low, WHEN, sun=SUN, as_tensor=True))
+
+
+@needs_warp
+def test_the_realtime_environment_reads_the_air_tables_near_the_march():
+    # quality "realtime": an environment map above the air reads the air and the airglow
+    # from tables over every direction (nadir to space, every azimuth), near the exact map
+    from orbital_earth.fast import RealtimeOptions
+
+    r = _renderer("cuda", backend="warp")
+    fast = r._fast
+    position = 6.8e6 * np.array([0.6, 0.8, 0.0])
+    for sun in (SUN, (-0.8, -0.6, 0.0)):  # day, and night (the airglow)
+        fast.quality = "exact"
+        exact = fast.environment(position, WHEN, width=64, sun=sun, as_tensor=True).double()
+        fast.quality = "realtime"
+        fast.options = RealtimeOptions()
+        table = fast.environment(position, WHEN, width=64, sun=sun, as_tensor=True).double()
+        fast.options = RealtimeOptions(air_table=False, glow_table=False)
+        assert torch.equal(exact, fast.environment(position, WHEN, width=64, sun=sun,
+                                                   as_tensor=True).double())  # fmt: skip
+        assert float((table - exact).abs().mean()) < 2e-3 * float(exact.mean()), sun
+    fast.options = RealtimeOptions()
+
+
+@needs_warp
+def test_the_adaptive_supersampling_is_the_whole_frames_where_it_refines():
+    # quality "realtime" at supersample 2: each pixel's opposite corners, and every sub-ray
+    # where they differ in a display (or a neighbour's do): those pixels are the whole
+    # supersampled frame's to the bit, the others near it (nearer than one ray a pixel);
+    # every pixel refined (a threshold under 0): the whole frame; the same frame twice
+    from orbital_earth.fast import RealtimeOptions
+
+    r = _renderer("cuda", backend="warp", quality="realtime")
+    fast = r._fast
+    some = []
+    for name, cam in _views(64, 48).items():
+        for sun in (SUN, (-0.8, -0.6, 0.0)):  # day and night
+            fast.options = RealtimeOptions(adaptive=False)
+            full = r.render(cam, WHEN, supersample=2, sun=sun, as_tensor=True)
+            one = r.render(cam, WHEN, sun=sun, as_tensor=True)
+            fast.options = RealtimeOptions(adaptive_levels=-1.0)
+            assert torch.equal(r.render(cam, WHEN, supersample=2, sun=sun, as_tensor=True),
+                               full), (name, sun)  # fmt: skip
+            fast.options = RealtimeOptions()
+            chosen = []
+            listed = fast._listed
+            fast._listed = lambda c, w, h, chosen=chosen, listed=listed: (
+                chosen.append(c) or listed(c, w, h))
+            a = r.render(cam, WHEN, supersample=2, sun=sun, as_tensor=True)
+            del fast._listed
+            assert torch.equal(a, r.render(cam, WHEN, supersample=2, sun=sun, as_tensor=True))
+            refined = chosen[0]
+            assert torch.equal(a[refined], full[refined]), (name, sun)
+            some.append(float(refined.float().mean()))
+            err = float((a - full).abs().mean())
+            assert err <= float((one - full).abs().mean()), (name, sun)
+    assert max(some) > 0 and min(some) < 1, some  # (a smooth night seen from above: none)
+    fast.options = RealtimeOptions()
+
+
+@pytest.mark.parametrize("kind", ["torch", "hash", "exact", "realtime"])
+def test_the_pixels_left_out_and_filled_later_are_the_renders_to_the_bit(kind):
+    # render_behind leaves out the pixels a target hid in the frame before (0 for now) and
+    # fills the ones the next frame shows: each the render's own value, a map made between
+    # included; once another view is rendered it fills nothing (False). The torch backend
+    # renders everything (no fill)
+    if kind != "torch" and not (HAS_WARP and torch.cuda.is_available()):
+        pytest.skip("needs warp-lang and a CUDA GPU")
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    if kind == "torch":
+        r = _renderer(device, "torch")
+    else:
+        r = _renderer(device, "warp", jitter="exact" if kind == "exact" else "hash",
+                      quality="realtime" if kind == "realtime" else "exact")  # fmt: skip
+    cam = _views(64, 48)["oblique"]
+    hidden = torch.zeros((48, 64), dtype=torch.bool, device=device)
+    hidden[10:30, 20:50] = True
+    need = torch.zeros_like(hidden)
+    need[10:30, 20:28] = True  # (the target moved: these are seen now)
+    position = 6.8e6 * np.array([0.6, 0.8, 0.0])
+    for ss in (1, 2):
+        for sun in (SUN, (-0.8, -0.6, 0.0)):
+            whole = r.render(cam, WHEN, supersample=ss, sun=sun, as_tensor=True)
+            assert float(whole.max()) > 0
+            out, fill = r.render_behind(cam, WHEN, hidden, supersample=ss, sun=sun)
+            if kind == "torch":
+                assert fill is None and torch.equal(out, whole)
+                continue
+            assert torch.equal(out[~hidden], whole[~hidden]) and not out[hidden].any()
+            r.environment(position, WHEN, width=32, sun=sun)  # a map between
+            assert fill(need)
+            seen = ~hidden | need
+            assert torch.equal(out[seen], whole[seen]) and not out[~seen].any()
+    if kind != "torch":
+        out, fill = r.render_behind(cam, WHEN, hidden, sun=SUN)
+        r.render(cam, WHEN, sun=SUN)
+        assert not fill(need) and not out[need].any()
+
+
+@pytest.mark.parametrize("backend", ["torch", "warp", "realtime"])
+def test_the_frame_does_not_depend_on_the_patch_box(tmp_path, backend):
+    # the same view through two patches of different boxes that both hold what it needs: the
+    # same image. Their boxes once set the march's shell (the patch's highest top anywhere in
+    # it) and where the patch's tops and clouds counted (its box, not where it has a share):
+    # a patch change made the clouds jump (a pop in the video)
+    if backend != "torch" and not (HAS_WARP and torch.cuda.is_available()):
+        pytest.skip("needs warp-lang and a CUDA GPU")
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    kwargs = {"jitter": "exact"} if backend == "warp" else {}
+    if backend == "realtime":
+        backend, kwargs = "warp", {"quality": "realtime"}
+    r = _with_tiles(_renderer(device, backend, **kwargs), _tiled_product(tmp_path))
+    need = (10.0, 12.0, 10.0, 12.0)  # in one block; held by 2 x 2 blocks in 4 ways
+    r._tiled_need = lambda view, camera: need
+    # from the west, looking east past the need: the rays cross ground one patch holds and
+    # the other does not (patches: the box and a block around it)
+    cam = Camera.over(11.0, -2.0, 420e3, 11.0, 12.0, 64, 40, 50.0)
+    frames = []
+    for box in ((9.0, 18.0, 9.0, 18.0), (4.5, 13.5, 4.5, 13.5)):
+        assert EarthRenderer._covers(box, need)
+        r.patch, r.tiled_box = r._assemble(box), box
+        drop_cuda_graphs()
+        frames.append(r.render(cam, WHEN, sun=SUN, as_tensor=True).double().cpu())
+    a, b = frames
+    scale = float(a.max())
+    assert scale > 0
+    assert float((a - b).abs().max()) < 1e-4 * scale
+
+
+@needs_warp
+def test_the_veil_kernels_match_their_torch_code():
+    # the cirrus veil's streaks (patch._lic) and fibres (patch.filaments) as Warp kernels: the
+    # same maths as the PyTorch code, up to rounding (the noises are read at global texel
+    # coordinates of thousands: their float32 rounding moves a few fibres a little)
+    from orbital_earth import patch
+
+    gen = torch.Generator(device="cuda").manual_seed(3)
+    rows, cols = 300, 400
+    ang = torch.rand((rows, cols), generator=gen, device="cuda") * 6 - 3
+    ang = torch.nn.functional.avg_pool2d(ang[None, None], 31, 1, 15)[0, 0] * 20
+    sheet = torch.rand((rows, cols), generator=gen, device="cuda")
+    weights = sheet - 0.3
+    atm = Atmosphere({"multiple_scattering": False}, "cuda")
+    out = {}
+    try:
+        for fast in (False, True):
+            patch.WARP_VEIL = fast
+            lic = patch._lic([sheet.clone()], rows, cols, 2, 40, ang, torch.device("cuda"))
+            fib = patch.filaments(atm, ang, rows, cols, weights=weights, origin=(5000, 20000))
+            out[fast] = lic, fib
+    finally:
+        patch.WARP_VEIL = True
+    (lic0, fib0), (lic1, fib1) = out[False], out[True]
+    assert lic1.shape == lic0.shape and fib1.shape == fib0.shape
+    assert float((lic1 - lic0).abs().mean()) < 1e-5
+    assert float(((lic1 - lic0).abs() > 1e-3).float().mean()) < 1e-3
+    assert float(fib0.max()) > 0.5 and bool((fib0[weights <= 0] == 0).all())
+    assert bool((fib1[weights <= 0] == 0).all())
+    assert float((fib1 - fib0).abs().mean()) < 2e-3 * float(fib0.mean())  # (measured 5e-4)
+    assert float((fib1 - fib0).abs().max()) < 0.02  # (measured 3e-3)
+
+
+@pytest.mark.skipif(not HAS_WARP, reason="needs warp-lang")
+def test_the_host_day_test_never_misses_ground_at_night():
+    # FastRenderer._all_day may skip the night gate and the Moon's pass only where no ground
+    # point in view has the Sun's cosine to its vertical below 0.05 (kernels.dark_flags)
+    from orbital_earth.fast.renderer import _all_day
+
+    rng = np.random.default_rng(3)
+    said_day = 0
+    for _ in range(400):
+        o = rng.normal(size=3)
+        o *= EARTH_RADIUS * rng.uniform(1.01, 2.0) / np.linalg.norm(o)
+        s = rng.normal(size=3)
+        s /= np.linalg.norm(s)
+        if not _all_day(o, s):
+            continue
+        said_day += 1
+        # the visible cap: ground points p with p . o >= R^2 (the horizon's circle)
+        p = rng.normal(size=(20000, 3))
+        p /= np.linalg.norm(p, axis=1, keepdims=True)
+        up = p[p @ o >= EARTH_RADIUS]
+        assert (up @ s >= 0.05).all()
+    assert said_day > 20
