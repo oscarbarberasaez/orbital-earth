@@ -254,31 +254,36 @@ class EarthServer:
                 "world_to_ecef": frame.world_to_ecef.tolist()}  # fmt: skip
 
     def earth(self, world_from_camera, K, width, height, frame, utc, scale=0.5, supersample=1,
-              sequence=""):  # fmt: skip
+              sequence="", supersample_where="all"):  # fmt: skip
         """The Earth for a camera rendered ahead, while the engine renders its frame: send it
         as soon as the step's state is known and pass what it returns as `compose`'s `earth`
-        (with the same camera, instant, `scale` and `supersample`). None from a server that
-        cannot (`compose` then renders it). At scale 1 the server leaves out what the target
-        of the `sequence`'s frame before hid, and renders what of it the new frame shows at
-        the compose: the same image, to the bit."""
+        (with the same camera, instant, `scale`, `supersample` and `supersample_where`). None
+        from a server that cannot (`compose` then renders it). At scale 1 the server leaves out
+        what the target of the `sequence`'s frame before hid, and renders what of it the new
+        frame shows at the compose: the same image, to the bit."""
         if self.protocol < 2:
             return None
         name = f"earth{self._earth_count}"
         self._earth_count += 1
-        self._earths[name] = self.send(
-            op="earth", id=name, utc=str(utc), scale=float(scale), supersample=int(supersample),
-            sequence=sequence, camera=self._camera(world_from_camera, K, width, height, frame))
+        req = {"op": "earth", "id": name, "utc": str(utc), "scale": float(scale),
+               "supersample": int(supersample), "sequence": sequence,
+               "camera": self._camera(world_from_camera, K, width, height, frame)}  # fmt: skip
+        if supersample_where != "all":
+            req["supersample_where"] = supersample_where
+        self._earths[name] = self.send(**req)
         return name
 
     def compose(self, world_from_camera, K, width, height, frame, utc, rgba, k_rgb, out=None,
                 gain=1.0, sequence="", dt=0.0, lag=0.3, scale=0.5, supersample=1, earth=None,
-                bbox="auto", premultiplied=False, reply="png", profile=False):
+                bbox="auto", premultiplied=False, reply="png", profile=False,
+                supersample_where="all"):  # fmt: skip
         """The Earth behind an engine's frame (`rgba`: linear RGBA, straight colour, in the
         units `k_rgb`, raised by `gain`; sent as half floats) for its camera, its rays at
         `scale` of the resolution (0.5: 4 x fewer, the fastest; for a video 1, with
         `supersample` 2: 2 x 2 rays a pixel averaged, no blocks nor stair steps where the view
         grazes the clouds near the limb), the camera look with an automatic exposure following
-        the sequence: an 8-bit image.
+        the sequence: an 8-bit image. `supersample_where` "grazing": the supersampling only
+        where the Earth is seen grazing, one ray elsewhere (the server's docstring).
 
         - `earth`: what `earth` returned for this camera: its render, made while the engine
           rendered, is used;
@@ -317,6 +322,8 @@ class EarthServer:
                "utc": str(utc), "k_rgb": [float(k) for k in k_rgb], "gain": float(gain),
                "sequence": sequence, "dt": float(dt), "lag": float(lag), "scale": float(scale),
                "supersample": int(supersample)}  # fmt: skip
+        if supersample_where != "all":
+            req["supersample_where"] = supersample_where
         if rgba is not None and rgba.size:
             rgba = np.ascontiguousarray(rgba, np.float16)
             req.update(shape=list(rgba.shape), dtype="float16")

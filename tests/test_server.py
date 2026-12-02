@@ -230,6 +230,109 @@ def test_an_earth_without_what_the_target_hid_gives_the_same_frames(device):
         assert left_out >= 5  # (after a frame with a target, at scale 1)
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="pixels left out: the warp backend")
+def test_supersampled_where_the_earth_is_seen_grazing():
+    # "supersample_where": "grazing": 2 x 2 rays in the pixels near the limb (the band of
+    # incidences the cone test gives, checked against each ray met with the ellipsoid in
+    # float64), the one ray elsewhere, to the bit; the same frames with the Earth rendered
+    # ahead, what the target hid left out; looking down, no pixel grazing: the one ray
+    import torch.nn.functional as F
+
+    import importlib.util
+
+    from orbital_earth import CameraModel, EarthRenderer
+    from orbital_earth import server as srv
+    from orbital_earth.atmosphere import Atmosphere
+    from orbital_earth.constants import EARTH_RADIUS
+    from orbital_earth.globe import Globe, Texture
+    from orbital_earth.server import Session
+
+    if importlib.util.find_spec("warp") is None:
+        pytest.skip("pixels left out: the warp backend")
+    # tests/test_render.py's synthetic Earth in the products' half floats (the warp kernel's)
+    atm = Atmosphere({"multiple_scattering": False, "steps": 8, "sun_steps": 8}, "cuda")
+    image = np.empty((90, 180, 3), np.uint8)
+    image[:, :90], image[:, 90:] = (2, 18, 60), (150, 120, 80)
+    lat = 90 - (np.arange(90) + 0.5) * 2
+    own = np.zeros((90, 180, 3), np.float32)
+    own[(lat > 30) & (lat < 40)] = 0.7
+    own = torch.as_tensor(own, device=atm.device)
+    alpha = (torch.clamp((own[..., 1] - 0.03) / 0.05, 0, 1) * 255).to(torch.uint8)
+    globe = Globe(Texture.from_srgb(image, atm.device, torch.float16), own, alpha, 2000.0, atm,
+                  {"volume_steps": 16}, dtype=torch.float16)  # fmt: skip
+    r = EarthRenderer.from_parts(globe, None, atm, CameraModel(), backend="warp")
+    width, height = 48, 32
+    k = np.array([[40.0, 0, width / 2], [0, 40.0, height / 2], [0, 0, 1]])
+    pose = look_at_gl((0.0, 0.0, 0.0), (1.0, 0.0, -0.36))  # the limb across the frame
+    camera = {"world_from_camera": pose.tolist(), "K": k.tolist(), "width": width,
+              "height": height, "world_to_ecef": STAGE.world_to_ecef.tolist()}  # fmt: skip
+    base = {"camera": camera, "utc": WHEN, "scale": 1.0}
+    grazing = {**base, "supersample": 2, "supersample_where": "grazing"}
+    session = Session(r)
+    cam = session.camera(base)
+    mask = session._grazing(cam)
+    assert mask is not None and 0.05 < float(mask.float().mean()) < 0.5
+
+    # the band, ray by ray: incidence cosine under GRAZING_COS, or a miss lower than
+    # GRAZING_MISS_M (in the space where the ellipsoid is a sphere)
+    position, rotation = cam.in_ecef(None)
+    s = np.array([1.0, 1.0, r.stretch])
+    v, u = np.mgrid[0:height, 0:width] + 0.5
+    rays = np.stack([u, v, np.ones_like(u)], -1) @ (rotation @ np.linalg.inv(k)).T * s
+    rays /= np.linalg.norm(rays, axis=-1, keepdims=True)
+    o = np.asarray(position) * s
+    b = rays @ o
+    disc = b * b - (o @ o - EARTH_RADIUS**2)
+    hit = (disc > 0) & (b < 0)
+    t = -b - np.sqrt(np.maximum(disc, 0))
+    cos_inc = -np.einsum("hwc,hwc->hw", rays, o + t[..., None] * rays) / EARTH_RADIUS
+    closest = np.linalg.norm(o + np.maximum(-b, 0)[..., None] * rays, axis=-1) - EARTH_RADIUS
+    exact = np.where(hit, cos_inc < srv.GRAZING_COS, closest < srv.GRAZING_MISS_M)
+    grown = F.max_pool2d(torch.as_tensor(exact, dtype=torch.float32)[None, None], 3, 1, 1)
+    got = mask.cpu().numpy()
+    assert exact.any() and not (exact & ~got).any()
+    assert (got & ~(grown[0, 0].numpy() > 0)).sum() <= 2  # (float32 at the band's edges)
+
+    one = session.render(cam, {**base, "supersample": 1})
+    two = session.render(cam, {**base, "supersample": 2})
+    mixed = session.render(cam, grazing)
+    assert torch.equal(mixed[mask], two[mask]) and torch.equal(mixed[~mask], one[~mask])
+    assert not torch.equal(one[mask], two[mask])
+    assert torch.equal(session.render(cam, {**grazing, "supersample_where": "all"}), two)
+    with pytest.raises(ValueError, match="supersample_where"):
+        session.render(cam, {**grazing, "supersample_where": "edges"})
+    down = {**base, "camera": {**camera, "world_from_camera": POSE.tolist()}}
+    assert session._grazing(session.camera(down)) is None
+    assert torch.equal(session.render(session.camera(down), {**grazing, **down}),
+                       session.render(session.camera(down), {**down, "supersample": 1}))
+
+    assert mask[6:20, 14:35].any() and not mask[6:20, 14:35].all()  # (the target across both)
+
+    def run(session):
+        frames, left_out = [], 0
+        for i, shift in enumerate([0, 2, 5, None, 1, 0]):
+            req = {**grazing, "k_rgb": [0.5, 0.6, 0.7], "gain": 2.0, "sequence": "s",
+                   "dt": 0.1 if i else 0.0, "reply": "raw", "earth": f"e{i}"}  # fmt: skip
+            session.earth({**grazing, "id": f"e{i}", "sequence": "s"})
+            left_out += session.earths[f"e{i}"][3][0] is not None
+            if shift is None:
+                answer, rgb = session.compose({**req, "bbox": [0, 0, 0, 0]}, None)
+            else:
+                rgba = np.zeros((height, width, 4), np.float32)
+                rgba[6:20, 14 + shift:30 + shift] = [0.5, 0.25, 0.75, 1.0]
+                answer, rgb = session.compose({**req, "shape": [height, width, 4],
+                                               "dtype": "float32"},
+                                              bytearray(rgba.tobytes()))  # fmt: skip
+            assert answer["earth_reused"]
+            frames.append(np.array(rgb))
+        return frames, left_out
+
+    full, none = run(Session(r, skip_hidden=False))
+    behind, left_out = run(Session(r, hide_margin=1))
+    assert none == 0 and left_out >= 4  # (after a frame with a target)
+    assert all(np.array_equal(a, b) for a, b in zip(full, behind, strict=True))
+
+
 def test_a_file_the_server_cannot_write_is_an_error_at_close(tmp_path):
     server = start(tmp_path)
     blocked = tmp_path / "not-a-folder"

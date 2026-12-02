@@ -462,8 +462,16 @@ and the limb in steps that change from frame to frame in a video. At scale 1 the
 leaves out the rays behind the opaque part of the target's frame before (eroded by 2 pixels)
 and the composition traces those the new frame shows: the same frame to the bit, and with a
 target covering a quarter of a 1080p view, 44 → 30 ms median a step under a synthetic full
-load on the GPU (19.5 → 15–17 ms alone). A 1080p composition takes ~0.21 s at 0.5
-and ~0.44 s at 1. In a Python with PyTorch the same is `EarthRenderer.render(camera, utc,
+load on the GPU (19.5 → 15–17 ms alone). `--compose-supersample 2
+--compose-supersample-where grazing` spends the 2 × 2 rays only where the Earth is seen grazing
+(the ground's incidence cosine under 0.3, or the rays passing within 10 km over it: near the
+limb, where one ray a pixel aliases the ground squeezed into few pixels and the limb's edge) and
+one ray elsewhere: those pixels as 2 × 2 everywhere to the bit, the others as 1 ray. With
+Jason-3 at 20–30 m at 30 steps a second, 1080p, `--preset iterate`, a pass with the limb across
+the frame (23 % of its pixels supersampled) 68 → 45 ms a step, against 2 × 2 everywhere 45.4 dB
+(1 ray: 34.9 dB), at most 76 levels of 255 away (126) and a quarter of 1 ray's flicker; with no
+limb in view it is 1 ray (by day 93 → 31 ms, 49.4 dB, at most 52 levels away). A 1080p
+composition takes ~0.21 s at 0.5 and ~0.44 s at 1. In a Python with PyTorch the same is `EarthRenderer.render(camera, utc,
 scale=0.5)` and `composite_hdr`, with `Camera.from_usd(world_from_camera, K, width, height,
 world_to_ecef)`.
 

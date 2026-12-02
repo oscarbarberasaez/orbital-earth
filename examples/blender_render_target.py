@@ -169,6 +169,11 @@ parser.add_argument("--compose-scale", type=float, default=1.0,
 parser.add_argument("--compose-supersample", type=int, default=1,
                     help="the composed Earth's rays a pixel side (2 with --compose-scale 1: "
                     "a video's quality, no blocks nor stair steps on the clouds near the limb)")
+parser.add_argument("--compose-supersample-where", choices=("all", "grazing"), default="all",
+                    help="where --compose-supersample's rays go: every pixel (all), or only "
+                    "where the Earth is seen grazing, near the limb (grazing: one ray elsewhere; "
+                    "1080p: 3 x faster with no limb in view, 1.5 x with it; see "
+                    "orbital_earth.server)")
 parser.add_argument("--compose-png", action="store_true",
                     help="the composed PNG written before the step is answered (its encoding, "
                     "~35 ms at 1080p, then on every step's time); by default the server writes "
@@ -1038,7 +1043,8 @@ for step in steps:
     if args.compose and server:  # rendered by the server while Blender renders
         earth = server.earth(step.world_from_camera, K, args.width, args.height, stage,
                              step.utc, scale=args.compose_scale,
-                             supersample=args.compose_supersample)  # fmt: skip
+                             supersample=args.compose_supersample,
+                             supersample_where=args.compose_supersample_where)  # fmt: skip
     point_sun(stage.sun(when))
     # the Earth's shadow: the sun lamp dimmed and reddened in the penumbra, off in the umbra
     shine = sunlight_approx(stage.origin, stage.axes @ stage.sun(when))
@@ -1081,6 +1087,7 @@ for step in steps:
             step.world_from_camera, K, args.width, args.height, stage, step.utc, rgba,
             k_rgb, args.output / "composed" / f"{step.name}.png", dt=dt,
             scale=args.compose_scale, supersample=args.compose_supersample, earth=earth,
+            supersample_where=args.compose_supersample_where,
             bbox=covered, premultiplied=True, reply="png" if args.compose_png else "none",
             profile=args.timing)  # fmt: skip
         answer["composed"] = composed["out"]

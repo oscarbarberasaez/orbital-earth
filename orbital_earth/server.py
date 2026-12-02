@@ -26,6 +26,13 @@ Requests ("op"):
   - "bbox": [x0, y0, x1, y1] (pixels, the ends excluded): the bytes are that box of the frame
     alone, the rest of the frame is the Earth (no bytes at all: the Earth alone);
   - "premultiplied": true when the colour is already multiplied by the alpha;
+  - "supersample_where": "all" (default: `supersample` x `supersample` rays in every pixel) or
+    "grazing": one ray a pixel, and `supersample` x `supersample` only where the Earth is seen
+    grazing (the ray's incidence cosine under GRAZING_COS, or passing over it lower than
+    GRAZING_MISS_M: near the limb, where one ray aliases the ground squeezed into few pixels
+    and the limb's edge), those pixels the same as with "all"; elsewhere one ray, whose
+    difference from 2 x 2 is small where the ground is seen from above (its texels larger
+    than the pixels). At scale 1 with the warp backend (else as "all"); also for "earth";
   - "earth": the id of an "earth" request sent before for the same camera, instant and rays:
     its render is used instead of rendering again (rendered here if it is missing or differs);
   - "reply": "png" (default), "raw" (the 8-bit RGB's bytes, rows top first: "shape") or
@@ -91,6 +98,10 @@ PROTOCOL = 2
 # compose (measured at 1080p under a full synthetic load, a target moving 3 px a step: the
 # step's median 29.4 ms at 0, 30.3 at 2, 33.5 at 8)
 HIDE_MARGIN = 2
+# "supersample_where": "grazing": the pixels supersampled, those whose ray meets the Earth at an
+# incidence whose cosine is under GRAZING_COS or passes it lower than GRAZING_MISS_M (m)
+GRAZING_COS = 0.3
+GRAZING_MISS_M = 10e3
 
 
 def local_path(path):
@@ -286,6 +297,7 @@ class Session:
         self.pinned = self.pinned_np = self.pinned_free = None
         self.rx = self.tx = None
         self.read_ms = 0.0  # the last request's bytes read (ms)
+        self._pixels = None  # (the camera's size and K, its pixels' rays): _grazing's
 
     # --- the channel ---------------------------------------------------------------------------
 
@@ -426,12 +438,111 @@ class Session:
     def earth_key(req):
         """What an Earth's render depends on in a request."""
         return (json.dumps(req["camera"], sort_keys=True), str(req["utc"]),
-                float(req.get("scale", 1.0)), int(req.get("supersample", 1)))  # fmt: skip
+                float(req.get("scale", 1.0)), int(req.get("supersample", 1)),
+                str(req.get("supersample_where", "all")))  # fmt: skip
 
     def render(self, camera, req):
+        if self._where(req) != "all":
+            one, _, merge = self._render_where(camera, req, None)
+            return merge(one)
         return self.renderer.render(camera, req["utc"], scale=float(req.get("scale", 1.0)),
                                     supersample=int(req.get("supersample", 1)),
                                     as_tensor=True)  # fmt: skip
+
+    def _where(self, req):
+        """Where a request's supersampling is spent: "all" (every pixel), or "grazing" (see the
+        module's docstring); "all" where the renderer cannot leave pixels out (scale < 1, a
+        backend other than warp: the same as asking for "all")."""
+        where = str(req.get("supersample_where", "all"))
+        if where not in ("all", "grazing"):
+            raise ValueError(f"unknown supersample_where {where!r} (all or grazing)")
+        if (where == "all" or int(req.get("supersample", 1)) <= 1
+                or float(req.get("scale", 1.0)) != 1.0
+                or getattr(self.renderer, "_fast", None) is None):  # fmt: skip
+            return "all"
+        return where
+
+    def _render_where(self, camera, req, hidden):
+        """The Earth with one ray a pixel, and `supersample` x `supersample` where the Earth is
+        seen grazing (`_grazing`): (the one-ray image, fill(need) for the supersampled pixels
+        `hidden` left out (as render_behind's), merge(image): the image with them in). Both
+        renders are launched without waiting for the GPU; the second not at all when no pixel
+        of the view is grazing."""
+        import torch
+
+        fine_mask = self._grazing(camera)
+        if fine_mask is None:  # (from above: the one ray everywhere)
+
+            def merge(image):
+                return image
+
+            merge.mask = None
+            one = self.renderer.render(camera, req["utc"], supersample=1, as_tensor=True)
+            return one, None, merge
+        # the one ray where the rays to come are not (0 there), then those
+        one, _ = self.renderer.render_behind(camera, req["utc"], fine_mask, supersample=1)
+        skip = ~fine_mask if hidden is None else ~fine_mask | hidden
+        ss = int(req.get("supersample", 1))
+        fine, later = self.renderer.render_behind(camera, req["utc"], skip, supersample=ss)
+        parts = {"fine": fine}
+
+        def fill(need):
+            if later is None or later(need & fine_mask):
+                return True
+            parts["fine"], _ = self.renderer.render_behind(camera, req["utc"], ~fine_mask,
+                                                           supersample=ss)  # fmt: skip
+            return True
+
+        def merge(image):
+            return torch.where(fine_mask[..., None], parts["fine"], image)
+
+        merge.mask = fine_mask
+        return one, fill, merge
+
+    def _grazing(self, camera):
+        """The pixels (H, W, bool, on the device) whose centre ray meets the Earth (the
+        renderer's ellipsoid) at an incidence whose cosine is under GRAZING_COS, or passes it
+        lower than GRAZING_MISS_M: where one ray a pixel aliases (the ground seen grazing is
+        squeezed into few pixels, the limb's edge), grown by a pixel; None when there is none
+        (the frame's corners, a pixel out, all within the cone about the nadir that holds
+        the rest: the whole frame then, the cone being convex)."""
+        import torch
+        import torch.nn.functional as F
+
+        from .constants import EARTH_RADIUS
+
+        # in the space where the ellipsoid is the sphere of EARTH_RADIUS (z scaled by the
+        # stretch) the incidence depends on the ray's angle nu from the nadir alone: the ray
+        # passes the centre at rho sin(nu), meets the sphere with cos(incidence) =
+        # sqrt(1 - (rho sin(nu) / R)^2): the pixels wanted are those with sin(nu) between
+        # sqrt(1 - GRAZING_COS^2) R / rho and (R + GRAZING_MISS_M) / rho (towards the nadir)
+        position, rotation = camera.in_ecef(None)
+        stretch = np.array([1.0, 1.0, float(getattr(self.renderer, "stretch", 1.0))])
+        origin = stretch * np.asarray(position, np.float64)
+        rho = float(np.linalg.norm(origin))
+        nadir = -origin / rho
+        sin_in = min(1.0, math.sqrt(1.0 - GRAZING_COS**2) * EARTH_RADIUS / rho)
+        sin_out = min(1.0, (EARTH_RADIUS + GRAZING_MISS_M) / rho)
+        cos_in, cos_out = math.sqrt(1.0 - sin_in**2), math.sqrt(1.0 - sin_out**2)
+        to_rays = np.diag(stretch) @ rotation @ np.linalg.inv(np.asarray(camera.K, np.float64))
+        w, h = camera.width, camera.height
+        corners = np.array([[-1.5, -1.5, 1.0], [w + 1.5, -1.5, 1.0], [-1.5, h + 1.5, 1.0],
+                            [w + 1.5, h + 1.5, 1.0]]) @ to_rays.T  # fmt: skip
+        corners /= np.linalg.norm(corners, axis=1, keepdims=True)
+        if (corners @ nadir > cos_in).all():
+            return None
+        dev = self.device
+        key = (w, h, np.asarray(camera.K, np.float64).tobytes())
+        if self._pixels is None or self._pixels[0] != key:  # the pixels' (u, v, 1)
+            v, u = torch.meshgrid(torch.arange(h, device=dev, dtype=torch.float32) + 0.5,
+                                  torch.arange(w, device=dev, dtype=torch.float32) + 0.5,
+                                  indexing="ij")  # fmt: skip
+            self._pixels = (key, torch.stack([u, v, torch.ones_like(u)], -1))
+        rays = self._pixels[1] @ torch.as_tensor(to_rays.T, dtype=torch.float32, device=dev)
+        cos_nu = (rays @ torch.as_tensor(nadir, dtype=torch.float32, device=dev)) / rays.norm(
+            dim=-1)
+        mask = (cos_nu <= cos_in) & (cos_nu > cos_out)
+        return F.max_pool2d(mask[None, None].to(torch.float16), 3, 1, 1)[0, 0] > 0
 
     def earth(self, req):
         stages = _Stages(bool(req.get("profile")), self.device)
@@ -440,14 +551,19 @@ class Session:
         marks = _Marks(self.device)
         camera = self.camera(req)
         hidden = self.hidden.get(req.get("sequence", "")) if self.skip_hidden else None
-        if (hidden is not None and float(req.get("scale", 1.0)) == 1.0
-                and tuple(hidden.shape) == (camera.height, camera.width)):  # fmt: skip
+        if hidden is not None and (float(req.get("scale", 1.0)) != 1.0
+                                   or tuple(hidden.shape) != (camera.height, camera.width)):
+            hidden = None  # fmt: skip
+        merge = None
+        if self._where(req) != "all":
+            earth, fill, merge = self._render_where(camera, req, hidden)
+        elif hidden is not None:
             earth, fill = self.renderer.render_behind(
                 camera, req["utc"], hidden, supersample=int(req.get("supersample", 1)))
         else:
             earth, fill = self.render(camera, req), None
         marks.end()
-        self.earths[name] = (self.earth_key(req), earth, marks, (hidden, fill))
+        self.earths[name] = (self.earth_key(req), earth, marks, (hidden, fill, merge))
         while len(self.earths) > self.keep_earths:
             self.earths.popitem(last=False)
         stages("render")
@@ -461,11 +577,11 @@ class Session:
 
         stages = _Stages(bool(req.get("profile")), self.device)
         camera = self.camera(req)
-        earth, reused, marks, (hidden, fill) = None, False, None, (None, None)
+        earth, reused, marks, (hidden, fill, merge) = None, False, None, (None, None, None)
         if req.get("earth") is not None:  # rendered ahead for this very view
             key, kept, marks, left_out = self.earths.pop(str(req["earth"]), (None,) * 4)
             if key == self.earth_key(req):
-                earth, reused, (hidden, fill) = kept, True, left_out
+                earth, reused, (hidden, fill, merge) = kept, True, left_out
                 if stages.on:
                     stages.extra.update(marks.waited())
             elif key is not None:
@@ -491,12 +607,18 @@ class Session:
         if rgba is not None and tuple(rgba.shape) != (y1 - y0, x1 - x0, 4):
             raise ValueError(f"the frame's shape {tuple(rgba.shape)} is not the bbox's "
                              f"{(y1 - y0, x1 - x0, 4)}")  # fmt: skip
-        if fill is not None:  # the pixels left out that this frame's target does not hide
+        if fill is not None and hidden is not None:  # the pixels left out that this frame's
+            # target does not hide
             need = hidden.clone()
             if rgba is not None and rgba.numel():
                 need[y0:y1, x0:x1] &= ~(rgba[..., 3] >= 1)
             if not fill(need):  # another view rendered since: this one again, whole
-                earth = self.render(camera, req)
+                earth, merge = self.render(camera, req), None
+        if merge is not None:  # (supersample_where: the supersampled pixels in)
+            if stages.on:
+                stages.extra["fine_pixels"] = (0.0 if merge.mask is None else
+                                               round(float(merge.mask.float().mean()), 4))
+            earth = merge(earth)
         stages("upload")
         # the engine's units into the renderer's, its exposure gain undone
         to_default = torch.as_tensor(
