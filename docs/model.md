@@ -333,7 +333,8 @@ A still's metering does not do for that: its rules switch where the terminator c
 image centre or the lit ground falls under 5 % of it (the night rule on, the cap on or off),
 and along an orbit its white jumped by up to 4.6 EV from one frame to the next (8 EV for the
 ground-only metering of `render_orbit.py`), the image going black or burnt in one frame. The
-live metering is instead one continuous function of the ground (the target left out):
+live metering is instead one continuous function of the ground, of the air seen beyond it
+and of the target:
 
 - the ground's median at mid-grey, with its brightest 3 % below twice the white (as offline);
 - by day, a band around the sunlit Earth's exposure for the *mean* Sun cosine over the ground
@@ -342,18 +343,31 @@ live metering is instead one continuous function of the ground (the target left 
   "breathe" with the clouds and the framing); the band fades out with the Sun's cosine as the
   still's cap does;
 - the night floor of 2e-6 and the dusk's *t*^1.3, as offline;
-- the target kept below its 99th percentile at 0.8 of the white where the ground is dark, a
-  term given up by 8 EV × (day-ness)² as the ground lights up (a sunlit target is not burnt over
-  the night Earth; by day the Earth sets the exposure, as in the offline plan).
+- the brightest 0.5 % of the Earth and its air (the rays through the atmosphere that miss the
+  ground: the limb's glow) below twice the white, up to the top of the day's band at the lowest
+  Sun, a bound that falls to the band's bottom as the band fades in (so by day the band alone
+  sets the exposure). Before an orbital dawn the arc of the air lit beyond the limb is already
+  as bright as the day while the ground below is night: it closes the exposure step by step as
+  it brightens (the night ground fades out behind it, the arc is not burnt), and the ground
+  then brightens into that exposure; a dusk is the same backwards;
+- a target brighter than that (its 99th percentile at 0.8 of the white) closes the exposure by
+  its share of the Earth seen, all the way at a quarter of it or more (or with no Earth seen),
+  as a camera's average metering counts it by its area, and only where the band has not faded
+  in. A small satellite in front of the Earth then burns for the twilight (about as much as by
+  day) rather than the Earth going dark when the Sun reaches it; a close one is exposed for.
 
-The exposure (log2 of the white) follows it with a time constant of max(`lag`, `lag_steps` × dt):
-a camera's 0.3 s at 30 steps a second, and 6 steps (2 as it rises, so a dawn is not burnt for
+So through a dawn the white only rises: the night, the arc on a black Earth, then the ground
+lighting up into the day's exposure, never dark and bright again (a dusk the other way). The
+exposure (log2 of the white) follows it with a time constant of max(`lag`, `lag_steps` × dt): a
+camera's 0.3 s at 30 steps a second, and 6 steps (2 as it rises, so a dawn is not burnt for
 long) in a time-lapse whose steps are seconds apart, where a lag of 0.3 s alone followed every
-frame's content. Along the same orbit the largest change of the metering between frames is
-0.2–0.3 EV, and dawn and dusk are a smooth fade. What remains is inherent to not knowing the
-future: in the twilight the exposure dips and rises by 3–4 EV over a few hundred time-lapse
-frames as the target's term fades out. `"exposure": "frame"` keeps the still's metering with the
-lag alone (the behaviour before).
+frame's content. Along the same orbit the largest change of the white between frames is
+0.12 EV, at 30 steps a second 0.005 EV, the two within 0.15 EV of each other. What remains is
+inherent to not knowing the future: the moonlit night ground, visible at the night's white,
+fades out as the arc brightens and comes back as it sets (the image's mean before and after
+the arc's stretch is higher than during it), and the arc's stretch is long at dusk (the dusk's
+arc dims for ~4 minutes of orbit). `"exposure": "frame"` keeps the still's metering with the lag
+alone (the behaviour before the live metering).
 
 These constants were fitted on the geometries of International Space Station photographs:
 desert, sea, overcast and twilight scenes. The automatic exposure is a convenience, an aesthetic
