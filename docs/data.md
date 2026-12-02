@@ -61,6 +61,10 @@ Notes:
   the previous day's west of it), so each longitude shows the pass nearest the render and the
   jump falls on the night side (`seams.day_seam`). For a render at 22:20 UTC on the date: the
   next day east of 47.5° E, ~170 MB a satellite.
+  The jump stays at that longitude while the Sun goes on (15° an hour): it is in the dark from
+  ~7.5 h before the instant to ~4.5 h after it (the equator), and by day outside that span. For
+  a simulation that lasts hours, build the product for the instant 1.5 h after its middle; one
+  product covers ~12 h at most.
 - CelesTrak serves current elements. The ground tracks of these sun-synchronous satellites hold
   to a few km over weeks, so recent elements serve for a date a few weeks back. For older dates,
   use elements of that epoch.
