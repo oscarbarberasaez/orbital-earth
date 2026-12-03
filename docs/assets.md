@@ -246,6 +246,15 @@ stage's time (ms) to the answers.
   in sunlight and 36.7 dB in eclipse from `production`'s.
 - `--preset production`, for the images you keep: Cycles, 128 samples, OptiX's denoiser on an
   OptiX GPU, the whole frame, the exact Earth: ~0.27 s a step on the same sequence.
+- `--preset production_v2`, for a video to keep: `iterate`'s render with the composed Earth's
+  2 x 2 rays in every pixel (`--compose-supersample 2`) and the whole Earth in view at the
+  tiles' resolution (`--server-tiled-px 7168 --server-vram 13`: a patch of 31.5° instead of
+  18°, the server's GPU memory from 6 to 10.4 GB). With one ray a pixel the clouds finer than
+  the pixel flicker as the camera moves, and beyond the 18° patch the global layer (2.6 km) and
+  the end of the cirrus veil show. On 24 steps of an approach at 1340 km (1080p, a camera of
+  40°, RTX 5080), against 8 x 8 rays: the flicker (the second difference in time of the
+  difference to the reference, 8-bit levels) from 6.4 with `--compose-supersample 2
+  --compose-supersample-where grazing` to 1.7, and the server's step from 73 to 69 ms.
 
 What each setting trades:
 

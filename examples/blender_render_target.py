@@ -50,7 +50,9 @@ composed PNG behind its answer (complete when it appears, all of them before the
 world's image in place as soon as the server has made it, after the step's answer (before the
 next step arrives); Cycles' next render rebuilds the world's importance map, kept at 256 x 128
 (~5 ms; AUTOMATIC's 4096 x 2048 took ~0.13-0.2 s). --earth-quality realtime asks the server for
-its approximate Earth. --timing adds each stage's time to the answers.
+its approximate Earth. --timing adds each stage's time to the answers. --preset production_v2:
+iterate's render with the composed Earth of a video to keep (2 x 2 rays in every pixel and the
+tiles' resolution over the whole Earth in view; the server takes 13 GB of GPU memory).
 
 Cycles denoises with OptiX's denoiser where there is an OptiX GPU (NVIDIA's; --denoiser oidn:
 OpenImageDenoise, ~50 ms slower at 1080p, nearly the same image: 48-55 dB apart at 32 samples),
@@ -155,6 +157,11 @@ parser.add_argument("--server-python", default="python3",
 parser.add_argument("--server-vram", type=float, default=8.0,
                     help="the GPU memory the server may take (GB): the rest stays the engine's "
                     "(without a bound it takes what is free and the engine falls back slowly)")
+parser.add_argument("--server-tiled-px", type=int, default=None,
+                    help="the side (texels) of the server's full-resolution patch of --tiles "
+                    "(default: the largest of 4096, 3072, 2048, 1024 that fits --server-vram; "
+                    "7168: the whole Earth a camera in low orbit sees at the tiles' "
+                    "resolution, with --server-vram 13)")
 parser.add_argument("--earth-quality", choices=("exact", "realtime"), default="exact",
                     help="the server's estimator of the Earth (its warp backend): exact, or "
                     "realtime (approximations, for video)")
@@ -209,11 +216,21 @@ PRESETS = {"iterate": {"engine": "eevee", "samples": 4, "render_box": True,
            "production": {"engine": "cycles", "samples": 128, "denoiser": "optix",
                           "render_box": False, "render_scale": 1.0,
                           "earth_quality": "exact"}}  # fmt: skip
+# iterate's render with the Earth of a video to keep: 2 x 2 rays in every pixel (one ray a pixel
+# reads clouds finer than the pixel as they come: they flicker as the camera moves) and the
+# whole Earth in view from the tiles (a 31.5 deg patch: no change of resolution in sight)
+PRESETS["production_v2"] = dict(PRESETS["iterate"], compose_supersample=2,
+                                compose_supersample_where="all", server_tiled_px=7168,
+                                server_vram=13.0)  # fmt: skip
 parser.add_argument("--preset", choices=PRESETS, default="iterate",
                     help="iterate (the default, the reference configuration): fast, approximate "
                     "(EEVEE drawn off screen, 4 samples, the target's box alone, the server's "
                     "realtime Earth); production: Cycles, 128 samples, OptiX's denoiser, the "
-                    "whole frame, the exact Earth. See above")
+                    "whole frame, the exact Earth; production_v2: iterate's render with the "
+                    "composed Earth of a video to keep (--compose-supersample 2 in every "
+                    "pixel: small clouds do not flicker; --server-tiled-px 7168 "
+                    "--server-vram 13: the whole Earth in view at the tiles' resolution). "
+                    "See above")
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 preset = parser.parse_known_args(argv)[0].preset
 parser.set_defaults(**PRESETS[preset])
@@ -925,7 +942,8 @@ server, earth_light, maps, shown_map = None, None, None, None
 if args.globe:
     server = EarthServer.start(args.globe, args.server_python, vram=args.server_vram,
                                tiles=args.tiles if args.compose else None,
-                               quality=args.earth_quality)  # fmt: skip
+                               quality=args.earth_quality,
+                               tiled_px=args.server_tiled_px)  # fmt: skip
     maps = MapsAhead(server.environment_async)
     earth_light = EarthLightLoop(server.environment, args.output / "earthshine",
                                  args.environment_every, args.environment_width,

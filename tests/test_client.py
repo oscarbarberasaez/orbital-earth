@@ -287,6 +287,8 @@ def test_the_server_quality_is_passed_to_its_command_line_or_left_at_its_default
 
     plain = EarthServer.wsl_command("py", "/g", repo="/r", tiles="/t")
     assert plain[-1] == "cd /r && PYTHONPATH=/r py -m orbital_earth serve --globe /g --tiles /t"
+    large = EarthServer.wsl_command("py", "/g", repo="/r", tiles="/t", tiled_px=7168)
+    assert large[-1].endswith("--tiles /t --tiled-px 7168") and "--tiled-px" not in plain[-1]
     fast = EarthServer.wsl_command("py", "/g", repo="/r", quality="realtime")
     assert fast[-1].endswith("serve --globe /g --quality realtime")
     with pytest.raises(ValueError):

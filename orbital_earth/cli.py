@@ -410,8 +410,12 @@ def main(argv=None):
                    "can run, else torch (auto); or one of them")
     p.add_argument("--quality", choices=("exact", "realtime"), default="exact",
                    help="the warp backend's estimator: exact, or realtime (approximations)")
+    p.add_argument("--tiled-px", type=int, default=None,
+                   help="the side (texels) of the full-resolution patch assembled from --tiles "
+                   "(default: the largest of 4096, 3072, 2048, 1024 that fits --vram; 7168: "
+                   "31.5 deg, the whole Earth a camera in low orbit sees, with --vram 13)")
     p.set_defaults(func=lambda a: __import__("orbital_earth.server", fromlist=["serve"]).serve(
-        a.globe, a.patch, a.tiles, a.vram, a.backend, a.quality))
+        a.globe, a.patch, a.tiles, a.vram, a.backend, a.quality, a.tiled_px))
 
     a = parser.parse_args(argv)
     a.func(a)
