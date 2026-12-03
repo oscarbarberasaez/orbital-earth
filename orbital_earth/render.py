@@ -367,6 +367,12 @@ class EarthRenderer:
             drop_cuda_graphs()  # they hold the patch given up
             self.patch, self.tiled_box = patch, pending[0]
             self.tiled_pending = None
+            if self.device.type == "cuda":
+                # the patch given up back to the GPU, not kept in PyTorch's pool: an engine
+                # beside the server fell into shared memory (its steps 10 x slower) for as
+                # long as the pool held it
+                del patch, pending
+                torch.cuda.empty_cache()
             self._set_focus(need)
             return
         box = self._tiled_box_for(need)
