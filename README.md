@@ -356,6 +356,10 @@ Earth's 2 × 2 rays near the limb, `--compose-supersample 2 --compose-supersampl
 grazing`), `production` on a shorter sequence in sunlight. With the server on the PyTorch
 backend the three engines take 0.4–0.8 s a step (docs/assets.md, §5).
 
+For a video to keep, Blender's `--preset production_v2` is `iterate` with the composed Earth's
+2 × 2 rays in every pixel (small clouds do not flicker) and the whole Earth in view at the
+tiles' resolution (the server takes 13 GB of GPU memory): docs/assets.md, §4.
+
 [docs/assets.md](docs/assets.md) explains the steps and the closed loop, the stage, the
 cameras, the light's units and the earthshine per engine, how to bring in assets, the run
 contract for your own engine, composing in the loop or afterwards, and the pitfalls.

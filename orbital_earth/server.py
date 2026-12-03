@@ -130,9 +130,11 @@ def local_path(path):
     return path
 
 
-def serve(globe, patch=None, tiles=None, vram=None, backend="auto", quality="exact"):
+def serve(globe, patch=None, tiles=None, vram=None, backend="auto", quality="exact",
+          tiled_px=None):
     """Serve the requests of standard input. `backend`: the renderer's (EarthRenderer; by
-    default the warp kernel where it can run, else PyTorch); `quality`: the warp backend's."""
+    default the warp kernel where it can run, else PyTorch); `quality`: the warp backend's;
+    `tiled_px`: the side of the patch assembled from `tiles` (EarthRenderer's)."""
     from .render import EarthRenderer
 
     reply_to = sys.stdout.buffer
@@ -140,7 +142,7 @@ def serve(globe, patch=None, tiles=None, vram=None, backend="auto", quality="exa
     sys.stdout = sys.stderr  # the protocol alone on the standard output
     renderer = EarthRenderer(local_path(globe), patch and local_path(patch),
                              tiles=tiles and local_path(tiles), vram_gb=vram, backend=backend,
-                             quality=quality)  # fmt: skip
+                             quality=quality, tiled_px=tiled_px)  # fmt: skip
     print(f"orbital-earth server: {renderer.backend} backend", file=sys.stderr, flush=True)
     Session(renderer).run(requests, reply_to)
 
