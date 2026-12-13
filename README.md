@@ -22,9 +22,10 @@ Its parts:
 
 The renderer works in absolute radiometric units tied to the light of your scene, so the Earth
 and the rendered object share one exposure. On an RTX 5080 it renders a 1080p view in
-~0.25 s with PyTorch, and in ~20 ms with its optional NVIDIA Warp kernel (a video at 30–40 fps;
-behind a satellite rendered in Blender, MuJoCo or Isaac Sim, 20–50 ms a composed 1080p step),
-within a GPU memory budget you choose.
+~0.25 s with PyTorch, and in ~20 ms with its optional NVIDIA Warp kernel, within a GPU memory
+budget you choose. Behind an engine's satellite, the configuration to start from and its
+measured rate (a reference taken at commit 95bf87b, not a measurement of later versions):
+[Choosing a preset](docs/assets.md#choosing-a-preset).
 
 [![A whole low orbit in one minute](docs/images/orbit_poster.jpg)](docs/media/orbit_1min_1080p60.mp4)
 
@@ -75,24 +76,30 @@ Python 3.10+ with PyTorch, CUDA strongly recommended. The renderer plans its GPU
 a budget (see GPU memory and speed): ~6 GB at full quality for the global product and a
 51 Mpx patch, down to ~2.5 GB (~0.8 GB without the patch).
 
-    # with uv
-    uv venv && uv pip install -e ".[data]"
+    # a ready-made product on an NVIDIA GPU: the renderer and its warp kernel
+    uv venv && uv pip install -e ".[fast]"
+    # without an NVIDIA GPU: the package alone (PyTorch; on the CPU much slower, the exact Earth)
+    uv venv && uv pip install -e .
+    # to build the products yourself (Data, below): add the data extra
+    uv pip install -e ".[data,fast]"        # or ".[data]" without an NVIDIA GPU
     # or with pip, e.g. in Isaac Sim's Python (torch, numpy and OpenCV are already there)
     python -m pip install -e . --no-deps
 
-The `data` extra (scipy, sgp4) is only needed to build the products (seam merging). With
-Triton installed (Linux) the long elementwise chains are compiled into fused kernels;
-otherwise they run eagerly (`ORBITAL_EARTH_COMPILE=0|1` forces it).
-
-The `fast` extra (NVIDIA Warp, `warp-lang`) adds the warp backend, a single GPU kernel per
-frame on an NVIDIA GPU (see Backends and quality tiers):
-
-    uv pip install -e ".[fast]"      # or: python -m pip install warp-lang
+The package alone renders a ready-made product and serves the engines (`orbital-earth serve`):
+on the CPU, without Warp, SciPy, sgp4, ecCodes or h5py, `render` and `serve` start on the
+global product alone, with no tiled product. The `data` extra (scipy, sgp4, eccodes, h5py) is
+needed only to build the products. The `fast` extra (NVIDIA Warp, `warp-lang`; or
+`python -m pip install warp-lang`) adds the warp backend, a single GPU kernel per frame on an
+NVIDIA GPU (see Backends and quality tiers); install it in the Python that runs
+`orbital-earth serve` for the engines. PyTorch's wheels on PyPI for Windows have no CUDA:
+there, install PyTorch's CUDA build first (pytorch.org). With Triton installed (Linux) the
+PyTorch backend's long elementwise chains are compiled into fused kernels; otherwise they run
+eagerly (`ORBITAL_EARTH_COMPILE=0|1` forces it).
 
 ## Quick start with a ready-made product
 
-To see a first image without downloading or building the data, take the global product of
-2026-09-22 (~2.6 km, built with `globe --at 2026-09-22T22:20:00Z`) from the
+To see a first image without downloading or building the data (no extra needed), take the
+global product of 2026-09-22 (~2.6 km, built with `globe --at 2026-09-22T22:20:00Z`) from the
 [release](https://github.com/oscarbarberasaez/orbital-earth/releases/tag/v1.0.0):
 
     curl -LO https://github.com/oscarbarberasaez/orbital-earth/releases/download/v1.0.0/globe-2026-09-22.zip
@@ -179,8 +186,10 @@ as a resumable sequence of frames and a video. Its exposure is planned over the 
 (no lag at a dusk or a dawn, a twilight darker than the day, the night held for the city
 lights: [docs/model.md](docs/model.md#camera-look)).
 
-    # a whole orbit in a minute, 1080p 60 fps (the video above: ~40 min on an RTX 5080)
+    # a whole orbit in a minute, 1080p, played at 60 fps (the video above: ~40 min on an RTX 5080)
     python examples/render_orbit.py --globe D:/earth/globe-2026-09-22 --tiles D:/earth/tiles-2026-09-22 --output runs/orbit --frames 3600 --fps 60
+    # the same with the warp kernel's realtime tier (the `fast` extra; see GPU memory and speed)
+    python examples/render_orbit.py ... --renderer fast --quality realtime
     # 30 s at the real speed (7.66 km/s), 4K
     python examples/render_orbit.py ... --width 3840 --height 2160 --frames 1800 --fps 60 --step-s 0.0166667 --offset-s 680 --scale 0.5
 
@@ -188,8 +197,9 @@ Its options: `--renderer exact` (default: the PyTorch renderer) or `fast` (the w
 `orbital_earth.fast`; with `--quality exact` or `realtime`); `--images jpg|png|none` (the
 frames saved one by one, so that an interrupted run resumes; `none`: only the video);
 `--video stream|end|none` (`stream`: encoded by ffmpeg in segments while the next frames
-render; `end`: from the saved images once they are all there); `--encoder libx264` (default)
-or NVIDIA's `h264_nvenc` / `hevc_nvenc`, much lighter on the CPU. On the tiled product the fast
+render; `end`: from the saved images once they are all there); `--encoder libx264` (default,
+with `--crf` and `--x264-preset`, formerly `--preset`, still accepted) or NVIDIA's `h264_nvenc` /
+`hevc_nvenc`, much lighter on the CPU. On the tiled product the fast
 renderer assembles the next full-resolution patch in a thread while it draws the current one,
 so a patch change does not stop the video.
 
@@ -197,7 +207,8 @@ so a patch change does not stop the video.
 camera: the target flies that orbit nadir-pointing, the camera flies around it (70 deg) while
 closing in from 12 to 5 m, Blender renders it with the Earth composed in the loop, and ffmpeg
 makes the video (resumable; only the composed frames kept, ~1 MB each; the shot, the framing
-and the provenance in its docstring):
+and the provenance in its docstring; its settings, neither `iterate` nor `production`:
+[Choosing a preset](docs/assets.md#choosing-a-preset)):
 
     python examples/orbit_target_video.py --output runs/orbit-target --asset my_sat.blend --asset-rotation -90 0 -90 --globe ~/earth/globe --tiles ~/earth/tiles --server-python ~/venv/bin/python --video videos/orbit-target.mp4
 
@@ -241,7 +252,9 @@ auto|torch|warp` (default `auto`) and `--quality exact|realtime` (default `exact
 `orbital-earth environment` and `environments` take `--backend`. From Python,
 `EarthServer.start(..., quality="realtime")` (and `EarthServer.wsl_command`) start the server
 with that quality; without it, the server's default. The engines' examples start
-`orbital-earth serve` with these defaults: on the warp backend where it can run.
+`orbital-earth serve` with these defaults: on the warp backend where it can run, else on
+PyTorch, where the realtime Earth they ask for becomes the exact one (how to tell which ran:
+[Choosing a preset](docs/assets.md#choosing-a-preset)).
 
 ### GPU memory and speed
 
@@ -287,7 +300,8 @@ Triton) the PyTorch backend runs eagerly: slower, with no compilation.
 
 A video, `examples/render_orbit.py` at 1920 x 1080 on the tiled product: 300 frames a 3.1 s
 step apart, from the day over North America through the dusk to the night over the Atlantic,
-9 to 24 patches assembled on the way, end to end (render, exposure, copy back, the JPEGs saved):
+9 to 24 patches assembled on the way, end to end (render, exposure, copy back, the JPEGs saved;
+the frames per second sustained over the clip, the Earth alone, not the speed it plays at):
 
 | renderer | frames per second | median frame | p95 | worst frame |
 |---|---|---|---|---|
@@ -313,10 +327,15 @@ servicer's camera; `orbital_earth/steps.py`), and the engine renders that state.
 engine does it, in the target's LVLH frame of the step:
 
 - `examples/blender_render_target.py` (Cycles): your asset in any format Blender imports
-  (`--asset model.glb`), the Earth's light as the world shader;
+  (`--asset model.glb`), the Earth's light as the world shader; several vehicles in one scene
+  (a formation, a crossing), each hiding and shadowing the others:
+  [docs/blender-multisatellite.md](docs/blender-multisatellite.md);
 - `examples/mujoco_render_target.py`: your MJCF or mesh (`--asset model.xml`), depth as ground
-  truth;
-- `examples/isaac_render_target.py` (RTX): a USD target (`--target-usd`).
+  truth; several vehicles from the built-in satellite, `.obj`/`.stl` meshes or MJCF files, with
+  a label for each (`--ids`): [docs/multisatellite.md](docs/multisatellite.md);
+- `examples/isaac_render_target.py` (RTX): a USD target (`--target-usd`); several vehicles from
+  the built-in satellite, USD files or URIs, checked with pxr on the CPU but not yet rendered
+  with RTX: [docs/isaac-multisatellite.md](docs/isaac-multisatellite.md).
 
 With `--steps -` an engine reads the steps on its standard input as the simulation writes them
 and answers each with the paths of what it rendered, so the simulation can run it in its loop
@@ -339,26 +358,22 @@ python examples/closed_loop.py --output runs/loop -- python examples/mujoco_rend
 python examples/compose.py --run runs/mujoco --globe D:/earth/globe-2026-09-22 --tiles D:/earth/tiles-2026-09-22 --video 25
 ```
 
-**The reference configuration is `--preset iterate`**, the default of the three examples,
-with `--compose --drop-raw --tiles <tiles>` and the server on the warp backend (the `fast`
-extra). It is the one to start from and the one the speeds below are measured with; every
-setting of it can still be given on its own.
+**Where to start: `--preset iterate`**, the default of the three examples (developing,
+iterating, closed loops), at `--width 1920 --height 1080` (the examples default to 1280 x 720),
+with `--compose --compose-scale 1 --drop-raw`, `--tiles <tiles>` (optional: without it the
+ground is the global layer's ~2.6 km) and the server on the warp backend (the `fast` extra in
+its Python). For results and videos to keep, Blender's `--preset production`: `iterate`'s
+render with the Earth stable from frame to frame (2 × 2 rays in every pixel and, with
+`--tiles`, the whole Earth in view at the tiles' resolution, within `--server-vram 13`); it
+needs `--compose`. The exact Earth is an option of its own (`--earth-quality exact`, the three
+engines), and Cycles at 128 samples in Blender too (`--engine cycles --samples 128
+--no-render-box`).
 
-| | `--preset iterate` (the default, the reference) | a 1080p step | `--preset production` | a 1080p step |
-|---|---|---|---|---|
-| Blender | EEVEE drawn off screen, 4 samples, the target's box alone; the realtime Earth | 0.049 s | Cycles, 128 samples, OptiX's denoiser; the exact Earth | ~0.27 s |
-| Isaac Sim | 2 RTX subframes of 4 samples; the realtime Earth | 0.041 s | 16 RTX subframes; the exact Earth | 0.100 s |
-| MuJoCo | the realtime Earth | 0.024 s | the exact Earth | 0.028 s |
-
-Measured on an RTX 5080 at 1920 x 1080 with a model of Jason-3 and the Earth composed in the
-loop: `iterate` through a sunrise in orbit (851 steps, the median step; Blender with the
-Earth's 2 × 2 rays near the limb, `--compose-supersample 2 --compose-supersample-where
-grazing`), `production` on a shorter sequence in sunlight. With the server on the PyTorch
-backend the three engines take 0.4–0.8 s a step (docs/assets.md, §5).
-
-For a video to keep, Blender's `--preset production_v2` is `iterate` with the composed Earth's
-2 × 2 rays in every pixel (small clouds do not flicker) and the whole Earth in view at the
-tiles' resolution (the server takes 13 GB of GPU memory): docs/assets.md, §4.
+`examples/orbit_target_video.py` runs neither preset: its own fixed settings (Cycles at 64
+samples, the exact Earth). What each asks for, the measurements and their conditions, the
+commands at 1080p, what `--drop-raw` discards, how to tell whether the server fell back to
+PyTorch, and ffmpeg's libx264 for the videos: [docs/assets.md, Choosing a
+preset](docs/assets.md#choosing-a-preset).
 
 [docs/assets.md](docs/assets.md) explains the steps and the closed loop, the stage, the
 cameras, the light's units and the earthshine per engine, how to bring in assets, the run

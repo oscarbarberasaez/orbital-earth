@@ -86,12 +86,12 @@ def alpha_box(rgba):
 
 
 @pytest.mark.parametrize("options", [
-    ["--preset", "production", "--capture", "replicator", "--subframes", "4",
+    ["--spp", "1", "--earth-quality", "exact", "--capture", "replicator", "--subframes", "4",
      "--capture-steps", "1"],
-    ["--preset", "production", "--capture", "replicator", "--subframes", "1",
+    ["--spp", "1", "--earth-quality", "exact", "--capture", "replicator", "--subframes", "1",
      "--capture-steps", "auto"],
     [],
-    ["--preset", "production", "--subframes", "1"]],
+    ["--spp", "1", "--earth-quality", "exact", "--subframes", "1"]],
     ids=["replicator-4", "replicator-1", "iterate", "direct-1"])
 def test_each_capture_gives_the_steps_own_frame(tmp_path, options):
     """Replicator at 4 subframes, one update a capture, forced; at 1 (where DLSS's frame lagged

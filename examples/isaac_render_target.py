@@ -35,6 +35,10 @@ Run with Isaac Sim's Python (orbital_earth is imported from this repository):
 
     C:\\isaacsim\\python.bat examples\\isaac_render_target.py --output runs\\isaac-demo ^
         --globe ~/earth/globe-2026-09-22 --server-python ~/venv/bin/python --compose
+
+--preset iterate (the default, where to start); which settings for what, the commands at 1080p
+(--width 1920 --height 1080) and how to tell which renderer ran: docs/assets.md, Choosing a
+preset.
 """
 
 import argparse
@@ -48,20 +52,40 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+# the other vehicles (the steps' "objects"): isaac_vehicles, beside this file
+from isaac_vehicles import (  # noqa: E402
+    BUILTIN,
+    ErrorAnswer,
+    active_ids,
+    build_vehicles,
+    check_usd,
+    formation_box,
+    frame_lags,
+    frame_objects,
+    model_key,
+    object_plan,
+    pose_vehicles,
+    run_objects,
+    satellite,
+    satellite_materials,
+    shape_corners,
+)
+from orbital_earth.steps import ObjectRoster, Step, demo_steps, read_steps, reply  # noqa: E402
+
 # --preset: measured at 1080p on an RTX 5080 against 64 subframes with DLAA (docs/assets.md)
-PRESETS = {"iterate": {"subframes": 2, "spp": 4, "earth_quality": "realtime"},
-           "production": {"subframes": 16, "spp": 1, "earth_quality": "exact"}}
+PRESETS = {"iterate": {"subframes": 2, "spp": 4, "earth_quality": "realtime"}}
 
 parser = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--output", type=Path, required=True)
 parser.add_argument("--preset", choices=tuple(PRESETS), default="iterate",
-                    help="defaults for a use (any option given wins): iterate (the default, the "
-                    "reference configuration: " + ", ".join(f"--{k.replace('_', '-')} {v}"
+                    help="defaults for a use (any option given wins): iterate (the default, "
+                    "where to start: " + ", ".join(f"--{k.replace('_', '-')} {v}"
                                           for k, v in PRESETS["iterate"].items())
-                    + ", and --drop-raw with --compose) or production (the frames to keep: "
-                    + ", ".join(f"--{k.replace('_', '-')} {v}"
-                                for k, v in PRESETS["production"].items()) + ")")
+                    + ", and --drop-raw with --compose); production is the Blender "
+                    "example's alone. 16 subframes of 1 sample with the exact Earth: "
+                    "--subframes 16 --spp 1 --earth-quality exact (with --compose, "
+                    "--no-drop-raw keeps the raw RGBA)")
 parser.add_argument("--steps", help="the steps (JSON lines) to render: a file, or - (the "
                     "standard input); default: the examples' trajectory")
 parser.add_argument("--utc", default="2026-09-22T22:20:00Z", help="(examples' trajectory)")
@@ -136,8 +160,8 @@ parser.add_argument("--compose-png", action="store_true",
 parser.add_argument("--drop-raw", action=argparse.BooleanOptionalAction, default=None,
                     help="with --compose: no raw RGBA (.npy), run.json's entries alone and the "
                     "composed images (a video's frames); each step is answered without waiting "
-                    "for its files (all written before the run ends). Default: on with --preset "
-                    "iterate and --compose, else off")
+                    "for its files (all written before the run ends). Default: on with --compose "
+                    "(--preset iterate's), else off")
 parser.add_argument("--environment-raw", action=argparse.BooleanOptionalAction, default=True,
                     help="ask the server for each map's floats in its answer (default; the "
                     "texture is its file, used once written; a server that cannot sends none "
@@ -178,6 +202,23 @@ from concurrent.futures import ThreadPoolExecutor  # noqa: E402
 _steps_in = (io.TextIOWrapper(os.fdopen(os.dup(0), "rb"), encoding="utf-8")
              if args.steps == "-" else args.steps)  # fmt: skip
 _replies = io.TextIOWrapper(os.fdopen(os.dup(1), "wb"), encoding="utf-8", line_buffering=True)
+# from here an uncaught error is answered (a line `ORBITAL_EARTH_REPLY {"error": ...}`, which
+# orbital_earth.client.EngineSession raises), what was started is closed (the run's files, the
+# server, Kit) and the process ends with 1
+errors = ErrorAnswer(_replies).install()
+
+# the steps: the first, read before Kit starts (a wrong step or model costs no start), sets up
+# the scene: the target and every other vehicle of the run (its "objects": ObjectRoster)
+steps = (read_steps(_steps_in) if args.steps else
+         (Step.from_dict(d, i) for i, d in enumerate(demo_steps(
+             args.utc, args.lat, args.lon, seconds=args.seconds, fps=args.fps))))  # fmt: skip
+first = next(steps, None)
+if first is None:
+    raise ValueError("no steps: the first step sets up the scene")
+steps = itertools.chain([first], steps)
+roster = ObjectRoster(first)
+plan = object_plan(roster, args.target_usd)  # each one's model: "builtin" or a USD file
+target_model = model_key(None, args.target_usd)
 
 from isaacsim import SimulationApp  # noqa: E402
 
@@ -190,40 +231,21 @@ app = SimulationApp({"headless": True, "width": args.width, "height": args.heigh
                      "extra_args": ["--/app/hydraEngine/waitIdle=true",
                                     "--/app/updateOrder/checkForHydraRenderComplete=1000"]
                      if args.capture == "direct" else []})  # fmt: skip
+errors.app = app
 
 import carb  # noqa: E402
 import cv2  # noqa: E402
 import omni.kit.app  # noqa: E402
 import omni.replicator.core as rep  # noqa: E402
 import omni.usd  # noqa: E402
-from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdShade  # noqa: E402
+from pxr import Gf, Sdf, UsdGeom, UsdLux, UsdShade  # noqa: E402
 
 from orbital_earth.client import EarthLightLoop, EarthServer, covered_box  # noqa: E402
 from orbital_earth.eclipse import sunlight_approx  # noqa: E402
 from orbital_earth.frames import latlong_directions  # noqa: E402
 from orbital_earth.stage import RunWriter, look_at_gl, read_hdr  # noqa: E402
-from orbital_earth.steps import Step, demo_steps, read_steps, reply  # noqa: E402
 
-
-def material(stage, path, colour, roughness=0.6, metallic=0.0):
-    mat = UsdShade.Material.Define(stage, path)
-    shader = UsdShade.Shader.Define(stage, f"{path}/Surface")
-    shader.CreateIdAttr("UsdPreviewSurface")
-    shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*colour))
-    shader.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(roughness)
-    shader.CreateInput("metallic", Sdf.ValueTypeNames.Float).Set(metallic)
-    mat.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), "surface")
-    return mat
-
-
-def box(stage, path, size, translate, mat):
-    cube = UsdGeom.Cube.Define(stage, path)
-    cube.CreateSizeAttr(1.0)
-    xf = UsdGeom.Xformable(cube)
-    xf.AddTranslateOp().Set(Gf.Vec3d(*translate))
-    xf.AddScaleOp().Set(Gf.Vec3f(*size))
-    UsdShade.MaterialBindingAPI.Apply(cube.GetPrim()).Bind(mat)
-    return cube
+errors.install()  # again: Kit's start may have set a hook of its own
 
 
 def set_transform(prim, m):
@@ -449,12 +471,7 @@ UsdGeom.SetStageMetersPerUnit(stage, 1.0)
 UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
 UsdGeom.Xform.Define(stage, "/World")
 
-# the steps: the first sets up the scene and its calibrations
-steps = (read_steps(_steps_in) if args.steps else
-         (Step.from_dict(d, i) for i, d in enumerate(demo_steps(
-             args.utc, args.lat, args.lon, seconds=args.seconds, fps=args.fps))))  # fmt: skip
-first = next(steps)
-steps = itertools.chain([first], steps)
+# the first step sets up the scene and its calibrations
 stage0 = first.stage
 sun0 = stage0.sun(first.when)
 
@@ -467,19 +484,23 @@ light.CreateColorTemperatureAttr(5772.0)
 light.CreateColorAttr(Gf.Vec3f(1.0, 1.0, 1.0))
 set_transform(light.GetPrim(), facing(sun0))
 
+# the USD models checked before any is referenced (refused: no default prim, a reference to
+# it bringing nothing; a reset of the transform stack, which would not follow the pose; no
+# visible render geometry)
+for model in sorted(({e["model"] for e in plan} | {target_model}) - {BUILTIN}):
+    print(f"model {model}: {check_usd(model)}", flush=True)
 # the target: a box bus with two solar panels, or a given asset, under a prim that moves
-gold = material(stage, "/World/Looks/Gold", (0.72, 0.55, 0.25), roughness=0.4, metallic=0.6)
-panel = material(stage, "/World/Looks/Panel", (0.03, 0.05, 0.12), roughness=0.3)
-white = material(stage, "/World/Looks/White", (0.8, 0.8, 0.8), roughness=0.7)
+gold, panel, white = satellite_materials(stage, "/World/Looks")
 target = UsdGeom.Xform.Define(stage, "/World/Target")
-if args.target_usd:
-    UsdGeom.Xform.Define(stage, "/World/Target/Asset").GetPrim().GetReferences().AddReference(
-        args.target_usd)
+if args.target_usd:  # its child untyped: the file's default prim keeps its own type (a Mesh too)
+    stage.DefinePrim("/World/Target/Asset").GetReferences().AddReference(target_model)
 else:
-    box(stage, "/World/Target/Bus", (1.2, 1.2, 1.6), (0, 0, 0), gold)
-    box(stage, "/World/Target/PanelLeft", (3.0, 0.04, 1.0), (-2.2, 0, 0), panel)
-    box(stage, "/World/Target/PanelRight", (3.0, 0.04, 1.0), (2.2, 0, 0), panel)
-    box(stage, "/World/Target/Antenna", (0.5, 0.5, 0.1), (0, 0, 0.9), white)
+    satellite(stage, "/World/Target", gold, panel, white)
+# the other vehicles: instances of one prototype per model (the built-in satellite, a USD file),
+# hidden until the steps pose them (the calibrations and the frame-latency tests without them)
+vehicles = build_vehicles(
+    stage, plan, [first.object(oid).pose for oid in roster.ids],
+    builtin=lambda st, root: satellite(st, root, *satellite_materials(st, f"{root}/Looks")))
 
 # the calibration panel, far from the target's cameras: square to the Sun, albedo 0.5
 ALBEDO = 0.5
@@ -598,6 +619,7 @@ if args.globe:
     server = EarthServer.start(args.globe, args.server_python, vram=args.server_vram,
                                tiles=args.tiles if args.compose else None,
                                quality=args.earth_quality)  # fmt: skip
+    errors.closers.append(server.close)
     # the server's maps are in its units: in this light's, k_rgb / the server's per channel,
     # given by the dome's colour and intensity (the server's file is the texture as it is)
     dome_rgb = k_rgb / np.array(server.k_rgb, np.float64)
@@ -618,6 +640,7 @@ if args.globe:
     earth_light = EarthLightLoop(server.environment, textures, args.environment_every,
                                  args.environment_width, start=server.environment_async,
                                  prepare=dome_light, raw=args.environment_raw)  # fmt: skip
+    errors.closers.append(earth_light.close)
 
 
 def exposure_gain(sun, earth):
@@ -760,47 +783,37 @@ else:
     one = (stale is True if args.capture_steps == "auto"
            else args.capture_steps == "1")  # fmt: skip
     capture_steps = 1 if one else 2
-# with one update each frame is checked as well: the target's bounds projected for its step and
-# for the step before give how far its box should have moved since the last frame; a box that
-# stayed nearer the last frame's than where that move puts it lagged, and one more update is
-# taken (at 1 subframe with DLSS: ~1 frame in 7). The move, not the projected box itself: the
-# bounds' boxes enclose more than the silhouette, by an offset that changes little a step
-cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_,
-                                                    UsdGeom.Tokens.render])  # fmt: skip
-ranges = [cache.ComputeRelativeBound(p, target.GetPrim()).ComputeAlignedRange()
-          for p in Usd.PrimRange(target.GetPrim()) if p.IsA(UsdGeom.Gprim)]  # each shape's box
-ranges = [r for r in ranges if not r.IsEmpty()][:4096] or [
-    cache.ComputeUntransformedBound(target.GetPrim()).ComputeAlignedRange()]
-CORNERS = np.array([[x, y, z, 1.0] for r in ranges for x in (r.GetMin()[0], r.GetMax()[0])
-                    for y in (r.GetMin()[1], r.GetMax()[1])
-                    for z in (r.GetMin()[2], r.GetMax()[2])])  # fmt: skip
+# with one update each frame is checked as well: the bounds of the formation in view (the
+# target and the active vehicles) projected for its step and for the step before give how far
+# its box should have moved since the last frame; a box that stayed nearer the last frame's than
+# where that move puts it lagged, and one more update is taken (at 1 subframe with DLSS: ~1
+# frame in 7). The move, not the projected box itself: the bounds' boxes enclose more than the
+# silhouette, by an offset that changes little a step. The whole formation's: the alpha box
+# covers every vehicle drawn, so the target's alone would find lags that are not
+CORNERS = shape_corners(target.GetPrim())  # each shape's box, in the target's frame
 
 
-def projected_box(world_from_camera, target_pose):
-    """The box of the target's shapes' bounds in the image for a camera and pose (pixels,
-    clipped to the frame); None when a corner is behind the camera."""
-    p = (np.linalg.inv(world_from_camera) @ np.asarray(target_pose, float) @ CORNERS.T)[:3]
-    if (p[2] > -1e-3).any():  # the camera looks along its -Z
-        return None
-    u = K[0, 2] + K[0, 0] * p[0] / -p[2]
-    v = K[1, 2] - K[1, 1] * p[1] / -p[2]
-    return np.clip([u.min(), v.min(), u.max(), v.max()], 0,
-                   [args.width, args.height, args.width, args.height])  # fmt: skip
+def projected_box(world_from_camera, target_pose, poses=()):
+    """The box of the bounds of the target's shapes and of the active vehicles' (`poses`: each
+    vehicle's pose, None where hidden) in the image for a camera (pixels, clipped to the
+    frame; isaac_vehicles.formation_box); None when it cannot be told (a vehicle across the
+    camera's plane, none in view)."""
+    shapes = [(target_pose, CORNERS)] + [(p, v.corners) for v, p in zip(vehicles, poses,
+                                                                         strict=True)
+                                         if p is not None]  # fmt: skip
+    return formation_box(K, args.width, args.height, world_from_camera, shapes)
 
 
-def lagging(box, step, last):
+def lagging(box, step, poses, last):
     """Whether a frame's alpha box is still the last frame's: `last` is (its alpha box,
-    world_from_camera, target_pose) or None. False when the projected move is within 4 pixels
-    (nothing to tell apart), a box is empty or a corner is behind the camera."""
-    if last is None or box == (0, 0, 0, 0) or last[0] == (0, 0, 0, 0):
+    world_from_camera, target_pose, the vehicles' poses) or None. False when the projected move
+    is within 4 pixels (nothing to tell apart), a box is empty or cannot be told
+    (isaac_vehicles.frame_lags)."""
+    if last is None:
         return False
-    own = projected_box(step.world_from_camera, step.target_pose)
-    prev = projected_box(last[1], last[2])
-    if own is None or prev is None or np.abs(own - prev).max() <= 4:
-        return False
-    stayed = np.abs(np.subtract(box, last[0])).max()
-    moved = np.abs(np.subtract(box, np.add(last[0], own - prev))).max()
-    return bool(stayed < moved)
+    return frame_lags(box, last[0], projected_box(step.world_from_camera, step.target_pose,
+                                                  poses),
+                      projected_box(*last[1:]))  # fmt: skip
 
 
 if args.capture == "direct":
@@ -837,15 +850,21 @@ writer = RunWriter(args.output, args.width, args.height, K, stage0, engine="isaa
                                                            "trials": stale_trials}},
                           "raw_dropped": args.drop_raw,
                           "earth": {"quality": args.earth_quality,
-                                    "environment_raw": args.environment_raw}},
+                                    "environment_raw": args.environment_raw},
+                          **run_objects(roster, plan)},
                    background=True, arrays=not args.drop_raw)  # fmt: skip
+errors.closers.append(writer.close)  # (on an error: run.json with the frames finished)
 files = ThreadPoolExecutor(1)  # the frame's float32 copy and its writing, in order
+errors.closers.append(files.shutdown)
 # the first step's map is the check's, already on the dome
 earth_peak, map_path, last = (peak0, first_map, None) if earth_light else (0.0, None, None)
-shown = None  # the last frame taken: its alpha box, camera and pose
+shown = None  # the last frame taken: its alpha box, camera and poses
+errors.install()  # (again: in case Kit set a hook of its own during the calibrations)
 for step in steps:
     t0 = time.perf_counter()
     times = {}
+    errors.name = step.name  # (an error answered with the step's name)
+    poses = roster.poses(step)  # the other vehicles' (None: hidden); a new id is an error
     stage, when = step.stage, step.when
     earth = None
     if args.compose and server:  # rendered by the server while RTX renders
@@ -872,18 +891,19 @@ for step in steps:
             rep.orchestrator.step(rt_subframes=1, delta_time=0.0)
     set_transform(target.GetPrim(), step.target_pose)
     set_transform(main_cam.GetPrim(), step.world_from_camera)
+    pose_vehicles(vehicles, poses)
     t1 = time.perf_counter()
     rgba = take(hdr)
     box = frame_box(rgba)
     retakes = 0
-    lags = capture_steps == 1 and lagging(box, step, shown)
+    lags = capture_steps == 1 and lagging(box, step, poses, shown)
     while lags and retakes < 2:
         rgba = take(hdr, 1)  # the frame lagged: one more update
         box = frame_box(rgba)
         retakes += 1
-        lags = lagging(box, step, shown)
+        lags = lagging(box, step, poses, shown)
     # a frame still lagging is no reference for the next step's
-    shown = None if lags else (box, step.world_from_camera, step.target_pose)
+    shown = None if lags else (box, step.world_from_camera, step.target_pose, poses)
     t2 = time.perf_counter()
     x0, y0, x1, y1 = box
     part = on_cpu(rgba[y0:y1, x0:x1])  # what the server composes
@@ -898,10 +918,12 @@ for step in steps:
         sunlight_rgb=shine.round(6).tolist(), gain=gain, earthshine_peak=earth_peak,
         earthshine=str(map_path) if map_path else None,
         updates=(args.subframes + latency if args.capture == "direct" else capture_steps)
-        + retakes)  # fmt: skip
+        + retakes, **frame_objects(roster.ids, poses))  # fmt: skip
     answer = {"name": step.name,
               "rgba": None if args.drop_raw else str(args.output / f"{step.name}.npy"),
               "k_rgb": k_rgb.tolist(), "gain": gain, "sunlight_rgb": shine.round(6).tolist()}
+    if len(roster):  # the vehicles drawn besides the target
+        answer["objects"] = active_ids(roster.ids, poses)
     t3 = time.perf_counter()
     if args.compose and server:
         dt = (when - last).total_seconds() if last else 0.0
@@ -927,6 +949,7 @@ for step in steps:
         answer["timing"] = {k: round(v, 2) if isinstance(v, float) else v
                             for k, v in times.items()}  # fmt: skip
     reply(stream=_replies, **answer)
+    errors.name = None
     print(f"{step.name} {step.utc} sunlight {shine.round(3)} earthshine {earth_peak:.3g} gain "
           f"{gain:.3g} box {box}", flush=True)  # fmt: skip
 files.shutdown()  # the frames' entries all handed to the writer, then written

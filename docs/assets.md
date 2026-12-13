@@ -10,7 +10,10 @@ page covers:
 - the steps a simulation sends, and the closed loop;
 - the stage: the engine's world placed on the Earth;
 - lighting it in the units the Earth is rendered in, as the state changes;
-- getting your assets in;
+- getting your assets in (and several vehicles in one scene: Blender
+  [blender-multisatellite.md](blender-multisatellite.md), MuJoCo
+  [multisatellite.md](multisatellite.md), Isaac Sim
+  [isaac-multisatellite.md](isaac-multisatellite.md));
 - composing the result.
 
 ```
@@ -33,7 +36,157 @@ composed in the loop instead.
 | assets | glTF/GLB, OBJ, FBX, STL, USD, Alembic, .blend | MJCF (with its meshes), OBJ, STL | USD |
 | earthshine | world shader, exact (±0.4 %) | 7 lights + ambient fitted to each map (worst panel 8 %) | dome light (±2.5 %, RTX's diffuse; 8–14 % at sunset) |
 | output | linear float, EXR | 8 bits, linear (a gain per frame in the shadow) + depth | half float, `HdrColor` (a gain per frame in the shadow) |
-| time per 1080p step, the Earth composed in the loop, reference configuration (RTX 5080, see §5) | 0.049 s (`--preset iterate`) | 0.024 s (`--preset iterate`) | 0.041 s (`--preset iterate`) |
+| presets (which to use: [Choosing a preset](#choosing-a-preset)) | `iterate` (default), `production` | `iterate` | `iterate` |
+
+## Choosing a preset
+
+**Where to start.** `--preset iterate`, the default: one configuration for the three engines,
+for developing, iterating and closed loops (fast; the server within the examples' default
+`--server-vram` of 8 GB of GPU memory), the one to start from and the one measured below:
+
+1. **Install** orbital-earth with the `fast` extra in the Python that runs the server
+   (`--server-python`): `uv pip install -e ".[fast]"` (README, Installation). The `fast` extra
+   is NVIDIA Warp, the server's warp backend. Without an NVIDIA GPU, install the package alone
+   (`uv pip install -e .`): the server then renders on PyTorch (on the CPU without CUDA), much
+   slower, and always the exact Earth. The `data` extra is needed only to build products
+   yourself (`".[data,fast]"`). Blender's and MuJoCo's own Python need only NumPy (the examples
+   import orbital-earth from the checkout), and MuJoCo's also `mujoco` (`python -m pip install
+   mujoco`); Isaac Sim's: README, Installation.
+2. **The products.** The global product (the release's, or `orbital-earth globe`) is enough to
+   run. The tiled product (`orbital-earth tiles`, 18 GB) is optional and separate: the global
+   product and the release do not include it. Without `--tiles` the ground is the global
+   layer's ~2.6 km; with it, the imagery's ~490 m.
+3. **Run** the engine with `--preset iterate` (the default), `--width 1920 --height 1080` (the
+   examples default to 1280 x 720), `--compose --compose-scale 1` (the Earth in the loop, one
+   ray a pixel: the default scale), `--tiles` and `--drop-raw` (the commands below).
+4. **Check** that the server ran on Warp (What actually ran, below).
+
+The presets and the settings beyond them (every option a preset sets can still be given on its
+own, and wins; the settings that are not a preset are options alone):
+
+| configuration | use it for | the engine renders | the Earth asked of the server |
+|---|---|---|---|
+| `--preset iterate`, the default (all three engines) | where to start: developing, iterating, closed loops | Blender: EEVEE drawn off screen, 4 samples, the target's box alone. Isaac Sim: 2 RTX subframes of 4 samples, `--drop-raw` with `--compose`. MuJoCo: the same render whatever the Earth | the realtime Earth (`--earth-quality realtime`), one ray a pixel, the server's default tiled patch (the largest of 4096, 3072, 2048 or 1024 texels within `--server-vram`, default 8 GB; 18° at 4096) |
+| Blender: `iterate` with `--compose-supersample 2 --compose-supersample-where grazing` | iterating with the limb in view | as `iterate` | as `iterate`, with 2 × 2 rays where the Earth is seen grazing (near the limb), one ray elsewhere (§5) |
+| Blender: `--preset production` | results and videos to keep, the Earth stable from frame to frame (needs `--compose`, and `--tiles` for the patch) | as `iterate` | the realtime Earth with 2 × 2 rays in every pixel (`--compose-supersample 2`) and, with `--tiles`, the whole Earth in view at the tiles' resolution (`--server-tiled-px 7168`: a patch of 31.5° instead of 18°; `--server-vram 13`) |
+| options, not a preset: Blender `--engine cycles --samples 128 --no-render-box --earth-quality exact`; Isaac Sim `--subframes 16 --spp 1 --earth-quality exact`; MuJoCo `--earth-quality exact` | the exact Earth in the three engines and, in Blender and Isaac Sim, a higher-quality render of the satellite; Blender's is what its `iterate` is scored against (§4) | Blender: Cycles, 128 samples, OptiX's denoiser, the whole frame. Isaac Sim: 16 RTX subframes of 1 sample (with `--compose`, `--no-drop-raw` keeps the raw frames). MuJoCo: the same render | the exact Earth (`--earth-quality exact`), one ray a pixel |
+
+**Measured.** Blender, `--preset iterate` at 1920 x 1080, a model of Jason-3 (its 247 meshes
+joined), `--compose --drop-raw`, the tiled product, the server on the warp backend (its line
+checked) within its default 8 GB, through a sunrise in orbit: 851 steps, one every 0.77 s of the
+orbit, a map of the Earth's light every 10 s of the steps' time (`--environment-every 10`; the
+default, 1 s, makes ten times more maps). The first step left out (the server's start, its first
+patch and map: ~6 s), the composed images were written at **~29–31 frames a second,
+sustained** over the run; with `--compose-supersample 2 --compose-supersample-where grazing`,
+at ~15–16. Two runs of each case, one of the two instrumented to log the tiled patch's changes.
+An RTX 5080, Blender 5.3 on Windows 11, the server in WSL2 with Warp 1.19. These rates are a
+reference measured at commit 95bf87b, before the later changes to the client
+(`orbital_earth/client.py`), not a measurement of every later version. MuJoCo was run on this
+path with another target and with its steps waiting for the fit of its lights (§4, MuJoCo): its
+rate is not comparable and is not given.
+
+**`iterate` against `production`, paired** on another scene at the same commit 95bf87b (before
+the later changes to the client, like the rate above): 240 consecutive steps at 1920 x 1080, the
+model of Jason-3, a camera of 40°, `--compose --drop-raw` with the tiled product, the server on
+the warp backend within each preset's budget (8 and 13 GB), an RTX 5080, two runs of each preset
+alternated. `iterate` delivered **~33.5 composed frames a second** and `production` **~13.1**: a
+step's median 27.2 ms against 73.1 (p95 ~34 against ~80); the server's Earth 20.0 ms against
+65.2 and Blender's render ~9.8 ms in both, the server rendering the Earth while Blender renders
+its frame (so a step is not the sum of the two); the whole card's peak GPU memory (sampled every
+~1 s) 6.9 GB against 9.2 (~1.1 GB taken before the start). Only Blender's two presets were measured
+under these conditions; Isaac Sim, MuJoCo and the options in the table above were not: the times in
+§4 and §5 compare settings within their own sequences, and are not these rates.
+
+**`production`'s image, measured on another scene** (24 steps of an approach at 1340 km,
+1080p, a camera of 40°, against 8 × 8 rays a pixel), for its image, not its speed: the Earth's flicker (the
+second difference in time of the difference to the reference, in 8-bit levels) falls from 6.37
+with `iterate` and grazing to 1.70 on a 640 x 360 crop, and from 3.46 to 1.27 over the whole
+frame; no change of resolution in view. `--server-vram 13` is the server's budget, not what it
+takes: on the 15360 x 7680 global product the server's memory plan fits the 7168-texel patch in
+it with 8-bit textures and the global layer (seen beyond the patch) at half its resolution, a
+planned peak of 10.4 GB without the CUDA graphs' 1.2 GB. The same `--server-tiled-px 7168` with
+`--server-vram 12` does not fit that product: the server stops (MemoryError).
+
+**At 1080p.** The commands of the starting configuration (your asset as in §4: `--asset`,
+`--target-usd`); the paths are examples:
+
+    # Blender
+    blender -b --python examples/blender_render_target.py -- --output runs/blender-1080p \
+        --preset iterate --width 1920 --height 1080 \
+        --globe ~/earth/globe-2026-09-22 --tiles ~/earth/tiles-2026-09-22 \
+        --server-python ~/venv/bin/python --compose --compose-scale 1 --drop-raw
+    #   the limb in view: add --compose-supersample 2 --compose-supersample-where grazing
+    #   results and videos to keep: --preset production
+    #   Cycles at 128 samples, the exact Earth: --engine cycles --samples 128 --no-render-box \
+    #       --earth-quality exact
+
+    # MuJoCo (--earth-quality exact: the exact Earth)
+    python examples/mujoco_render_target.py --output runs/mujoco-1080p \
+        --preset iterate --width 1920 --height 1080 \
+        --globe ~/earth/globe-2026-09-22 --tiles ~/earth/tiles-2026-09-22 \
+        --server-python ~/venv/bin/python --compose --compose-scale 1 --drop-raw
+
+    # Isaac Sim (iterate turns --drop-raw on with --compose)
+    C:\isaacsim\python.bat examples\isaac_render_target.py --output runs\isaac-1080p ^
+        --preset iterate --width 1920 --height 1080 ^
+        --globe ~/earth/globe-2026-09-22 --tiles ~/earth/tiles-2026-09-22 ^
+        --server-python ~/venv/bin/python --compose --compose-scale 1
+
+The fields of view default to 50° (Blender, Isaac Sim) and 60° (MuJoCo): `--hfov-deg`.
+`--compose-scale 0.5` traces a quarter of the Earth's rays: faster, the limb in steps that
+change from frame to frame.
+
+**What `--drop-raw` discards.** With `--compose`, no raw frame (`.npy` RGBA; nor MuJoCo's depth)
+is written: only the composed images and `run.json` stay. Blender and MuJoCo drop them when it is
+given; Isaac Sim with `iterate` and `--compose` (`--no-drop-raw` keeps them). Without the raw
+frames `examples/compose.py` cannot compose the run again afterwards (it reads them), MuJoCo's
+depth ground truth is gone, and an Isaac Sim run cannot be resumed from its answers. Keep them
+when you need any of these (leave `--drop-raw` out; Isaac Sim: `--no-drop-raw`).
+
+**What actually ran.** A preset asks; the machine decides:
+
+- **The Earth's server.** The examples start `orbital-earth serve` on its default backend,
+  `auto`: the warp kernel where it can run (Warp importable in the server's Python, a CUDA
+  device, the renderer's settings supported by the kernel), else PyTorch, with no error. On
+  PyTorch the realtime Earth asked for becomes the exact one, with a warning (`backend auto:
+  torch (<reason>), with its own jitter and the exact quality`); an exact Earth falls back
+  without one. The Earth then takes an order of magnitude longer a view (README, GPU memory
+  and speed).
+- **Blender.** Cycles' OptiX denoiser (the default `--denoiser`) becomes OpenImageDenoise where
+  there is no OptiX GPU, or with `--cpu` (said on the console).
+- **Checking it.** Once its renderer is built, the server writes `orbital-earth server: warp
+  backend` (or `torch backend`) on its standard error, which the engine inherits: the engine's
+  console, or `<output>/blender.log` for `examples/orbit_target_video.py`; the fallback's
+  warning, if any, comes before it. `run.json` records neither the backend nor the quality that
+  ran (Isaac Sim's records the quality asked for, `earth.quality`): keep that log with the run.
+  Before a run, `python -c "import torch, warp; print(torch.cuda.is_available())"` in the
+  server's Python checks the first two conditions, not the third: only the server's line says
+  which backend ran. `--timing` puts each step's stages, the server's too, in its answer.
+
+**Videos.** Two different things:
+
+- **Blender's `--preset production`**: a video of a satellite to keep, made for the Earth's
+  stability (the flicker above), with EEVEE's satellite and the realtime Earth.
+- **`examples/orbit_target_video.py`** runs the Blender example with its own fixed settings,
+  neither `iterate` nor `production`: Cycles at `--samples 64` with OptiX's denoiser, the whole
+  frame and the exact Earth (`--engine cycles --no-render-box --earth-quality exact`),
+  `--compose-scale 1 --compose-supersample 2` (2 × 2 rays in every pixel),
+  `--server-vram 11` with the server's default patch, `--environment-every 1`, and `--drop-raw`
+  unless `--keep-raw`; 1280 x 720 by default (`--width 1920 --height 1080` for 1080p).
+
+Without an engine, `examples/render_orbit.py` (README, Videos) renders the Earth alone:
+`--renderer exact` (the default, PyTorch) or `--renderer fast --quality realtime` (the warp
+kernel).
+
+**ffmpeg and libx264.** `examples/orbit_target_video.py` and `examples/compose.py --video`
+encode with ffmpeg's libx264 and no other encoder: `orbit_target_video.py` stops once every frame
+is rendered if ffmpeg cannot (run it again: the rendered frames are skipped; its x264 options,
+`--crf` and `--x264-preset`, formerly `--preset`, still accepted, are not Blender's `--preset`), and
+`compose.py` makes no video when ffmpeg is not on the PATH. `examples/render_orbit.py` falls back
+to libx264 when NVENC does not work. Some ffmpeg builds have no libx264; this exits with 0 where
+it encodes:
+
+    ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc=size=256x256:rate=1 -frames:v 2 -c:v libx264 -f null -
 
 ## 1. Steps: the simulation sends, the engine renders
 
@@ -221,6 +374,11 @@ lists the frames). Keep the Principled BSDF: metallic foil (MLI) reflects the Ea
 world shader. The frames are scene-linear floats (view transform Standard; where a render is read
 through a file, a 32-bit EXR, RLE, lossless); do not bake AgX or Filmic into the frames.
 
+**Several vehicles** (a formation, a crossing) render in the same
+scene from the steps' `"objects"`, each hiding and shadowing the others:
+[blender-multisatellite.md](blender-multisatellite.md) (the format, what is refused, what is
+written; `python -m orbital_earth.steps --crossing 3` writes a ready-made crossing).
+
 In the loop (`--compose`) the Earth is asked for when the step arrives, so the server renders it
 while Blender renders the target. The frame is read back once, in memory: Cycles' render result
 as Cycles hands it to Blender (no EXR written and read back: the same floats, 17–40 ms less a
@@ -237,24 +395,26 @@ Cycles is asked for no copy of the frame before denoising (Blender's "Noisy Imag
 35 ms less at 1080p with OptiX, 23 with 128 samples; the image the same). `--timing` adds each
 stage's time (ms) to the answers.
 
-`--preset` sets the render as a whole (each setting still overridden by its own option):
+`--preset` sets the render as a whole (each setting still overridden by its own
+option; which to use: [Choosing a preset](#choosing-a-preset)):
 
-- **`--preset iterate`, the default and the reference configuration**: EEVEE drawn off screen, 4 samples, only
-  the target's box, and the server's realtime Earth (`--earth-quality realtime`). Jason-3 at
-  1920 x 1080 over the tiled Earth, `--drop-raw`, on an RTX 5080: a median step of 35 ms in
-  sunlight (the 90th percentile ~70 ms: the Earth's server's slow steps), the satellite 29.5 dB
-  in sunlight and 36.7 dB in eclipse from `production`'s.
-- `--preset production`, for the images you keep: Cycles, 128 samples, OptiX's denoiser on an
-  OptiX GPU, the whole frame, the exact Earth: ~0.27 s a step on the same sequence.
-- `--preset production_v2`, for a video to keep: `iterate`'s render with the composed Earth's
-  2 x 2 rays in every pixel (`--compose-supersample 2`) and the whole Earth in view at the
-  tiles' resolution (`--server-tiled-px 7168 --server-vram 13`: a patch of 31.5° instead of
-  18°, the server's GPU memory from 6 to 10.4 GB). With one ray a pixel the clouds finer than
-  the pixel flicker as the camera moves, and beyond the 18° patch the global layer (2.6 km) and
-  the end of the cirrus veil show. On 24 steps of an approach at 1340 km (1080p, a camera of
-  40°, RTX 5080), against 8 x 8 rays: the flicker (the second difference in time of the
-  difference to the reference, 8-bit levels) from 6.4 with `--compose-supersample 2
-  --compose-supersample-where grazing` to 1.7, and the server's step from 73 to 69 ms.
+- **`--preset iterate`, the default and where to start** (developing, iterating, closed
+  loops): EEVEE drawn off screen, 4 samples, only the target's box, and the server's realtime
+  Earth (`--earth-quality realtime`). Jason-3 at 1920 x 1080 over the tiled Earth: the
+  satellite 29.5 dB in sunlight and 36.7 dB in eclipse from Cycles' at 128 samples with the
+  exact Earth (below).
+- `--preset production`, for results and videos to keep: `iterate`'s render with the composed
+  Earth's 2 x 2 rays in every pixel (`--compose-supersample 2`) and the whole Earth in view at
+  the tiles' resolution (`--server-tiled-px 7168 --server-vram 13`: a patch of 31.5° instead of
+  18°). With one ray a pixel the clouds finer than the pixel flicker as the camera moves, and
+  beyond the 18° patch the global layer (2.6 km) and the end of the cirrus veil show. It needs
+  `--compose`, and `--tiles` for the patch: without them it still runs, with a warning saying
+  what does not apply. Its flicker, its speed and its GPU memory: [Choosing a
+  preset](#choosing-a-preset).
+
+Cycles at 128 samples with the exact Earth, what `iterate` is scored against, is options alone:
+`--engine cycles --samples 128 --no-render-box --earth-quality exact` (OptiX's denoiser on an
+OptiX GPU, the whole frame: `--no-render-box` undoes `iterate`'s box).
 
 What each setting trades:
 
@@ -291,8 +451,8 @@ What each setting trades:
 - **The asset's meshes joined.** Its plain meshes (no modifiers, shape keys, constraints,
   animation or children) are joined into one object on import (`--keep-objects`: as they come):
   Blender's update of the scene after the target moves follows the number of objects (Jason-3's
-  247: 9.4 ms with EEVEE, 0.4 joined; `production` 328 → 274 ms a step), the image the same (47
-  dB against the parts with EEVEE, its samples' noise).
+  247: 9.4 ms with EEVEE, 0.4 joined; Cycles at 128 samples with the exact Earth 328 → 274 ms
+  a step), the image the same (47 dB against the parts with EEVEE, its samples' noise).
 
 ### MuJoCo
 
@@ -314,13 +474,17 @@ What each setting trades:
   (the same frame to the bit). `--drop-raw` (with `--compose`) keeps only the composed images
   and `run.json`: no frame nor depth `.npy`, only the target's box sent to the server, and each
   step answered without waiting for files. `--earth-quality realtime` asks the server for its
-  approximate, faster Earth (the default, with `--preset iterate`; `production`: `exact`). See §5 for the times.
+  approximate, faster Earth (the default, with `--preset iterate`; `--earth-quality exact`: the
+  exact one). The times: [Choosing a preset](#choosing-a-preset).
 - **The lights of a new map** are fitted in a thread as the map arrives; the step after the
   map's request waits for that fit (30–100 ms measured at 1080p). `--environment-no-wait` keeps
   the lights before until the fit is done and switches at the first step that finds it done
   (usually one step later), so that no step waits for it; the next map's step still does. Over
   66 steps of a night pass (realtime Earth) the composed images differ from the default only on
   the 1–4 steps after each map, by at most 5 levels of 255 on at most ~600 pixels of the target.
+- **Several vehicles** render in the same scene from the steps' `"objects"` (the built-in
+  satellite, `.obj`/`.stl` meshes or MJCF files; `--ids` writes each pixel's vehicle label):
+  [multisatellite.md](multisatellite.md).
 
 ### Isaac Sim
 
@@ -332,26 +496,32 @@ The asset is referenced under the target prim, posed every step, in metres (set
 materials. Isaac's Kit takes over Python's standard streams: the example reads the steps and
 writes its answers on the process's own, so `--steps -` works as with the others.
 
-**Two presets.** `--preset iterate`, the default, is **the reference configuration**: 2 subframes of 4
-samples, the server's
-realtime Earth and, with `--compose`, `--drop-raw`. `--preset production` is for the images
-you keep: 16 subframes of 1 sample, the exact Earth and the raw frames on disk. Options given
-explicitly win over the preset. At 1080p with the Earth composed (`--compose-scale 1`, the
+**Several vehicles** render in the same RTX scene from the steps' `"objects"` (the built-in
+satellite, USD files or URIs): [isaac-multisatellite.md](isaac-multisatellite.md). The scene
+they build is checked with pxr on the CPU; rendering them with RTX has not been tested yet.
+
+**One preset.** `--preset iterate`, the default, is **where to start**: 2 subframes of 4
+samples, the server's realtime Earth and, with `--compose`, `--drop-raw`. For the images you
+keep, 16 subframes of 1 sample, the exact Earth and the raw frames on disk are options alone:
+`--subframes 16 --spp 1 --earth-quality exact` (with `--compose`, `--no-drop-raw`). Options given
+explicitly win over the preset (which to use: [Choosing a preset](#choosing-a-preset)). At 1080p
+with the Earth composed (`--compose-scale 1`, the
 tiled product behind), on a 30 fps sequence (90 steps around a satellite turning 10°/s, 15 m
 away, `--drop-raw`: the step's median and 90th percentile), against 64 subframes with DLAA (the
 satellite's box, three states of light):
 
-| | step | fps | PSNR vs 64 subframes (high sun / low sun / eclipse) |
-|---|---|---|---|
-| `--preset iterate` | 0.043–0.045 s (p90 0.049–0.051 s) | 23 | 32.0 / 32.3 / 34.5 dB |
-| `--preset production` | 0.100 s (p90 0.110 s) | 10 | 40.3 / 34.8 / 35.4 dB |
-| `--preset iterate --compose-scale 0.5` | 0.034 s (p90 0.037 s) | 30 | 34.4 / 32.3 / 34.7 dB |
-| the same, `--subframes 1 --spp 8` | 0.031 s (p90 0.035 s) | 33 | 33.8 / 31.9 / 33.2 dB |
+| | step | PSNR vs 64 subframes (high sun / low sun / eclipse) |
+|---|---|---|
+| `--preset iterate` | 0.043–0.045 s (p90 0.049–0.051 s) | 32.0 / 32.3 / 34.5 dB |
+| `--subframes 16 --spp 1 --earth-quality exact` | 0.100 s (p90 0.110 s) | 40.3 / 34.8 / 35.4 dB |
+| `--preset iterate --compose-scale 0.5` | 0.034 s (p90 0.037 s) | 34.4 / 32.3 / 34.7 dB |
+| the same, `--subframes 1 --spp 8` | 0.031 s (p90 0.035 s) | 33.8 / 31.9 / 33.2 dB |
 
-The PSNR is scored on runs of the same settings with the raw frames on disk (the eclipse's
+The steps compare these settings on this sequence: they are not a rate sustained over a run
+(the starting configuration's: [Choosing a preset](#choosing-a-preset)). The PSNR is scored on runs of the same settings with the raw frames on disk (the eclipse's
 satellite needs the HDR frame), on the examples' 5 fps trajectory; there the step varies more
-between runs (iterate 0.036–0.067 s, production 0.140 s: the server's work depends on how far
-the view moved). RTX is stochastic: two runs of 64 subframes differ as well (49 dB), and 2
+between runs (iterate 0.036–0.067 s, 16 subframes with the exact Earth 0.140 s: the server's
+work depends on how far the view moved). RTX is stochastic: two runs of 64 subframes differ as well (49 dB), and 2
 subframes right after a jump of the scene vary by ~3 dB between runs (the high sun's 32.0 dB
 here, 35.4 dB in another run), so these compare settings rather than measure an error.
 `--compose-scale 0.5` traces the Earth at half its rays, which changes it by ~2 levels of 255
@@ -450,20 +620,9 @@ server a 1080p composition takes ~0.21 s at 0.5 and ~0.44 s at 1. In a Python wi
 scale=0.5)` and `composite_hdr`, with `Camera.from_usd(world_from_camera, K, width, height,
 world_to_ecef)`.
 
-Time per step with **the reference configuration** (`--preset iterate`, see §4), at 1920 x 1080
-with the Earth composed in the loop (`--compose --drop-raw`, the tiled product behind, the
-server on the warp backend), on an RTX 5080: a model of Jason-3 through a sunrise in orbit, 851
-steps, the median step.
-
-| | Blender | MuJoCo | Isaac Sim |
-|---|---|---|---|
-| `--preset iterate` (the reference) | 0.049 s (EEVEE, 4 samples; the Earth's 2 x 2 rays near the limb) | 0.024 s | 0.041 s (2 RTX subframes) |
-| `--preset production` | ~0.27 s (Cycles, 128 samples) | 0.028 s | 0.100 s (16 RTX subframes) |
-
-The `production` row is from 90 steps of a shorter sequence in sunlight. The steps where a new
-map of the Earth's light arrives take longer (MuJoCo refits its lights to it in a thread: the
-step after the map waits 30-100 ms for the fit). With the server on the PyTorch backend the
-same steps take 0.4-0.8 s.
+What the starting configuration sustains, and under which conditions: [Choosing a
+preset](#choosing-a-preset). The steps where a new map of the Earth's light arrives take longer
+(MuJoCo refits its lights to it in a thread: the step after the map waits for the fit, §4).
 
 MuJoCo's part of a step is ~6 ms at `--supersample 2` (the render 1.2 ms, its reduction 4.2 ms):
 the rest is the Earth's server. Blender's with `iterate` is ~23 ms (the draw and read-back 16,

@@ -30,6 +30,20 @@ by --asset-rotation (the asset's axes into the target's body axes of the steps).
 appended: its objects that render (not its cameras and lights) with their materials and packed
 textures as they are in the file.
 
+More vehicles (a formation, a crossing): the steps' "objects" (orbital_earth.steps;
+docs/blender-multisatellite.md), all in this one scene, so that the renderer decides which hides
+which and casts their shadows on one another: still one frame and one composition a step. The
+steps' first declares them (orbital_earth.steps.ObjectRoster); each is posed at every step and
+is out of the render where it is inactive (not seen, no shadow, in no reflection). An object's
+"asset": null (the target's model), "builtin" (the procedural satellite) or a model file as
+--asset (relative to the working folder; --asset-scale and --asset-rotation apply to it too).
+A model is built once and its copies share its meshes and materials; a copy that would not draw
+its model as the model draws itself (a reference the copy cannot take with it) is refused
+before the first render. The light (the Sun, the Earth's shadow and its light) is the target's
+for every vehicle: a close formation (each step records its radius). What is not supported is
+refused with a message, never left out: a vehicle the first step did not declare, a vehicle
+beyond the camera's far clip, a resumed run whose vehicles or models changed.
+
 --resume skips the steps already done (their frame and, with --compose, their composed image
 written), keeping their entries in run.json, so an interrupted run goes on where it stopped
 (the in-loop exposure starts again from the first new frame's metering). --cpu renders and
@@ -50,9 +64,11 @@ composed PNG behind its answer (complete when it appears, all of them before the
 world's image in place as soon as the server has made it, after the step's answer (before the
 next step arrives); Cycles' next render rebuilds the world's importance map, kept at 256 x 128
 (~5 ms; AUTOMATIC's 4096 x 2048 took ~0.13-0.2 s). --earth-quality realtime asks the server for
-its approximate Earth. --timing adds each stage's time to the answers. --preset production_v2:
-iterate's render with the composed Earth of a video to keep (2 x 2 rays in every pixel and the
-tiles' resolution over the whole Earth in view; the server takes 13 GB of GPU memory).
+its approximate Earth. --timing adds each stage's time to the answers. --preset production:
+iterate's render with the composed Earth of results and videos to keep (2 x 2 rays in every
+pixel and the tiles' resolution over the whole Earth in view; --server-vram 13, the server's
+budget): it needs --compose, and --tiles for the tiles (without them it runs, with a warning
+saying what does not apply).
 
 Cycles denoises with OptiX's denoiser where there is an OptiX GPU (NVIDIA's; --denoiser oidn:
 OpenImageDenoise, ~50 ms slower at 1080p, nearly the same image: 48-55 dB apart at 32 samples),
@@ -66,19 +82,20 @@ Catmull-Rom, premultiplied, the alpha with it; softer edges and texture) and --e
 its reflections from a probe; drawn as the viewport draws it, off screen: the same image as its
 render, ~3 x faster at 1080p; its render, through an EXR, with --eevee-render).
 
---preset sets these as a whole (each still overridden by its own option). Measured at 1920 x
-1080 over the tiled Earth, Jason-3 along 90 steps in sunlight, the median step (the satellite's
-PSNR against Cycles at 128 samples, in sunlight and eclipse): production, ~0.27 s; iterate
-(the default, the reference configuration), EEVEE drawn off screen at 4 samples in the
-target's box, ~35 ms (29, 37 dB; it also
-takes the server's realtime Earth, as --earth-quality realtime: ~26 ms by day), the
-Earth's server then the slower of the two (its slow steps the step's 90th percentile, ~70 ms).
+--preset sets these as a whole (each still overridden by its own option): iterate (the
+default, where to start: developing, iterating, closed loops), EEVEE drawn off screen at 4
+samples in the target's box and the server's realtime Earth (the satellite 29.5 dB in sunlight
+and 36.7 dB in eclipse from Cycles' at 128 samples with the exact Earth: --engine cycles
+--samples 128 --no-render-box --earth-quality exact); production (results and videos to keep),
+iterate's render with the composed Earth above.
 
     blender -b --python examples/blender_render_target.py -- --output runs/blender-demo \
         --globe ~/earth/globe-2026-09-22 --server-python ~/venv/bin/python --compose
     blender -b --python examples/blender_render_target.py -- --output runs/sim --steps - ...
 
-(on Windows, `blender` is "C:\\Program Files\\Blender Foundation\\Blender 5.3\\blender.exe")
+(on Windows, `blender` is "C:\\Program Files\\Blender Foundation\\Blender 5.3\\blender.exe").
+Which preset for what, the commands at 1080p (--width 1920 --height 1080) and how to tell which
+renderer ran: docs/assets.md, Choosing a preset.
 """
 
 import argparse
@@ -108,7 +125,7 @@ from orbital_earth.client import EarthLightLoop, EarthServer  # noqa: E402
 from orbital_earth.eclipse import sunlight_approx  # noqa: E402
 from orbital_earth.frames import as_utc, intrinsics  # noqa: E402
 from orbital_earth.stage import RunWriter, look_at_gl  # noqa: E402
-from orbital_earth.steps import Step, demo_steps, read_steps, reply  # noqa: E402
+from orbital_earth.steps import ObjectRoster, Step, demo_steps, read_steps, reply  # noqa: E402
 
 parser = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -141,9 +158,10 @@ parser.add_argument("--denoiser", choices=("optix", "oidn"), default="optix",
                     help="Cycles' denoiser: OptiX (an NVIDIA GPU's; OpenImageDenoise where there "
                     "is none: the CPU, other GPUs) or OpenImageDenoise (slower, slightly "
                     "different: see above)")
-parser.add_argument("--render-box", action="store_true",
+parser.add_argument("--render-box", action=argparse.BooleanOptionalAction, default=False,
                     help="render only the box the target's bounds cover in the frame (a margin "
-                    "around): faster, the denoiser seeing the box alone (see above)")
+                    "around): faster, the denoiser seeing the box alone (see above); "
+                    "--no-render-box: the whole frame")
 parser.add_argument("--render-scale", type=float, choices=(1.0, 0.5, 0.25), default=1.0,
                     help="render at this fraction of the resolution and upscale the target to it "
                     "(bicubic, the alpha with it): faster, softer (see above)")
@@ -212,31 +230,36 @@ parser.add_argument("--cpu", action="store_true",
                     help="render and denoise on the CPU (the GPU left alone)")
 # the render's settings as a whole (each still overridden by its own option)
 PRESETS = {"iterate": {"engine": "eevee", "samples": 4, "render_box": True,
-                       "earth_quality": "realtime"},
-           "production": {"engine": "cycles", "samples": 128, "denoiser": "optix",
-                          "render_box": False, "render_scale": 1.0,
-                          "earth_quality": "exact"}}  # fmt: skip
-# iterate's render with the Earth of a video to keep: 2 x 2 rays in every pixel (one ray a pixel
-# reads clouds finer than the pixel as they come: they flicker as the camera moves) and the
-# whole Earth in view from the tiles (a 31.5 deg patch: no change of resolution in sight)
-PRESETS["production_v2"] = dict(PRESETS["iterate"], compose_supersample=2,
-                                compose_supersample_where="all", server_tiled_px=7168,
-                                server_vram=13.0)  # fmt: skip
+                       "earth_quality": "realtime"}}  # fmt: skip
+# iterate's render with the Earth of results and videos to keep: 2 x 2 rays in every pixel (one
+# ray a pixel reads clouds finer than the pixel as they come: they flicker as the camera moves)
+# and the whole Earth in view from the tiles (a 31.5 deg patch: no change of resolution in sight)
+PRESETS["production"] = dict(PRESETS["iterate"], compose_supersample=2,
+                             compose_supersample_where="all", server_tiled_px=7168,
+                             server_vram=13.0)  # fmt: skip
 parser.add_argument("--preset", choices=PRESETS, default="iterate",
-                    help="iterate (the default, the reference configuration): fast, approximate "
-                    "(EEVEE drawn off screen, 4 samples, the target's box alone, the server's "
-                    "realtime Earth); production: Cycles, 128 samples, OptiX's denoiser, the "
-                    "whole frame, the exact Earth; production_v2: iterate's render with the "
-                    "composed Earth of a video to keep (--compose-supersample 2 in every "
-                    "pixel: small clouds do not flicker; --server-tiled-px 7168 "
-                    "--server-vram 13: the whole Earth in view at the tiles' resolution). "
-                    "See above")
+                    help="iterate (the default, where to start: fast, approximate; EEVEE drawn "
+                    "off screen, 4 samples, the target's box alone, the server's realtime "
+                    "Earth); production (Blender only, results and videos to keep: iterate's "
+                    "render with the composed Earth's --compose-supersample 2 in every pixel, "
+                    "the Earth stable from frame to frame, which needs --compose, and with "
+                    "--tiles --server-tiled-px 7168 --server-vram 13, the whole Earth in view "
+                    "at the tiles' resolution). Cycles at 128 samples with the exact Earth: "
+                    "--engine cycles --samples 128 --no-render-box --earth-quality exact. See "
+                    "above and docs/assets.md, Choosing a preset")
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 preset = parser.parse_known_args(argv)[0].preset
 parser.set_defaults(**PRESETS[preset])
 args = parser.parse_args(argv)
 if args.drop_raw and not args.compose:
     parser.error("--drop-raw keeps only the composed images: it needs --compose")
+if preset == "production" and not (args.compose and args.tiles):  # it runs all the same
+    print("warning: --preset production is a composed Earth to keep: "
+          + ("without --compose there is no composed Earth (its 2 x 2 rays a pixel and its "
+             "whole-Earth patch do nothing): this run is iterate's render"
+             if not args.compose else
+             "without --tiles there is no tiled patch (--server-tiled-px 7168 does nothing): "
+             "the composed Earth is the global layer's"), file=sys.stderr, flush=True)
 SCALE = round(1 / args.render_scale)  # the frame rendered SCALE x smaller along each side
 if args.width % SCALE or args.height % SCALE:
     parser.error(f"--render-scale {args.render_scale} needs a size divisible by {SCALE}")
@@ -292,19 +315,74 @@ if args.engine == "eevee":
     eevee.use_raytracing = True  # the metal reflects the target's own parts (screen space)
     eevee.ray_tracing_method = "SCREEN"  # and the Earth (the world's probe) beyond them
 
-steps = (read_steps(args.steps) if args.steps else
-         (Step.from_dict(d, i) for i, d in enumerate(demo_steps(
-             args.utc, args.lat, args.lon, seconds=args.seconds, fps=args.fps))))  # fmt: skip
+steps = iter(read_steps(args.steps) if args.steps else
+             (Step.from_dict(d, i) for i, d in enumerate(demo_steps(
+                 args.utc, args.lat, args.lon, seconds=args.seconds, fps=args.fps))))  # fmt: skip
+_sha256 = {}
+
+
+def file_sha256(path):
+    """A file's SHA-256 (None if it is no file), read once."""
+    path = Path(path).resolve()
+    if path not in _sha256:
+        _sha256[path] = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+    return _sha256[path]
+
+
+def model_key(asset):
+    """What a vehicle draws: "builtin" or its model file, resolved from the working folder (an
+    object's null asset: the target's model)."""
+    if asset is None:
+        asset = str(args.asset) if args.asset else "builtin"
+    return "builtin" if asset == "builtin" else str(Path(asset).resolve())
+
+
+def vehicles_meta(roster):
+    """The vehicles besides the target as run.json records them, and the content of the model
+    each draws (SHA-256; null: the built-in)."""
+    keys = {oid: model_key(roster.assets[oid]) for oid in roster.ids}
+    return ([{"id": oid, "asset": roster.assets[oid]} for oid in roster.ids],
+            {oid: None if k == "builtin" else file_sha256(k) for oid, k in keys.items()})
+
+
+# the vehicles besides the target: the steps' first declares them (resumed: the run's first,
+# done or not), and the scene is built for them once
+try:
+    opening = next(steps, None)
+    roster = ObjectRoster(opening) if opening is not None else None
+except ValueError as error:
+    raise SystemExit(f"the steps cannot be rendered: {error}") from None
+if opening is not None:
+    steps = itertools.chain([opening], steps)
+    for oid in roster.ids:
+        key = model_key(roster.assets[oid])
+        if key != "builtin" and not Path(key).is_file():
+            raise SystemExit(f"object {oid!r}: its asset {roster.assets[oid]!r} is no file "
+                             f"(relative to the working folder, {Path.cwd()})")  # fmt: skip
 done = []  # with --resume: the entries of the steps already done, kept in run.json
 if args.resume and (args.output / "run.json").exists():
     previous = json.loads((args.output / "run.json").read_text(encoding="utf-8"))
+    if roster is not None:  # the same vehicles drawing the same models, or nothing done
+        meta, sha = vehicles_meta(roster)
+        recorded_sha = (previous.get("provenance") or {}).get("objects_sha256") or {}
+        changed = [oid for oid in sha if oid in recorded_sha and recorded_sha[oid] != sha[oid]]
+        why = (f"the vehicles differ ({previous.get('objects', [])} recorded, {meta} given)"
+               if previous.get("objects", []) != meta else
+               f"the model of {', '.join(map(repr, changed))} changed" if changed else None)
+        if why:
+            raise SystemExit(f"--resume refused: {why}; nothing in {args.output} was changed "
+                             "(render into another --output, or start it again without "
+                             "--resume)")  # fmt: skip
     done = [f for f in previous.get("frames", [])
             if (args.drop_raw or (args.output / f"{f['name']}.npy").exists()) and (
                 not args.compose or (args.output / "composed" / f"{f['name']}.png").exists())]
     names = {f["name"] for f in done}
     steps = (s for s in steps if s.name not in names)
     print(f"resuming: {len(done)} steps already done", flush=True)
-first = next(steps, None)
+try:
+    first = next(steps, None)
+except ValueError as error:
+    raise SystemExit(f"the steps cannot be rendered: {error}") from None
 if first is None:
     print("all the steps are done", flush=True)
     sys.exit(0)
@@ -332,10 +410,16 @@ def add_box(name, size, location, mat, parent):
     return obj
 
 
+def wing_tilt(sun_dir):
+    """The built-in satellite's wings turned about their boom (X) so that their cells (normal
+    +Y) face the Sun (`sun_dir` in its axes as built)."""
+    return math.atan2(sun_dir[2], sun_dir[1]) if abs(sun_dir[0]) < 0.999 else 0.0
+
+
 def builtin_satellite(root, sun_dir):
     """A generic satellite, ~10 m across: a 1.6 x 1.6 x 2 m bus in gold foil (crumpled by a
     noise bump), two wings of solar cells on booms along X turned to face the Sun, a high-gain
-    antenna pointing to the Earth (-Z), thrusters on top."""
+    antenna pointing to the Earth (-Z), thrusters on top. Its wings (a copy turns its own)."""
     gold = material("MLI gold", (1.0, 0.71, 0.29), metallic=1.0, roughness=0.32)
     nodes, links = gold.node_tree.nodes, gold.node_tree.links
     noise = nodes.new("ShaderNodeTexNoise")
@@ -364,11 +448,13 @@ def builtin_satellite(root, sun_dir):
     grey = material("Aluminium", (0.6, 0.6, 0.62), metallic=1.0, roughness=0.4)
     add_box("Bus", (1.6, 1.6, 2.0), (0, 0, 0), gold, root)
     # the wings turn about their boom (X) so that their cells (normal +Y) face the Sun
-    tilt = math.atan2(sun_dir[2], sun_dir[1]) if abs(sun_dir[0]) < 0.999 else 0.0
+    tilt = wing_tilt(sun_dir)
+    wings = []
     for side in (-1, 1):
         add_box(f"Boom{side}", (1.2, 0.08, 0.08), (side * 1.4, 0, 0.2), grey, root)
         wing = add_box(f"Wing{side}", (4.0, 0.04, 1.8), (side * 4.0, 0, 0.2), cells, root)
         wing.rotation_euler = (tilt, 0.0, 0.0)
+        wings.append(wing)
     bpy.ops.mesh.primitive_uv_sphere_add(radius=0.7, location=(0, 0, -1.25))  # the dish
     dish = bpy.context.object
     dish.name = "Antenna"
@@ -380,6 +466,7 @@ def builtin_satellite(root, sun_dir):
                                         location=(x, y, 1.08))  # fmt: skip
         bpy.context.object.data.materials.append(grey)
         bpy.context.object.parent = root
+    return wings
 
 
 def import_asset(path, root, scale):
@@ -444,19 +531,318 @@ def join_meshes(root):
     print(f"asset: {len(plain)} meshes joined into one", flush=True)
 
 
+# --- the vehicles: the target, then the steps' objects ---------------------------------------
+# each a root empty posed at every step, its Body (the model's axes) under it and the model under
+# that. A model is built once (`models`); the vehicles after the first that draw it get a copy:
+# new objects sharing its meshes and materials (linked duplicates: one geometry, instanced)
+
+TURN = np.array([[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])  # the body's -> built
+models = {}  # model_key -> (the root of the vehicle that built it, its Body, its wings)
+vehicles = {}  # id ("target" first) -> its root empty
+copies_made = []  # (id, model_key, copies: the model's objects -> the copy's)
+
+
+def build_model(root, key, sun_built):
+    """A model under `root`: the Body empty and, under it, the built-in satellite (its wings
+    turned to `sun_built`, the Sun in its axes as built) or the model file `key`; its wings."""
+    body = bpy.data.objects.new("Body", None)
+    scene.collection.objects.link(body)
+    body.parent = root
+    if key == "builtin":
+        # its wings along the body's Y (as MuJoCo's): built along X under an empty turned 90 deg
+        body.rotation_euler = (0.0, 0.0, math.pi / 2)
+        return body, builtin_satellite(body, sun_built)
+    body.rotation_euler = tuple(math.radians(a) for a in args.asset_rotation)
+    import_asset(Path(key), body, args.asset_scale)
+    return body, []
+
+
+def _is_id(value, kind):
+    return isinstance(value, getattr(bpy.types, kind))
+
+
+def node_inputs(modifier):
+    """A geometry-nodes modifier's inputs as (name, value, setter): Blender 5.3's
+    modifier.properties.inputs.<Socket_n>.value, else (5.0) the modifier's ID properties. A
+    Blender with neither stops the run: its copies' inputs could not be turned, nor checked."""
+    inputs = getattr(getattr(modifier, "properties", None), "inputs", None)
+    if inputs is not None:
+        found = []
+        for p in inputs.bl_rna.properties:
+            item = getattr(inputs, p.identifier) if p.type == "POINTER" and (
+                p.identifier != "rna_type") else None  # fmt: skip
+            if item is not None and "value" in item.bl_rna.properties:
+                found.append((p.identifier, item.value,
+                              lambda value, item=item: setattr(item, "value", value)))
+        return found
+    try:
+        names = list(modifier.keys())  # noqa: SIM118 (a bpy struct: no iteration)
+    except TypeError as error:
+        raise SystemExit(f"the geometry-nodes modifier {modifier.name} of "
+                         f"{modifier.id_data.name}: its inputs cannot be read in Blender "
+                         f"{bpy.app.version_string} ({error})") from None  # fmt: skip
+    return [(name, modifier[name], lambda value, name=name: modifier.__setitem__(name, value))
+            for name in names]
+
+
+def shared_references(objects):
+    """What its copies could not take with them: references to the model's `objects` (or to a
+    collection holding one) held by what the copies share (meshes, curves, materials, node
+    groups, particle settings, collections, drivers on them), not by each object's own
+    modifiers, constraints and drivers (copied with it and turned to the copy's objects)."""
+    model, found, trees, datas = set(objects), [], set(), set()
+
+    def note(where, value):
+        if _is_id(value, "Object") and value in model:
+            found.append(f"{where} -> {value.name}")
+        elif _is_id(value, "Collection") and any(o in model for o in value.all_objects):
+            found.append(f"{where} -> the collection {value.name}")
+
+    def pointers(holder, where):
+        for p in holder.bl_rna.properties:
+            if p.type == "POINTER" and getattr(p.fixed_type, "identifier", "") in (
+                    "Object", "Collection"):  # fmt: skip
+                note(where, getattr(holder, p.identifier))
+
+    def drivers(block, where):
+        animation = getattr(block, "animation_data", None)
+        for fcurve in animation.drivers if animation else ():
+            for variable in fcurve.driver.variables:
+                for target in variable.targets:
+                    note(f"{where}, driver of {fcurve.data_path}", target.id)
+
+    def tree(nodes, where):
+        if nodes is None or nodes in trees:
+            return
+        trees.add(nodes)
+        drivers(nodes, where)
+        for node in nodes.nodes:
+            pointers(node, f"{where}, node {node.name}")
+            for socket in node.inputs:
+                note(f"{where}, node {node.name}", getattr(socket, "default_value", None))
+            if getattr(node, "node_tree", None) is not None:
+                tree(node.node_tree, f"node group {node.node_tree.name}")
+
+    for obj in objects:
+        note(f"{obj.name}'s instanced collection", obj.instance_collection)
+        for slot in obj.material_slots:
+            if slot.material is not None:
+                drivers(slot.material, f"material {slot.material.name}")
+                tree(slot.material.node_tree, f"material {slot.material.name}")
+        if obj.data is not None and obj.data not in datas:
+            datas.add(obj.data)
+            pointers(obj.data, f"{obj.name}'s data")
+            drivers(obj.data, f"{obj.name}'s data")
+            drivers(getattr(obj.data, "shape_keys", None), f"{obj.name}'s shape keys")
+        for modifier in obj.modifiers:
+            for p in modifier.bl_rna.properties:
+                if p.type == "POINTER" and getattr(p.fixed_type, "identifier", "") == "Collection":
+                    note(f"{obj.name}'s modifier {modifier.name}", getattr(modifier, p.identifier))
+            if modifier.type == "NODES":
+                tree(modifier.node_group, f"node group of {obj.name}'s {modifier.name}")
+                for _, value, _ in node_inputs(modifier):
+                    if _is_id(value, "Collection"):
+                        note(f"{obj.name}'s modifier {modifier.name}", value)
+        for system in obj.particle_systems:
+            pointers(system.settings, f"{obj.name}'s particles {system.settings.name}")
+    return found
+
+
+def _kept(value):
+    return value.copy() if hasattr(value, "copy") else tuple(value) if hasattr(
+        value, "__len__") else value  # fmt: skip
+
+
+def turn_to_copies(holder, copies):
+    """`holder`'s (a modifier's, a constraint's, a constraint target's) pointers to the model's
+    objects turned to their copies, its inverse matrices (a Hook's, a Child Of's) and a Hook's
+    centre kept as they were: Blender recomputes a Hook's inverse when its object is set, from
+    the objects' world matrices of that moment (a copy's not placed yet)."""
+    turned = [p.identifier for p in holder.bl_rna.properties
+              if p.type == "POINTER" and not p.is_readonly
+              and getattr(p.fixed_type, "identifier", "") == "Object"
+              and getattr(holder, p.identifier) in copies]  # fmt: skip
+    if not turned:
+        return
+    kept = {p.identifier: _kept(getattr(holder, p.identifier))
+            for p in holder.bl_rna.properties if p.type == "FLOAT" and not p.is_readonly
+            and (p.subtype == "MATRIX" or p.identifier == "center")}  # fmt: skip
+    for name in turned:
+        setattr(holder, name, copies[getattr(holder, name)])
+    for name, value in kept.items():
+        setattr(holder, name, value)
+
+
+def copy_model(body, root):
+    """A copy of a model's Body and everything under it, under `root`: new objects, their data
+    (meshes, materials) the model's; the copies of the originals. Each copy keeps its
+    original's place: its local transform, its parenting (to an object, a bone or vertices) and
+    its parent inverse; its modifiers', constraints' and drivers' references to the model's
+    objects (a geometry-nodes modifier's object inputs too) turned to the copies."""
+    copies = {obj: obj.copy() for obj in [body, *body.children_recursive]}
+    for copy in copies.values():
+        scene.collection.objects.link(copy)
+    for obj, copy in copies.items():
+        copy.parent = copies.get(obj.parent, root)
+        copy.parent_type = obj.parent_type
+        if obj.parent_type == "BONE":
+            copy.parent_bone = obj.parent_bone
+        elif obj.parent_type in ("VERTEX", "VERTEX_3"):
+            copy.parent_vertices = tuple(obj.parent_vertices)
+        copy.matrix_parent_inverse = obj.matrix_parent_inverse.copy()
+        copy.matrix_basis = obj.matrix_basis.copy()
+    for copy in copies.values():
+        for modifier in copy.modifiers:
+            turn_to_copies(modifier, copies)
+            if modifier.type == "NODES":  # (its object inputs; read back: turned, or stop)
+                for name, value, put in node_inputs(modifier):
+                    if _is_id(value, "Object") and value in copies:
+                        put(copies[value])
+                        now = dict((n, v) for n, v, _ in node_inputs(modifier))[name]
+                        if now != copies[value]:
+                            raise SystemExit(f"the copy {copy.name}: its modifier "
+                                             f"{modifier.name}'s input {name} could not be "
+                                             f"turned to {copies[value].name}")  # fmt: skip
+                copy.update_tag()
+        for constraint in copy.constraints:
+            turn_to_copies(constraint, copies)
+            for target in getattr(constraint, "targets", ()):  # (the Armature constraint's)
+                turn_to_copies(target, copies)
+        for fcurve in copy.animation_data.drivers if copy.animation_data else ():
+            for variable in fcurve.driver.variables:
+                for target in variable.targets:
+                    if target.id_type == "OBJECT" and target.id in copies:
+                        target.id = copies[target.id]
+    return copies
+
+
+def add_vehicle(vid, root, asset, sun_built):
+    """The vehicle `vid` under its `root`: a copy of its model if one was built, else the
+    model (`sun_built`: the Sun in the built-in's axes, its wings turned to it)."""
+    key = model_key(asset)
+    if key in models:
+        _, body, wings = models[key]
+        found = shared_references([body, *body.children_recursive])
+        if found:
+            raise SystemExit(f"object {vid!r}: the model {key} cannot be copied, its copies "
+                             "would keep these references to the model's own objects: "
+                             + "; ".join(found[:5]) + " (give it its own model file, or take "
+                             "the reference out of the model)")  # fmt: skip
+        copies = copy_model(body, root)
+        for wing in wings:
+            copies[wing].rotation_euler = (wing_tilt(sun_built), 0.0, 0.0)
+        copies_made.append((vid, key, {o: c for o, c in copies.items() if o not in wings}))
+    else:
+        models[key] = (root, *build_model(root, key, sun_built))
+    vehicles[vid] = root
+
+
+def _geometry(obj, graph):
+    """An evaluated object's points in its own axes: its mesh's vertices (its bounds' corners
+    for what has no mesh)."""
+    evaluated = obj.evaluated_get(graph)
+    try:
+        mesh = evaluated.to_mesh()
+    except RuntimeError:
+        mesh = None
+    if mesh is None:
+        return np.array([tuple(c) for c in evaluated.bound_box], np.float64)
+    points = np.empty(3 * len(mesh.vertices), np.float64)
+    mesh.vertices.foreach_get("co", points)
+    evaluated.to_mesh_clear()
+    return points.reshape(-1, 3)
+
+
+def evaluated(compute):
+    """`compute(graph)` on the viewport's evaluated graph, every vehicle's objects in it (those
+    hidden in the viewport too, for the while: else not evaluated)."""
+    objects = [o for r in vehicles.values() for o in (r, *r.children_recursive)]
+    hidden = {o: o.hide_viewport for o in objects}
+    for o in objects:
+        o.hide_viewport = False
+    try:
+        bpy.context.view_layer.update()
+        return compute(bpy.context.evaluated_depsgraph_get())
+    finally:
+        for o, h in hidden.items():
+            o.hide_viewport = h
+
+
+def check_copies(tolerance=1e-4):
+    """Every copy draws its model as the model draws itself, or the run is refused. The model's
+    vehicle at the origin and each copy's moved 45 m and turned 57 deg: each object of a copy
+    in its vehicle's axes as its original in the model's (its world matrix, constraints and
+    drivers evaluated), and the evaluated geometry of those with modifiers the same, to
+    `tolerance` m; a reference left to the model's objects (a Hook, a geometry-nodes input, a
+    constraint) or an inverse lost puts it elsewhere. The built-in's wings (each copy's turned
+    to the Sun) apart."""
+    if not copies_made:
+        return
+    kept = {vid: r.matrix_world.copy() for vid, r in vehicles.items()}
+    moved = Matrix.Translation((37.0, -23.0, 11.0)) @ Matrix.Rotation(1.0, 4, Vector(
+        (1.0, 2.0, 3.0)).normalized())  # fmt: skip
+    for r in vehicles.values():
+        r.matrix_world = Matrix.Identity(4)
+    for vid, _, _ in copies_made:
+        vehicles[vid].matrix_world = moved
+    back = np.array(moved.inverted())
+
+    def compare(graph):
+        wrong = []
+        for vid, key, copies in copies_made:
+            for obj, copy in copies.items():
+                a = np.array(obj.evaluated_get(graph).matrix_world)
+                b = back @ np.array(copy.evaluated_get(graph).matrix_world)
+                if not np.allclose(a, b, atol=tolerance):
+                    wrong.append(f"{vid} ({Path(key).name}): {obj.name} placed elsewhere")
+                elif obj.modifiers and obj.type in RENDERED:
+                    pa, pb = _geometry(obj, graph), _geometry(copy, graph)
+                    if pa.shape != pb.shape or not np.allclose(
+                            pa @ a[:3, :3].T + a[:3, 3], pb @ a[:3, :3].T + a[:3, 3],
+                            atol=tolerance):  # fmt: skip
+                        wrong.append(f"{vid} ({Path(key).name}): {obj.name} deformed otherwise")
+        return wrong
+
+    wrong = evaluated(compare)
+    for vid, r in vehicles.items():
+        r.matrix_world = kept[vid]
+    bpy.context.view_layer.update()
+    if wrong:
+        raise SystemExit("a copy of a model does not draw it as the model does (a reference "
+                         "to the model's objects or an inverse not kept): " + "; ".join(
+                             wrong[:5]) + " (give that vehicle its own model file)")  # fmt: skip
+
+
 root = bpy.data.objects.new("Target", None)
 scene.collection.objects.link(root)
-body = bpy.data.objects.new("Body", None)
-scene.collection.objects.link(body)
-body.parent = root
-if args.asset:
-    body.rotation_euler = tuple(math.radians(a) for a in args.asset_rotation)
-    import_asset(args.asset, body, args.asset_scale)
-else:
-    # its wings along the body's Y (as MuJoCo's): built along X under an empty turned 90 deg
-    body.rotation_euler = (0.0, 0.0, math.pi / 2)
-    turn = np.array([[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])  # the body's -> built
-    builtin_satellite(body, turn @ first.target_pose[:3, :3].T @ first.stage.sun(first.when))
+add_vehicle("target", root, None,
+            TURN @ first.target_pose[:3, :3].T @ first.stage.sun(first.when))  # fmt: skip
+for oid in roster.ids:  # (posed where the steps' first has them; the built-in's wings to the Sun)
+    pose = roster.first[oid].pose
+    vehicle_root = bpy.data.objects.new(f"Object {oid}", None)
+    scene.collection.objects.link(vehicle_root)
+    add_vehicle(oid, vehicle_root, roster.assets[oid],
+                TURN @ pose[:3, :3].T @ opening.stage.sun(opening.when))  # fmt: skip
+    vehicle_root.matrix_world = Matrix(pose.tolist())
+own_hidden = {o: o.hide_render for r in vehicles.values() for o in (r, *r.children_recursive)}
+shown = dict.fromkeys(vehicles, True)
+
+
+def show(vid, visible):
+    """A vehicle in the render or out of it (each of its objects: hidden from the camera, the
+    shadows and the reflections alike; EEVEE's drawing follows, draw_pixels); its objects that
+    the model itself hides stay hidden."""
+    if shown[vid] != visible:
+        r = vehicles[vid]
+        for o in (r, *r.children_recursive):
+            o.hide_render = own_hidden[o] or not visible
+        shown[vid] = visible
+
+
+def show_vehicles(visible):
+    """Every vehicle in the render or out of it (out: the calibration's panels alone)."""
+    for vid in vehicles:
+        show(vid, visible)
 
 # the Sun: a sun lamp shines along its -Z; the solar disc's 0.53 deg
 sun_data = bpy.data.lights.new("Sun", "SUN")
@@ -572,6 +958,15 @@ if args.engine == "eevee" and not args.eevee_render:
         print("EEVEE not drawn off screen here (its render instead):", repr(error), flush=True)
 
 
+def match_viewport(objects):
+    """The viewport showing what the render shows (EEVEE draws it; the evaluated graph holds
+    it): an object hidden in the viewport is not evaluated, its world matrix left where it was
+    when it was hidden."""
+    for obj in objects:
+        if obj.hide_viewport != obj.hide_render:
+            obj.hide_viewport = obj.hide_render
+
+
 def draw_pixels():
     """The frame (its border, with use_border) as EEVEE draws it off screen: RGBA (float32,
     H x W x 4, rows bottom first, the colour premultiplied, linear)."""
@@ -593,9 +988,8 @@ def draw_pixels():
         off = VIEW["offscreen"] = gpu.types.GPUOffScreen(dw, dh, format="RGBA32F")
     dx = min(max(0, x0 - (dw - x1 + x0) // 2), lw - dw)
     dy = min(max(0, y0 - (dh - y1 + y0) // 2), lh - dh)
-    for obj in scene.objects:  # the viewport shows what is not hidden in it
-        if obj.hide_viewport != obj.hide_render:
-            obj.hide_viewport = obj.hide_render
+    match_viewport(scene.objects)  # the viewport shows what is not hidden in it
+    bpy.context.view_layer.update()
     projection = camera.calc_matrix_camera(bpy.context.evaluated_depsgraph_get(), x=lw, y=lh)
     sx, sy = lw / dw, lh / dh  # the drawn part's NDC to [-1, 1]
     cx, cy = (2 * dx + dw) / lw - 1, (2 * dy + dh) / lh - 1
@@ -660,14 +1054,17 @@ BOX_MARGIN = 8  # pixels around the target's projected bounds (the pixel filter'
 
 
 def target_box(width, height):
-    """The box (x0, y0, x1, y1; the ends excluded) the target's bounds cover in the camera's
-    frame, BOX_MARGIN around; None when they reach behind the camera or something instances
-    more geometry (the whole frame then)."""
+    """The box (x0, y0, x1, y1; the ends excluded) the bounds of the target and of the other
+    vehicles in the render cover in the camera's frame, BOX_MARGIN around; None when they reach
+    behind the camera or something instances more geometry (the whole frame then). Their
+    visibility in the viewport first (an object shown again after the drawing hid it: else its
+    world matrix of then)."""
+    match_viewport(o for r in vehicles.values() for o in (r, *r.children_recursive))
     bpy.context.view_layer.update()
     depsgraph = bpy.context.evaluated_depsgraph_get()
     to_camera = camera.matrix_world.inverted()
     us, vs = [], []
-    for obj in root.children_recursive:
+    for obj in (o for r in vehicles.values() for o in r.children_recursive):
         if obj.hide_render:
             continue
         if obj.instance_type != "NONE" or len(obj.particle_systems):
@@ -797,12 +1194,28 @@ def render_frame(path, box=None, times=None):
 
 # --- the calibration: a white panel square to the Sun, alone -------------------------------
 
+check_copies()  # (before anything is rendered)
+
+
+def reach(vid, graph):
+    """How far a vehicle's geometry reaches from its root (m: its bounds' corners)."""
+    to_root = vehicles[vid].matrix_world.inverted()
+    far = 0.0
+    for obj in vehicles[vid].children_recursive:
+        if obj.type in RENDERED:
+            evaluated = obj.evaluated_get(graph)
+            m = to_root @ evaluated.matrix_world
+            far = max([far] + [(m @ Vector(c)).length for c in evaluated.bound_box])
+    return far
+
+
+reaches = evaluated(lambda graph: {oid: reach(oid, graph) for oid in roster.ids}) if (
+    roster.ids) else {}  # fmt: skip
+
 ALBEDO = 0.5
 sun_dir = first.stage.sun(first.when)
 point_sun(sun_dir)
-root.hide_render = True
-for child in root.children_recursive:
-    child.hide_render = True
+show_vehicles(False)  # (every vehicle: the panel alone)
 bpy.ops.mesh.primitive_plane_add(size=2.0)
 panel = bpy.context.object
 lambert = bpy.data.materials.new("Panel")
@@ -824,9 +1237,7 @@ k_rgb = (calibration[24:40, 24:40, :3].reshape(-1, 3).mean(0) / ALBEDO).tolist()
 print("k_rgb of the sun lamp (pixel value per unit albedo at normal incidence):", k_rgb,
       flush=True)  # fmt: skip
 bpy.data.objects.remove(panel)
-root.hide_render = False
-for child in root.children_recursive:
-    child.hide_render = False
+show_vehicles(True)
 
 # --- the Earth's light as the world (earthshine), in the units of this sun lamp -------------
 
@@ -985,9 +1396,7 @@ if args.globe:
         elevation = math.pi / 2 - (np.arange(h) + 0.5) * math.pi / h
         solid = (2 * math.pi / w) * (math.pi / h) * np.cos(elevation)[:, None]
         sun_data.energy = 0.0  # the environment alone
-        root.hide_render = True
-        for child in root.children_recursive:
-            child.hide_render = True
+        show_vehicles(False)
         rows = []
         for label, n in (("nadir", (0, 0, -1)), ("ahead", (1, 0, 0)), ("left", (0, 1, 0)),
                          ("behind", (-1, 0, 0)), ("right", (0, -1, 0))):  # fmt: skip
@@ -1012,9 +1421,7 @@ if args.globe:
         worst = float(np.abs(np.array(rows) - 1).max())
         print(f"earthshine check: worst deviation {worst * 100:.1f} %", flush=True)
         sun_data.energy = args.sun_strength
-        root.hide_render = False
-        for child in root.children_recursive:
-            child.hide_render = False
+        show_vehicles(True)
 
 # --- the steps: render each as it comes ---------------------------------------------------
 
@@ -1030,11 +1437,24 @@ def provenance():
 
     asset_hash = (hashlib.sha256(args.asset.read_bytes()).hexdigest()
                   if args.asset and args.asset.is_file() else None)  # fmt: skip
-    return {"argv": argv, "commit": run("rev-parse", "HEAD"),
-            "git_dirty": bool(run("status", "--porcelain")), "asset_sha256": asset_hash,
-            "device": "CPU" if scene.cycles.device == "CPU" else "GPU",
-            "started": time.strftime("%Y-%m-%dT%H:%M:%S"), "resumed_after": len(done),
-            "raw_dropped": args.drop_raw}
+    out = {"argv": argv, "commit": run("rev-parse", "HEAD"),
+           "git_dirty": bool(run("status", "--porcelain")), "asset_sha256": asset_hash,
+           "device": "CPU" if scene.cycles.device == "CPU" else "GPU",
+           "started": time.strftime("%Y-%m-%dT%H:%M:%S"), "resumed_after": len(done),
+           "raw_dropped": args.drop_raw}
+    if len(roster):  # (the models the vehicles draw: --resume compares them)
+        out["objects_sha256"] = vehicles_meta(roster)[1]
+    return out
+
+
+def scene_counts():
+    """The vehicles' objects and the geometry (meshes, curves, ...) and materials they use: the
+    copies of a model add objects, neither geometry nor materials."""
+    objects = {o for r in vehicles.values() for o in r.children_recursive}
+    return {"vehicles": len(vehicles), "objects": len(objects),
+            "meshes": len({o.data for o in objects if o.data is not None}),
+            "materials": len({s.material for o in objects for s in o.material_slots
+                              if s.material is not None})}  # fmt: skip
 
 
 # the steps: render each as it comes. The Earth is asked for as soon as a step's state is known
@@ -1042,13 +1462,60 @@ def provenance():
 # premultiplied, as Cycles renders it; the frame's .npy (the colour straight) is made and
 # written in a thread while the server composes, and is on disk when the step is answered
 # (--drop-raw: none, the composed images are the frames). The writer keeps run.json's entries.
+extra = {"blender": bpy.app.version_string,
+         "asset": str(args.asset) if args.asset else "built-in", "provenance": provenance()}
+if len(roster):  # (the vehicles besides the target, and how many models they draw)
+    extra["objects"] = vehicles_meta(roster)[0]
+    extra["scene"] = scene_counts()
+    print("scene:", extra["scene"], flush=True)
 writer = RunWriter(
     args.output, args.width, args.height, K, first.stage, engine=f"blender-{args.engine}",
-    k_rgb=k_rgb, extra={"blender": bpy.app.version_string,
-                        "asset": str(args.asset) if args.asset else "built-in",
-                        "provenance": provenance()}, arrays=False)  # fmt: skip
+    k_rgb=k_rgb, extra=extra, arrays=False)  # fmt: skip
 writer.frames = list(done)
 raw_files = ThreadPoolExecutor(1, thread_name_prefix="frames")
+
+
+def stop(why):
+    """A step that cannot be rendered as asked: the run stops before it (exit code 1), what is
+    written kept (run.json complete), the Earth's server closed."""
+    raw_files.shutdown()
+    if server:
+        earth_light.close()
+        server.close()
+    writer.frames.sort(key=lambda f: as_utc(f["utc"]))  # (as at the end)
+    writer.save()
+    writer.close()
+    raise SystemExit(why)
+
+
+def each(steps):
+    """The steps, the run stopped at one that cannot be read (stop)."""
+    while True:
+        try:
+            step = next(steps)
+        except StopIteration:
+            return
+        except ValueError as error:
+            stop(f"a step cannot be rendered: {error}")
+        yield step
+
+
+def vehicle_poses(step):
+    """The other vehicles' poses at `step` (None: out of the render), or the run stopped before
+    it: a vehicle the steps' first did not declare, another asset, or one beyond the camera's
+    far clip (it would be cut off)."""
+    try:
+        poses = roster.poses(step)
+    except ValueError as error:
+        stop(str(error))
+    eye = step.world_from_camera[:3, 3]
+    for oid, pose in zip(roster.ids, poses, strict=True):
+        if pose is not None and np.linalg.norm(pose[:3, 3] - eye) + reaches[oid] > (
+                camera_data.clip_end):  # fmt: skip
+            stop(f"step {step.name}: object {oid!r} reaches "
+                 f"{np.linalg.norm(pose[:3, 3] - eye) + reaches[oid]:.0f} m from the camera, "
+                 f"beyond its far clip ({camera_data.clip_end:.0f} m)")  # fmt: skip
+    return poses
 
 
 def write_frame(path, crop, covered):
@@ -1061,10 +1528,11 @@ def write_frame(path, crop, covered):
 
 
 last, after = None, {}
-for step in steps:
+for step in each(steps):
     t0 = time.perf_counter()
     times, after = after, {}
     stage, when = step.stage, step.when
+    poses = vehicle_poses(step)  # (before anything of the step is asked for)
     earth = None
     if args.compose and server:  # rendered by the server while Blender renders
         earth = server.earth(step.world_from_camera, K, args.width, args.height, stage,
@@ -1093,6 +1561,10 @@ for step in steps:
     sun_data.energy = args.sun_strength * peak * scale
     root.matrix_world = Matrix(step.target_pose.tolist()) @ Matrix.Scale(root.scale[0], 4)
     camera.matrix_world = Matrix(step.world_from_camera.tolist())
+    for oid, pose in zip(roster.ids, poses, strict=True):  # (in the target's light: see above)
+        if pose is not None:
+            vehicles[oid].matrix_world = Matrix(pose.tolist())
+        show(oid, pose is not None)
     box = target_box(args.width, args.height) if args.render_box else None
     t1 = time.perf_counter()
     exr = work / f"{step.name}.exr"
@@ -1100,12 +1572,22 @@ for step in steps:
     t2 = time.perf_counter()
     raw = None if args.drop_raw else raw_files.submit(
         write_frame, args.output / f"{step.name}.npy", rgba, covered)
+    fields = {}
+    if roster.ids:  # each vehicle's state and pose, and how far from the target they are
+        fields["objects"] = [{"id": oid, "active": pose is not None,
+                              **({"pose": pose.tolist()} if pose is not None else {})}
+                             for oid, pose in zip(roster.ids, poses, strict=True)]  # fmt: skip
+        fields["formation_radius_m"] = round(float(max(
+            [np.linalg.norm(p[:3, 3]) for p in poses if p is not None], default=0.0)), 6)
     writer.add(step.name, step.utc, step.world_from_camera, frame=stage,
                target_quaternion_wxyz=step.raw["target"].get("quaternion_wxyz"),
                sunlight_rgb=shine.round(6).tolist(),
-               earthshine=str(map_path) if map_path else None)
+               earthshine=str(map_path) if map_path else None, **fields)
     answer = {"name": step.name, "rgba": str(args.output / f"{step.name}.npy"), "k_rgb": k_rgb,
               "gain": 1.0, "sunlight_rgb": shine.round(6).tolist()}  # fmt: skip
+    if roster.ids:  # (the vehicles in the frame)
+        answer["objects"] = [oid for oid, p in zip(roster.ids, poses, strict=True)
+                             if p is not None]  # fmt: skip
     t3 = time.perf_counter()
     if args.compose and server:
         dt = (when - last).total_seconds() if last else 0.0

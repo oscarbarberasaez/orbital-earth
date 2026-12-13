@@ -29,10 +29,14 @@ The Earth seen from a few metres away is the reference's: its ground is 420 km a
 yaw turns it.
 
 The Earth is composed at full resolution with 2 x 2 rays a pixel (--compose-scale 1
---compose-supersample 2, part of the shot): at half resolution (the closed loop's default, ~10 x
-fewer rays) its clouds come in soft blocks that boil as the view moves, and with one ray a pixel
-the clouds near the limb, where a pixel sees kilometres of them, alias into stair steps. It costs
-~0.5 s a frame on an RTX 5080 (~0.05 s at half resolution).
+--compose-supersample 2, part of the shot): at half resolution (--compose-scale 0.5, an option;
+the engines' default is 1) its clouds come in soft blocks that boil as the view moves, and with
+one ray a pixel the clouds near the limb, where a pixel sees kilometres of them, alias into
+stair steps. It costs
+~0.5 s a frame on an RTX 5080 (~0.05 s at half resolution). Blender runs with its own fixed
+settings, neither iterate nor production: Cycles at --samples 64, OptiX's denoiser, the whole
+frame and the exact Earth (--engine cycles --no-render-box --earth-quality exact); see
+docs/assets.md, Choosing a preset.
 
 Resumable: the steps are written once (steps.jsonl, with the shot's parameters in shot.json; a
 different shot in the same folder is refused), Blender runs with --resume (the steps whose
@@ -144,6 +148,27 @@ def git(*cmd):
     return out.stdout.strip()
 
 
+def blender_command(a, shot, out, steps_path):
+    """Blender's command for the shot (its options `a`), resumed where it stopped: its own fixed
+    settings, Cycles at --samples, OptiX's denoiser, the whole frame, the exact Earth."""
+    command = [a.blender, "-b", "--factory-startup", "--python",
+               str(ROOT / "examples" / "blender_render_target.py"), "--",
+               "--output", str(out), "--steps", str(steps_path), "--resume",
+               "--engine", "cycles", "--no-render-box", "--earth-quality", "exact",
+               "--asset", str(a.asset), "--asset-scale", str(a.asset_scale),
+               "--asset-rotation", *(str(x) for x in a.asset_rotation),
+               "--width", str(shot["width"]), "--height", str(shot["height"]),
+               "--hfov-deg", str(shot["hfov_deg"]), "--samples", str(a.samples),
+               "--globe", a.globe, "--server-python", a.server_python, "--compose",
+               "--compose-scale", str(shot["compose_scale"]),
+               "--compose-supersample", str(shot["compose_supersample"]),
+               "--environment-every", str(a.environment_every),
+               "--server-vram", str(a.server_vram)]  # fmt: skip
+    command += ["--tiles", a.tiles] if a.tiles else []
+    command += [] if a.keep_raw else ["--drop-raw"]
+    return command
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -164,7 +189,10 @@ def main():
     p.add_argument("--samples", type=int, default=64)
     p.add_argument("--environment-every", type=float, default=1.0)
     p.add_argument("--crf", type=int, default=18, help="x264 quality (render_orbit's)")
-    p.add_argument("--preset", default="medium", help="x264 preset (render_orbit's)")
+    p.add_argument("--x264-preset", "--preset", dest="preset", default="medium",
+                   help="the video's libx264 preset (render_orbit's --x264-preset); --preset "
+                   "is its former name, still accepted (Blender's render settings are fixed "
+                   "here, neither iterate nor production: see above)")
     p.add_argument("--keep-raw", action="store_true",
                    help="keep every frame's raw RGBA (.npy, 14.7 MB at 720p) and EXR; by "
                    "default only the composed images (~1 MB) stay")
@@ -191,21 +219,7 @@ def main():
         return
 
     # Blender, resumed where it stopped
-    command = [a.blender, "-b", "--factory-startup", "--python",
-               str(ROOT / "examples" / "blender_render_target.py"), "--",
-               "--output", str(out), "--steps", str(steps_path), "--resume",
-               "--preset", "production",
-               "--asset", str(a.asset), "--asset-scale", str(a.asset_scale),
-               "--asset-rotation", *(str(x) for x in a.asset_rotation),
-               "--width", str(shot["width"]), "--height", str(shot["height"]),
-               "--hfov-deg", str(shot["hfov_deg"]), "--samples", str(a.samples),
-               "--globe", a.globe, "--server-python", a.server_python, "--compose",
-               "--compose-scale", str(shot["compose_scale"]),
-               "--compose-supersample", str(shot["compose_supersample"]),
-               "--environment-every", str(a.environment_every),
-               "--server-vram", str(a.server_vram)]  # fmt: skip
-    command += ["--tiles", a.tiles] if a.tiles else []
-    command += [] if a.keep_raw else ["--drop-raw"]
+    command = blender_command(a, shot, out, steps_path)
     print(" ".join(command), flush=True)
     t0, count = time.time(), 0
     with open(out / "blender.log", "a", encoding="utf-8") as log:
