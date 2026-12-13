@@ -17,11 +17,13 @@
 import contextlib
 import json
 import os
+import queue
 import secrets
 import shlex
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -42,7 +44,12 @@ class EarthServer:
     the engine renders. Frames travel through the pipe, not through files; with `transport`
     "tcp" (or "auto") through a TCP connection to the server's address instead when one can be
     made (through WSL: the VM's, several times faster than the pipe through wsl.exe), else
-    through the pipe (`self.transport` says which)."""
+    through the pipe (`self.transport` says which).
+
+    While a request is written, the answers owed to the ones before are read by a thread: a
+    long answer (a map's floats) and a long request (a frame) sent while it is owed would
+    otherwise each wait for the other, the server writing its answer before it reads, the
+    client writing its request before it reads."""
 
     def __init__(self, command, transport="pipe"):
         if isinstance(command, str):
@@ -51,6 +58,15 @@ class EarthServer:
         self._rx, self._tx, self._sock = self.proc.stdout, self.proc.stdin, None
         self._next, self._pending, self._done, self._arrived = 0, [], {}, {}
         self._earths, self._earth_count = {}, 0
+        # the answers read aside (_read_aside): the first `_aside` of `_pending` are its, in
+        # `_ahead` in their order once read; `_owed` of them still to read, by `_reader` while
+        # `_reading`; `_ended`: why an answer could not be read (none read after it);
+        # `_given_up`: the taking of an answer interrupted (none handed out after it, _collect),
+        # or the sending of a request (send); `_sending`: a send neither done nor undone yet
+        self._aside, self._owed, self._ended, self._given_up = 0, 0, None, False
+        self._sending = False
+        self._reader, self._reading, self._starting = None, False, None
+        self._ahead, self._lock = queue.SimpleQueue(), threading.Lock()
         self.write_errors = []  # files the server could not write
         ready = self._read_one()
         self.k_rgb = ready["k_rgb"]  # the units of its maps
@@ -153,13 +169,19 @@ class EarthServer:
             pos += k
         return bytes(buf) if n < (1 << 16) else buf
 
-    def _read_one(self):
+    def _read_message(self):
         line = self._rx.readline()
         if not line:
             raise RuntimeError(f"orbital-earth serve ended (exit {self.proc.poll()})")
         message = json.loads(line)
         if message.get("payload"):
             message["_payload"] = self._read_exact(int(message["payload"]))
+        return message
+
+    def _read_one(self):
+        return self._noted(self._read_message())
+
+    def _noted(self, message):
         if message.get("write_errors"):
             self.write_errors += message["write_errors"]
             print("orbital-earth serve could not write:", *message["write_errors"],
@@ -173,18 +195,160 @@ class EarthServer:
             payload = memoryview(np.ascontiguousarray(payload)).cast("B")
         if payload is not None:
             req["payload"] = len(payload)
-        self._tx.write(json.dumps(req).encode("utf-8") + b"\n")
-        if payload is not None:
-            self._tx.write(payload)
-        self._tx.flush()
-        ticket, self._next = self._next, self._next + 1
-        self._pending.append(ticket)
+        line = json.dumps(req).encode("utf-8") + b"\n"  # (an error here: nothing changed)
+        if self._broken() is not None:  # its answer could not be told from another's
+            raise self._unreadable()
+        unread = len(self._pending) - self._aside
+        # what this changes, as one step: a failure (an error, a Ctrl+C anywhere in it) undoes
+        # it where what it did is known for certain, else gives the session up (_send_failed);
+        # `_sending` stays set if even that is cut short, and gives it up at its next use
+        stage, before, token, start = "nothing", self._reader, object(), False
+        try:
+            self._sending = True
+            if unread:  # read aside while this one is written (see the class)
+                stage = "counting"  # (from here, before each step: a step perhaps done)
+                with self._lock:  # (a thread reading reads these too before it ends)
+                    self._owed += unread
+                    start, self._reading = not self._reading, True
+                    if start:  # the thread's token, claimed by it as it begins (_read_aside)
+                        self._starting = token
+                self._aside += unread
+                if start:
+                    stage = "counted"
+                    reader = threading.Thread(target=self._read_aside, args=(token,), daemon=True,
+                                              name="orbital-earth-answers")  # fmt: skip
+                    self._reader = reader
+                    stage = "starting"
+                    reader.start()
+            stage = "writing"
+            self._tx.write(line)
+            if payload is not None:
+                self._tx.write(payload)
+            self._tx.flush()
+            ticket, self._next = self._next, self._next + 1
+            self._pending.append(ticket)
+            self._sending = False
+        except BaseException as e:
+            self._send_failed(e, stage, unread, before, token, start)
+            raise
         return ticket
 
+    def _send_failed(self, e, stage, unread, before, token, start):
+        """Undo a send that failed at `stage` where nothing was written and what it changed is
+        known: nothing yet; or a reading thread that was to start, not begun (it will not read:
+        the answers read where waited for) or begun (it reads them, as counted). Else (counters
+        perhaps half changed, a thread already reading them; a request perhaps partly written,
+        or written and not ticketed) the session is given up: nothing more is sent (its quit
+        neither: the server would take it for the rest of the request) nor handed out."""
+        if stage == "nothing":
+            self._sending = False
+            return
+        if stage in ("counted", "starting") and start:
+            with self._lock:
+                undo = self._starting is token
+                if undo:
+                    self._starting = None
+                    self._owed, self._reading = self._owed - unread, False
+            if undo:
+                self._aside -= unread
+                self._reader = before
+            self._sending = False
+            return
+        self._give_up(e)
+
+    def _give_up(self, e):
+        with self._lock:  # (the reading thread stops after its read)
+            if self._ended is None:  # (else the first reason kept)
+                self._ended = e
+        self._given_up = True
+
+    def _broken(self):
+        """Why the session serves no more (None if it serves): an answer that could not be read
+        or taken, a request that could not be wholly sent (a send cut short even in its undoing
+        counts)."""
+        if self._sending and self._ended is None:
+            self._give_up(RuntimeError("a request's sending was cut short"))
+        return self._ended
+
+    def _read_aside(self, token):
+        """The thread reading the answers owed when a request was sent, in order; it ends with
+        them (they come, or the server's end does, or one cannot be read). It reads nothing if
+        its start was undone before it began (send)."""
+        with self._lock:
+            if self._starting is not token:
+                return
+            self._starting = None
+        while True:
+            with self._lock:
+                if not self._owed or self._ended is not None:
+                    self._reading = False
+                    return
+                self._owed -= 1
+            try:
+                message = self._read_message()
+            except BaseException as e:  # raised where the answer is waited for
+                # published before it is put: whoever takes it from the queue finds the end
+                # for the answers after it, owed but never to come (_next_answer)
+                with self._lock:
+                    if self._ended is None:  # (else the first reason kept)
+                        self._ended = e
+                    self._reading = False
+                self._ahead.put(e)
+                return
+            self._ahead.put(message)
+
+    def _unreadable(self):
+        """The error once an answer could not be read (the server's end, a line that is not
+        one, an interrupt in the middle of one) or taken (an interrupted wait, _collect), or a
+        request could not be wholly sent (send): where the next one begins, or whose the next
+        one is, is unknown, the answers after it never told apart from another request's. The
+        session serves no more: start another."""
+        e = self._ended
+        error = RuntimeError("orbital-earth serve: no answer can be read after one that could "
+                             "not be, nor a request sent after one that could not be wholly "
+                             f"sent ({type(e).__name__}: {e}); start another "
+                             "EarthServer")  # fmt: skip
+        error.__cause__ = e
+        return error
+
+    def _next_answer(self):
+        if not self._aside:
+            if self._ended is not None:
+                raise self._unreadable()
+            try:
+                return self._read_one()
+            except BaseException as e:
+                with self._lock:
+                    if self._ended is None:
+                        self._ended = e
+                raise
+        self._aside -= 1
+        # the reading ended before it: the end once the answers read before it are taken (in
+        # the queue before `_ended` is set; the end put just after, perhaps not yet); given up:
+        # those left in the queue are no longer known to be whose they look (_collect)
+        if self._given_up or (self._ended is not None and self._ahead.empty()):
+            raise self._unreadable()
+        message = self._ahead.get()
+        if isinstance(message, BaseException):
+            raise self._unreadable()
+        return self._noted(message)
+
     def _collect(self, ticket):
+        self._broken()  # (a send cut short: given up)
         while ticket not in self._done:
-            t = self._pending.pop(0)
-            self._done[t] = message = self._read_one()
+            if not self._pending:  # (nothing taken: the session serves on, unless given up)
+                if self._given_up:  # (the ticket's answer perhaps the one lost, below)
+                    raise self._unreadable()
+                raise IndexError(f"orbital-earth serve: no answer is owed to ticket {ticket!r}")
+            try:
+                t = self._pending.pop(0)
+                self._done[t] = message = self._next_answer()
+            except BaseException as e:
+                # the ticket taken, its answer perhaps not (a Ctrl+C in the queue's get, or
+                # between it and here: the answer left in the queue, or lost): the next would be
+                # handed to the wrong ticket, so none is (an end already met: nothing changes)
+                self._give_up(e)
+                raise
             arrived = self._arrived.pop(t, None)
             if arrived is not None:
                 arrived(message)
@@ -383,13 +547,69 @@ class EarthServer:
         if self.write_errors:
             raise RuntimeError(f"orbital-earth serve could not write: {self.write_errors}")
 
-    def close(self):
-        """Quit the server once it has written its files; an error if some could not be."""
+    _grace = 5.0  # s a server given up has to end by itself at close before it is killed
+
+    def _drop_stdin(self):
+        """The server's stdin closed without writing what is still buffered there (a request
+        partly written: the server sees its requests' end in the middle of it, not the rest)."""
+        stdin = self.proc.stdin
         with contextlib.suppress(Exception):
-            self.request(op="quit")
-        for f in (self._tx, self._rx) if self._sock is not None else ():
+            getattr(stdin, "raw", stdin).close()
+        with contextlib.suppress(Exception):
+            stdin.close()  # (its raw end closed: nothing flushed)
+
+    def _end_process(self):
+        """The server this client started, told its requests' end, killed if it has not ended
+        within `_grace` s (no other process is touched)."""
+        self._drop_stdin()
+        try:
+            self.proc.wait(timeout=self._grace)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(OSError):
+                self.proc.kill()
+
+    def _end_pipe(self):
+        """The server through the pipe, no quit sent (the session ended or given up): its
+        answers unread would hold a server writing them, its stdin's end unseen, so the pipe
+        they come through is closed first. A thread still reading aside holds that pipe (closing
+        it would wait for the thread's read, perhaps for ever): it is closed once the server
+        has ended, and the thread then has seen its answers' end. Either way the server is
+        told its requests' end and killed if it has not ended within `_grace` s."""
+        reader = self._reader
+        alive = reader is not None and reader.is_alive()
+        if not alive:
             with contextlib.suppress(Exception):
-                f.close()
+                self._rx.close()
+        self._end_process()
+        if alive:
+            reader.join(timeout=5.0)
+            if not reader.is_alive():
+                with contextlib.suppress(Exception):
+                    self._rx.close()
+
+    def close(self):
+        """Quit the server once it has written its files; an error if some could not be. After
+        an interrupted wait or send (the session given up) the server is stopped without its
+        quit: it is killed if it does not end by itself within a few seconds (`_grace`)."""
+        if self._broken() is None:
+            with contextlib.suppress(Exception):
+                self.request(op="quit")
+        given_up = self._ended is not None  # no quit sent, or none answered
+        if self._sock is not None:  # (a thread still reading aside sees the end: on Windows
+            # not always at the shutdown, at the server's end then)
+            with contextlib.suppress(OSError):
+                self._sock.shutdown(socket.SHUT_RDWR)
+            if given_up:
+                self._end_process()
+        elif given_up:
+            self._end_pipe()
+        reader = self._reader
+        if reader is not None:
+            reader.join(timeout=5.0)
+        reading = reader is not None and reader.is_alive()  # (its file not closed under it)
+        for f in (self._tx, self._rx)[:1 if reading else 2] if self._sock is not None else ():
+            with contextlib.suppress(Exception):
+                f.close()  # (shut down: a request partly written is not sent on)
         if self._sock is not None:
             self._sock.close()
         with contextlib.suppress(Exception):

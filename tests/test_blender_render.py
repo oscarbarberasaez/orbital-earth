@@ -71,7 +71,8 @@ def runs(tmp_path_factory):
     for label, extra in (("whole", []), ("box", ["--render-box"]),
                          ("half", ["--render-box", "--render-scale", 0.5])):  # fmt: skip
         output = folder / label
-        log = blender("--preset", "production", "--cpu", "--output", output, "--steps", steps,
+        log = blender("--engine", "cycles", "--no-render-box", "--earth-quality", "exact",
+                      "--cpu", "--output", output, "--steps", steps,
                       "--width", W, "--height", H, "--hfov-deg", HFOV, "--samples", 4,
                       "--timing", *extra)  # fmt: skip
         out[label] = output, answers(log)
@@ -207,8 +208,8 @@ def test_eevee_drawn_off_screen_is_its_render(tmp_path):
     for label, extra in (("drawn", []), ("rendered", ["--eevee-render"]),
                          ("drawn-box", ["--render-box"]),
                          ("rendered-box", ["--render-box", "--eevee-render"])):  # fmt: skip
-        log = blender("--preset", "production", "--engine", "eevee", "--samples", 4,
-                      "--output", tmp_path / label,
+        log = blender("--engine", "eevee", "--samples", 4, "--no-render-box",
+                      "--earth-quality", "exact", "--output", tmp_path / label,
                       "--steps", steps, "--width", w, "--height", h, "--hfov-deg", HFOV,
                       "--timing", *extra)  # fmt: skip
         assert "not drawn off screen" not in log
@@ -236,8 +237,8 @@ def test_presets_set_the_render_and_options_still_override(tmp_path):
             ("iterate", ["--preset", "iterate"], "blender-eevee", True),
             ("iterate-cycles", ["--preset", "iterate", "--engine", "cycles", "--cpu"],
              "blender-cycles", True),
-            ("production", ["--preset", "production", "--cpu", "--samples", 2],
-             "blender-cycles", False)):  # fmt: skip
+            ("cycles", ["--engine", "cycles", "--no-render-box", "--earth-quality", "exact",
+                        "--cpu", "--samples", 2], "blender-cycles", False)):  # fmt: skip
         log = blender("--output", tmp_path / label, "--steps", steps, "--width", W, "--height",
                       H, "--hfov-deg", HFOV, "--timing", *extra)  # fmt: skip
         run = json.loads((tmp_path / label / "run.json").read_text(encoding="utf-8"))
@@ -248,8 +249,9 @@ def test_presets_set_the_render_and_options_still_override(tmp_path):
 
 def test_optix_denoiser_on_the_cpu_falls_back(tmp_path):
     # OptiX's denoiser is the default: on the CPU (no OptiX device) OpenImageDenoise instead
-    log = blender("--preset", "production", "--cpu", "--output", tmp_path / "run", "--steps",
-                  write_steps(tmp_path, 1), "--width", W, "--height", H, "--samples", 4)
+    log = blender("--engine", "cycles", "--no-render-box", "--earth-quality", "exact", "--cpu",
+                  "--output", tmp_path / "run", "--steps", write_steps(tmp_path, 1),
+                  "--width", W, "--height", H, "--samples", 4)
     assert "OpenImageDenoise instead" in log
     assert [r["name"] for r in answers(log)] == ["frame00000"]
     assert np.isfinite(np.load(tmp_path / "run" / "frame00000.npy")).all()
