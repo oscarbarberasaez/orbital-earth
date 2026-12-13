@@ -19,7 +19,7 @@ by one with frames.json, so an interrupted run resumes) and feed it raw to ffmpe
 the video while the next frames render (`--video stream`): in segments of `--segment` frames
 (video/seg_*.mp4, each finished on its own: a resumed run only redoes the unfinished one), joined
 into orbit.mp4 at the end without encoding again. `--encoder`: libx264 (default, `--crf`,
-`--preset`) or NVIDIA's encoder (h264_nvenc, hevc_nvenc; `--cq`), much faster on the CPU.
+`--x264-preset`) or NVIDIA's encoder (h264_nvenc, hevc_nvenc; `--qp`), much faster on the CPU.
 `--video end`: as before, the video encoded from the saved images once they are all there.
 `--images none` (with `--video stream`): only the video (a run then works in whole segments).
 `--renderer fast`: the monolithic GPU kernel (orbital_earth.fast) for the frames and the
@@ -370,7 +370,9 @@ def main():
     p.add_argument("--jpeg-quality", type=int, default=92, help="of the frames")
     p.add_argument("--crf", type=int,
                    help="x264 quality (lower: better; default 16 fed the frames, 18 the JPEGs)")
-    p.add_argument("--preset", default="medium", help="x264 preset (slow: smaller, better)")
+    p.add_argument("--x264-preset", "--preset", dest="preset", default="medium",
+                   help="libx264's preset (slow: smaller, better; NVENC takes its own, p7); "
+                   "--preset is its former name, still accepted")
     p.add_argument("--qp", type=int, default=18, help="NVENC's quantiser (lower: better)")
     p.add_argument("--prefetch", type=int, default=8,
                    help="frames ahead whose tiled patch is assembled meanwhile (with --tiles and "

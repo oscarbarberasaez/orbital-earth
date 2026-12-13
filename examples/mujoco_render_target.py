@@ -23,24 +23,47 @@ also renders the Earth behind every frame (the camera look, an automatic exposur
 the sequence): the image the loop would see. MuJoCo's rasteriser is linear in the light and 8
 bits deep: in the Earth's shadow every light of the step is raised by a gain that brings its
 brightest face back to --sun-diffuse (recorded per frame as `gain`; the composition divides by
-it). --preset iterate (the default, the reference configuration) asks the server for its
-realtime Earth (--earth-quality realtime: approximate, faster); --preset production for the
-exact one.
+it). --preset iterate (the default, where to start: developing, iterating, closed loops) asks
+the server for its realtime Earth (--earth-quality realtime: approximate, faster);
+--earth-quality exact for the exact one.
 
 For each step the run folder gets the linear colour and alpha (<name>.npy, 2x2 supersampled by
 default, the alpha from the segmentation), the depth (<name>-depth.npy, metres along the view,
 inf where nothing is), and in run.json the camera, the stage's place and the light. With
 --drop-raw (and --compose) the composed images are the frames: no .npy is written, the answer's
-`rgba` and `depth` are null, and only the box the target covers is reduced and sent.
+`rgba` and `depth` are null, and only the box the target covers is reduced and sent. With
+--ids, also the vehicle seen in each pixel (<name>-ids.npy, uint16: 0 nothing, 1 the target,
+then the objects' labels in run.json; of a pixel's subpixels, the nearest one's: the depth's;
+0 also where that nearest is a tendon, skin or flex of the target's MJCF, drawn and covering
+but neither a geom nor a site).
 
 Your satellite: --asset model.xml (an MJCF: its bodies are attached to the target, with their
 meshes and materials) or --asset mesh.obj|stl (one mesh, --asset-scale to metres).
+
+More vehicles: the steps' "objects" (orbital_earth.steps; docs/multisatellite.md), each a mocap
+body made when the scene is prepared, from the first step (which declares them all), and posed
+at every step; an inactive or left-out one is hidden (its geoms and sites drawn nowhere, its
+lights off: no image, no shadow, no light), and shown again as it was when it comes back. One
+inactive at the first step does not count in the model's extent (the far plane, the Sun's
+shadow map); the near plane, in metres, is never farther than the target alone's (one active
+far away at the first step does not clip what is near: docs/multisatellite.md, its limits).
+All are in one MuJoCo scene: the engine resolves which hides which and their
+shadows on one another, and each camera gets one RGBA, one composition with the Earth (the box
+read back and sent spans every vehicle drawn). An object's "asset": null (the target's model),
+"builtin", or an MJCF or mesh file (a path, from the working folder; one mesh file is loaded
+once for all its copies; an object's MJCF may not have tendons, flexes, skins nor elements
+outside its bodies: refused). --crossing N stands in for a simulation with N vehicles crossing
+in front of a still camera (orbital_earth.steps.crossing_steps). The light (the Sun, the
+Earth's shadow and light) is the target's for all of them: a close formation.
 
 Run with a Python that has MuJoCo (>= 3.2) and NumPy (not PyTorch; the server has it):
 
     python examples/mujoco_render_target.py --output runs/mujoco-demo \\
         --globe ~/earth/globe-2026-09-22 --server-python ~/venv/bin/python --compose
     python examples/mujoco_render_target.py --output runs/sim --steps - ...   # fed by your loop
+
+Which preset for what, the commands at 1080p (--width 1920 --height 1080) and how to tell which
+renderer ran: docs/assets.md, Choosing a preset.
 """
 
 import argparse
@@ -62,10 +85,18 @@ from orbital_earth.client import EarthLightLoop, EarthServer  # noqa: E402
 from orbital_earth.eclipse import sunlight_approx  # noqa: E402
 from orbital_earth.frames import intrinsics, latlong_directions  # noqa: E402
 from orbital_earth.stage import RunWriter, look_at_gl, read_hdr  # noqa: E402
-from orbital_earth.steps import Step, demo_steps, read_steps, reply  # noqa: E402
+from orbital_earth.steps import (  # noqa: E402
+    ObjectRoster,
+    Step,
+    crossing_steps,
+    demo_steps,
+    read_steps,
+    reply,
+)
 
 SUN_SPECULAR = 0.3  # the sun light's specular (MuJoCo's highlights)
 ALBEDO = 0.5  # the calibration panel's
+HIDDEN = 5  # the geom and site group an inactive object's go to (drawn by no option here)
 
 parser = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -77,6 +108,10 @@ parser.add_argument("--lat", type=float, default=21.0, help="(examples' trajecto
 parser.add_argument("--lon", type=float, default=-157.5, help="(examples' trajectory)")
 parser.add_argument("--seconds", type=float, default=20.0, help="(examples' trajectory)")
 parser.add_argument("--fps", type=float, default=30.0, help="(examples' trajectory)")
+parser.add_argument("--crossing", type=int, metavar="N",
+                    help="instead of the examples' trajectory, N vehicles crossing in front of a "
+                    "still camera (the target and N - 1 objects; orbital_earth.steps."
+                    "crossing_steps at --utc, --lat, --lon over --seconds at --fps)")
 parser.add_argument("--asset", type=Path, help="your satellite: an MJCF .xml or a .obj/.stl mesh")
 parser.add_argument("--asset-scale", type=float, default=1.0, help="a mesh's scale to metres")
 parser.add_argument("--width", type=int, default=1280)
@@ -96,11 +131,11 @@ parser.add_argument("--server-vram", type=float, default=8.0,
                     help="the GPU memory the server may take (GB): the rest stays the engine's "
                     "(without a bound it takes what is free and the engine falls back slowly)")
 # the settings as a whole, as the Blender and Isaac examples' (each still overridden by its option)
-PRESETS = {"iterate": {"earth_quality": "realtime"}, "production": {"earth_quality": "exact"}}
+PRESETS = {"iterate": {"earth_quality": "realtime"}}
 parser.add_argument("--preset", choices=tuple(PRESETS), default="iterate",
-                    help="iterate (the default, the reference configuration: the server's "
-                    "realtime Earth, the exact one where it has no warp backend) "
-                    "or production (the exact Earth)")
+                    help="iterate (the default, where to start: the server's realtime Earth, "
+                    "the exact one where it has no warp backend; --earth-quality exact: the "
+                    "exact Earth, the same render); production is the Blender example's alone")
 parser.add_argument("--earth-quality", choices=("exact", "realtime"), default="exact",
                     help="the server's estimator of the Earth (its warp backend): exact, or "
                     "realtime (approximations, for video)")
@@ -130,6 +165,10 @@ parser.add_argument("--drop-raw", action="store_true",
                     help="with --compose: no frame nor depth (.npy) written, the composed "
                     "images kept (a video's frames); only the box the target covers is "
                     "reduced, and the step is answered without waiting for files")
+parser.add_argument("--ids", action="store_true",
+                    help="also <name>-ids.npy: the vehicle seen in each pixel (uint16 labels: 0 "
+                    "nothing, 1 the target, the objects' in run.json; one more render, of the "
+                    "segmentation)")
 parser.add_argument("--render-check", action="store_true",
                     help="also render every frame the first way (three renders) and stop if "
                     "it is not the same to the bit")
@@ -257,9 +296,8 @@ def fit_lights(target, iterations=3000):
 
 # --- the scene ------------------------------------------------------------------------------
 
-def builtin_satellite(spec, body, sun_stage):
-    """A generic satellite, ~10 m across, as MuJoCo geoms: a gold-foil bus, two wings of solar
-    cells along Y turned about it to face the Sun, a high-gain antenna to the Earth (-Z)."""
+def builtin_materials(spec):
+    """The built-in satellite's texture and materials, once per scene (its copies share them)."""
     spec.add_texture(name="cells", type=mujoco.mjtTexture.mjTEXTURE_2D,
                              builtin=mujoco.mjtBuiltin.mjBUILTIN_FLAT,
                              mark=mujoco.mjtMark.mjMARK_EDGE, width=64, height=64,
@@ -270,9 +308,18 @@ def builtin_satellite(spec, body, sun_stage):
     spec.add_material(name="white", rgba=[0.75, 0.75, 0.73, 1], specular=0.1)
     spec.add_material(name="aluminium", rgba=[0.6, 0.6, 0.62, 1], specular=0.4, shininess=0.4)
 
+
+def builtin_satellite(spec, body, sun_stage, prefix="", materials=True):
+    """A generic satellite, ~10 m across, as MuJoCo geoms (named after `prefix`, one per copy):
+    a gold-foil bus, two wings of solar cells along Y turned about it to face the Sun
+    (`sun_stage`, in the body's axes), a high-gain antenna to the Earth (-Z). `materials`:
+    builtin_materials first (False for a copy after the first)."""
+    if materials:
+        builtin_materials(spec)
+
     def box(name, half, pos, mat, quat=(1, 0, 0, 0)):
-        g = body.add_geom(name=name, type=mujoco.mjtGeom.mjGEOM_BOX, size=half, pos=pos,
-                          quat=quat, material=mat)
+        g = body.add_geom(name=prefix + name, type=mujoco.mjtGeom.mjGEOM_BOX, size=half,
+                          pos=pos, quat=quat, material=mat)
         g.contype = g.conaffinity = 0
         return g
 
@@ -282,28 +329,64 @@ def builtin_satellite(spec, body, sun_stage):
     for side in (-1, 1):
         box(f"boom{side}", [0.04, 0.6, 0.04], [0, side * 1.4, 0.2], "aluminium")
         box(f"wing{side}", [0.9, 2.0, 0.02], [0, side * 4.0, 0.2], "cells", quat)
-    dish = body.add_geom(name="antenna", type=mujoco.mjtGeom.mjGEOM_ELLIPSOID,
+    dish = body.add_geom(name=prefix + "antenna", type=mujoco.mjtGeom.mjGEOM_ELLIPSOID,
                          size=[0.7, 0.7, 0.18], pos=[0, 0, -1.2], material="white")
     dish.contype = dish.conaffinity = 0
 
 
-def add_asset(spec, body, path, scale):
-    """Your satellite in the target body: an MJCF's bodies (attached, with their assets), or a
-    mesh file as one geom."""
+def add_asset(spec, body, path, scale, prefix="asset/", name="asset", meshes=None,
+              hideable=False):
+    """A satellite in a body: an MJCF's bodies (attached, with their assets, named after
+    `prefix`), or a mesh file as one geom `name` (the mesh loaded once per file: `meshes`, the
+    scene's {path: mesh name}, shared by its copies). `hideable` (an object's model, hidden
+    while inactive by its geoms, sites and lights): an MJCF with what that cannot hide
+    (tendons, flexes, skins) or with elements outside its bodies (left out by the attaching) is
+    refused."""
     if path.suffix.lower() == ".xml":
         child = mujoco.MjSpec.from_file(str(path))
+        if hideable:
+            world = child.worldbody
+            loose = {kind: [e.name for e in getattr(child, kind)]
+                     for kind in ("tendons", "flexes", "skins")}
+            loose.update({f"worldbody {kind}": [e.name for e in getattr(world, kind)]
+                          for kind in ("geoms", "sites", "lights")})
+            loose = {k: v for k, v in loose.items() if v}
+            if loose:
+                raise ValueError(f"{path}: an object's MJCF may not have "
+                                 + "; ".join(f"{k} {v}" for k, v in loose.items())
+                                 + " (only its bodies are attached, and an inactive object is "
+                                 "hidden by its geoms, sites and lights)")
         frame = body.add_frame()
         top = child.worldbody.first_body()
         while top is not None:
             for joint in list(top.joints):  # the target's free joint moves it
                 child.delete(joint)
-            frame.attach_body(top, "asset/", "")
+            frame.attach_body(top, prefix, "")
             top = child.worldbody.next_body(top)
         return
-    spec.add_mesh(name="asset", file=str(path.resolve()), scale=[scale] * 3)
-    g = body.add_geom(name="asset", type=mujoco.mjtGeom.mjGEOM_MESH, meshname="asset",
+    meshes = {} if meshes is None else meshes
+    key = str(path.resolve())
+    if key not in meshes:
+        meshes[key] = "asset" if not meshes else f"asset{len(meshes)}"
+        spec.add_mesh(name=meshes[key], file=key, scale=[scale] * 3)
+    g = body.add_geom(name=name, type=mujoco.mjtGeom.mjGEOM_MESH, meshname=meshes[key],
                       rgba=[0.7, 0.7, 0.7, 1])
     g.contype = g.conaffinity = 0
+
+
+def nearest_labels(labels, zbuf, s):
+    """The label of each s x s block (h s x w s -> h x w) of the nearest of its subpixels (the
+    reverse-Z buffer `zbuf`'s largest, the one FastRender's depth is; ties: the first in
+    raster order): 0 where none is covered."""
+    if s == 1:
+        return labels
+    h, w = labels.shape[0] // s, labels.shape[1] // s
+
+    def blocks(x):
+        return x.reshape(h, s, w, s).transpose(0, 2, 1, 3).reshape(h, w, s * s)
+
+    nearest = blocks(zbuf).argmax(-1)[..., None]
+    return np.take_along_axis(blocks(labels), nearest, -1)[..., 0]
 
 
 # --- the frame: colour, alpha and depth -------------------------------------------------------
@@ -480,6 +563,7 @@ class FastRender:
                 read = whole
                 rgb8, zbuf = self._read(read, s)
         t1 = time.perf_counter()
+        self._last = (read, zbuf)  # (for labels, right after)
         rx0, ry0, rx1, ry1 = read
         rh, rw = ry1 - ry0, rx1 - rx0
         rgba_f, depth_f, half_f, _ = slot = self._frames(h, w)
@@ -530,16 +614,53 @@ class FastRender:
                          read=[int(v) for v in read])  # fmt: skip
         return rgba, depth, half, box
 
+    def labels(self, label_of_geom, label_of_site, s):
+        """The label of the vehicle seen in each pixel of the frame just rendered (h x w,
+        uint16; called right after it): its scene drawn once more for the segmentation, each
+        subpixel's geom or site turned into its vehicle's label (`label_of_geom`,
+        `label_of_site`: per model geom and site; anything else, 0), each pixel given its
+        nearest subpixel's (nearest_labels: the depth's). Outside the box read back, 0 (nothing
+        is drawn there)."""
+        r = self.renderer
+        h, w = r.height // s, r.width // s
+        out = np.zeros((h, w), np.uint16)
+        (x0, y0, x1, y1), zbuf = self._last
+        if zbuf is None:
+            return out
+        r.enable_segmentation_rendering()
+        try:
+            segment = r.render()  # (the scene as updated for the frame; rows top first)
+        finally:
+            r.disable_segmentation_rendering()
+        segment = segment[y0 * s:y1 * s, x0 * s:x1 * s]
+        objid, objtype = segment[..., 0], segment[..., 1]
+        labels = np.zeros(objid.shape, np.int32)
+        geom = objtype == int(mujoco.mjtObj.mjOBJ_GEOM)  # (an int: not per element)
+        site = objtype == int(mujoco.mjtObj.mjOBJ_SITE)
+        labels[geom] = label_of_geom[objid[geom]]
+        labels[site] = label_of_site[objid[site]]
+        out[y0:y1, x0:x1] = nearest_labels(labels, zbuf, s)
+        return out
+
 
 def main():
     parser.set_defaults(**PRESETS[parser.parse_known_args()[0].preset])
     a = parser.parse_args()
     if a.drop_raw and not a.compose:
         parser.error("--drop-raw keeps only the composed images: it needs --compose")
+    if a.steps and a.crossing is not None:
+        parser.error("--steps or --crossing, not both")
+    if a.crossing is not None and a.crossing < 1:
+        parser.error(f"--crossing N: N >= 1 vehicles, not {a.crossing}")
+    if a.ids and a.drop_raw:
+        parser.error("--ids writes <name>-ids.npy, --drop-raw no .npy: not both")
+    made = (crossing_steps(a.crossing, a.utc, a.lat, a.lon, a.seconds, a.fps)
+            if a.crossing is not None
+            else demo_steps(a.utc, a.lat, a.lon, seconds=a.seconds, fps=a.fps))  # fmt: skip
     steps = (read_steps(a.steps) if a.steps else
-             (Step.from_dict(d, i) for i, d in enumerate(demo_steps(
-                 a.utc, a.lat, a.lon, seconds=a.seconds, fps=a.fps))))  # fmt: skip
+             (Step.from_dict(d, i) for i, d in enumerate(made)))  # fmt: skip
     first = next(steps)
+    roster = ObjectRoster(first)  # the other vehicles, made now, posed at every step
     steps = itertools.chain([first], steps)
     s = a.supersample
     W, H = a.width * s, a.height * s
@@ -560,10 +681,41 @@ def main():
     # the target and the servicer's camera: mocap bodies, posed by the steps (the simulation
     # moves them; add your own bodies, arms or contacts to the target for MuJoCo to simulate)
     target = spec.worldbody.add_body(name="target", mocap=True)
-    if a.asset:
-        add_asset(spec, target, a.asset, a.asset_scale)
-    else:
-        builtin_satellite(spec, target, first.target_pose[:3, :3].T @ first.stage.sun(first.when))
+    first_sun = first.stage.sun(first.when)
+    meshes, materials = {}, []
+
+    def satellite(body, asset, pose, prefix, name, mjcf_prefix, hideable):
+        """A vehicle's model in its mocap body: "builtin" (its geoms named after `prefix`), or
+        an MJCF (its elements after `mjcf_prefix`) or mesh file (one geom `name`)."""
+        if asset == "builtin":
+            builtin_satellite(spec, body, pose[:3, :3].T @ first_sun, prefix,
+                              materials=not materials)  # fmt: skip
+            materials.append(True)
+        else:
+            add_asset(spec, body, Path(asset), a.asset_scale, mjcf_prefix, name, meshes,
+                      hideable)  # fmt: skip
+
+    target_asset = str(a.asset) if a.asset else "builtin"
+    # the target's names as before: the built-in's geoms unprefixed, a mesh's geom "asset", an
+    # MJCF's elements under "asset/"
+    satellite(target, target_asset, first.target_pose, "", "asset", "asset/", False)
+
+    def add_object(oid):
+        """An object's mocap body, placed where the first step has it, its model in it: the
+        body "object:<label>", its elements under "object:<label>/" (the roster's label, an
+        integer: no name of the target's nor of another object's can clash, whatever the ids,
+        "a" and "a/b" included; the ids themselves stay as given, in run.json and the
+        replies)."""
+        o = first.object(oid)
+        quat = np.empty(4)
+        mujoco.mju_mat2Quat(quat, np.ascontiguousarray(o.pose[:3, :3]).flatten())
+        body = spec.worldbody.add_body(name=internal[oid], mocap=True, pos=o.pose[:3, 3],
+                                       quat=quat)  # fmt: skip
+        name = internal[oid] + "/"
+        satellite(body, o.asset or target_asset, o.pose, name, name + "asset", name, True)
+
+    internal = {oid: f"object:{roster.labels[oid]}" for oid in roster.ids}  # the bodies' names
+    asleep = [oid for oid in roster.ids if not first.object(oid).active]
     chaser = spec.worldbody.add_body(name="chaser", mocap=True)
     chaser.add_camera(name="chaser", fovy=fovy)  # looks along its -Z, +Y up (OpenGL)
     # the calibration's panel, Lambertian, hidden otherwise (in a mocap body: the world body's
@@ -581,17 +733,75 @@ def main():
         spec.worldbody.add_light(name=f"earth{i}", type=mujoco.mjtLightType.mjLIGHT_DIRECTIONAL,
                                  castshadow=False, dir=[0, 0, 1], ambient=[0, 0, 0],
                                  specular=[0, 0, 0], diffuse=[0, 0, 0])
+    alone_extent = None
+    if roster.ids:
+        # the scene of the target alone (its camera, the panel, the lights), measured before the
+        # objects come in: its near plane, in metres, bounds the formation's (below)
+        alone_extent = spec.compile().stat.extent
+    # the objects active at the first step now: the model's extent (its far plane, the Sun's
+    # shadow map) then spans the formation; those inactive then: below
+    for oid in roster.ids:
+        if oid not in asleep:
+            add_object(oid)
+    if asleep:
+        # the objects inactive at the first step, added once the scene without them is
+        # compiled, its statistics (its extent and centre: the near and far planes, the Sun's
+        # shadow map) kept: one declared far away, to come later, does not clip or coarsen
+        # what is seen now (MjSpec.copy is not used: it crashes MuJoCo 3.3 and 4.0 on textures)
+        stat = spec.compile().stat
+        for oid in asleep:
+            add_object(oid)
+        spec.stat.extent, spec.stat.center = stat.extent, stat.center
+        spec.stat.meansize = stat.meansize
     model = spec.compile()
+    if alone_extent is not None and model.stat.extent > alone_extent:
+        # MuJoCo's near plane is vis.map.znear x the extent: a vehicle active at the first step
+        # far away (25 km: 50 m) would push it past the camera and clip the target. In metres it
+        # stays the target alone's (0.002 x its scene's extent, ~2 m with the built-in model and
+        # the panel 1 km below); the far plane and the shadow map keep the formation's extent.
+        # Set on the model, so every render, FastRender's depth and the reference read it.
+        model.vis.map.znear = float(spec.visual.map.znear * alone_extent / model.stat.extent)
     data = mujoco.MjData(model)
-    renderer = mujoco.Renderer(model, H, W)
+    renderer = mujoco.Renderer(model, H, W, max_geom=max(10000, model.ngeom + 1000))
     sun_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_LIGHT, "sun")
     target_mocap = model.body_mocapid[model.body("target").id]
+    # each vehicle's geoms, sites and lights by the body at the root of theirs: its label (1 the
+    # target, then the roster's), its mocap, and what hides it while inactive and shows it
+    # again as it was (its geoms' and sites' own groups, its lights' own switches)
+    label_of_body = np.zeros(model.nbody, np.int32)
+    label_of_body[model.body("target").id] = 1
+    object_mocaps, object_parts = [], []
+    for oid in roster.ids:
+        body_id = model.body(internal[oid]).id
+        label_of_body[body_id] = roster.labels[oid]
+        object_mocaps.append(model.body_mocapid[body_id])
+        geoms = np.flatnonzero(model.body_rootid[model.geom_bodyid] == body_id)
+        sites = np.flatnonzero(model.body_rootid[model.site_bodyid] == body_id)
+        lights = np.flatnonzero(model.body_rootid[model.light_bodyid] == body_id)
+        object_parts.append((geoms, model.geom_group[geoms].copy(), sites,
+                             model.site_group[sites].copy(), lights,
+                             model.light_active[lights].copy()))  # fmt: skip
+
+    def show_object(parts, shown):
+        """An object's geoms, sites and lights as they were (`shown`) or hidden."""
+        geoms, geom_groups, sites, site_groups, lights, lights_on = parts
+        model.geom_group[geoms] = geom_groups if shown else HIDDEN
+        model.site_group[sites] = site_groups if shown else HIDDEN
+        model.light_active[lights] = lights_on if shown else 0
+
+    label_of_geom = label_of_body[model.body_rootid[model.geom_bodyid]]
+    label_of_site = label_of_body[model.body_rootid[model.site_bodyid]]
     chaser_mocap = model.body_mocapid[model.body("chaser").id]
     probe_mocap = model.body_mocapid[model.body("probe").id]
     cam_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_CAMERA, "chaser")
     show_target, show_panel = mujoco.MjvOption(), mujoco.MjvOption()
     show_target.geomgroup[:] = [1, 1, 1, 0, 0, 0]
     show_panel.geomgroup[:] = [0, 0, 0, 1, 0, 0]
+    show_panel.sitegroup[:] = 0  # the panel alone: no vehicle's sites, tendons, skins, flexes
+    for flag in ("mjVIS_TENDON", "mjVIS_SKIN", "mjVIS_FLEXVERT", "mjVIS_FLEXEDGE",
+                 "mjVIS_FLEXFACE", "mjVIS_FLEXSKIN"):
+        if hasattr(mujoco.mjtVisFlag, flag):
+            show_panel.flags[getattr(mujoco.mjtVisFlag, flag)] = 0
 
     def place(mocap, pose):
         data.mocap_pos[mocap] = pose[:3, 3]
@@ -601,12 +811,18 @@ def main():
 
     fast = FastRender(model, renderer)
 
-    def render(option, times=None, frame=True):
+    def render(option, times=None, frame=True, ids=False):
         """Linear colour and alpha (H x W x 4, the colour not premultiplied), the depth, the
-        colour and alpha as half floats and the box the target covers (FastRender; without
-        `frame`, the half floats of the box alone)."""
+        colour and alpha as half floats and the box the vehicles cover (FastRender; without
+        `frame`, the half floats of the box alone); with `ids`, also the labels of the vehicle
+        seen in each pixel (FastRender.labels: one more render)."""
         mujoco.mj_forward(model, data)
         out = fast(data, cam_id, option, s, times, frame=frame)
+        if ids:
+            t = time.perf_counter()
+            out = (*out, fast.labels(label_of_geom, label_of_site, s))
+            if times is not None:
+                times["ids"] = 1e3 * (time.perf_counter() - t)
         if a.render_check:  # the first way, three renders: the same to the bit
             rgba, depth = render_reference(renderer, data, cam_id, option, s)
             if frame:
@@ -658,6 +874,12 @@ def main():
     sun_stage = first.stage.sun(first.when)
     model.light_dir[sun_id] = -sun_stage
     point(sun_stage, np.zeros(3))
+    for parts in object_parts:  # the panel's calibration and check: alone
+        show_object(parts, False)
+    # and lit by the Sun alone (and the Earth's lights in the check): the models' own lights off
+    own_lights = np.flatnonzero(model.light_bodyid != 0)  # (the Sun's and Earth's: the world's)
+    own_lights_on = model.light_active[own_lights].copy()
+    model.light_active[own_lights] = 0
     k_rgb = (centre_value(render(show_panel)[0]) / ALBEDO).tolist()
     print("k_rgb of the Sun's light (pixel value per unit albedo at normal incidence):",
           np.round(k_rgb, 4), file=sys.stderr, flush=True)  # fmt: skip
@@ -712,16 +934,22 @@ def main():
             model.light_active[sun_id] = 1
             set_lights(np.ones(3), 1.0)
 
+    model.light_active[own_lights] = own_lights_on  # (the objects': at each step, below)
+
     # the steps: render each as it comes
     # the steps: render each as it comes. The Earth is asked for as soon as a step's state is
     # known (the server renders it while MuJoCo renders the target); the frame's files are
     # written in threads while the server composes, and are on disk when the step is answered
     # (--drop-raw: run.json's entries alone, the composed images are the frames: no .npy)
+    extra = {"mujoco": mujoco.__version__, "asset": str(a.asset) if a.asset else "built-in",
+             "raw_dropped": a.drop_raw}
+    if len(roster) or a.ids:  # (a run of the target alone without --ids: as before)
+        extra["objects"] = [{"id": oid, "asset": roster.assets[oid], "label": roster.labels[oid]}
+                            for oid in roster.ids]  # fmt: skip
+        extra["labels"] = roster.labels
     writer = RunWriter(a.output, a.width, a.height, K, first.stage, engine="mujoco",
-                       k_rgb=k_rgb, extra={"mujoco": mujoco.__version__,
-                                           "asset": str(a.asset) if a.asset else "built-in",
-                                           "raw_dropped": a.drop_raw},
-                       background=True, arrays=not a.drop_raw)  # fmt: skip
+                       k_rgb=k_rgb, extra=extra, background=True,
+                       arrays=not a.drop_raw)  # fmt: skip
     files = ThreadPoolExecutor(1)
     last = None
     for step in steps:
@@ -744,21 +972,41 @@ def main():
         set_lights(shine, gain)
         place(target_mocap, step.target_pose)
         place(chaser_mocap, step.world_from_camera)
+        poses = roster.poses(step)  # (an object the first step did not declare: an error)
+        for mocap, parts, pose in zip(object_mocaps, object_parts, poses, strict=True):
+            if pose is not None:
+                place(mocap, pose)
+            show_object(parts, pose is not None)
         t1 = time.perf_counter()
-        rgba, depth, half, box = render(show_target, times, frame=not a.drop_raw)
+        rgba, depth, half, box, *labels = render(show_target, times, frame=not a.drop_raw,
+                                                 ids=a.ids)  # fmt: skip
         t2 = time.perf_counter()
         depth_path = a.output / f"{step.name}-depth.npy"
+        fields = {}
+        if roster.ids:
+            fields["objects"] = [{"id": oid, "active": pose is not None,
+                                  **({"pose": pose.tolist()} if pose is not None else {})}
+                                 for oid, pose in zip(roster.ids, poses, strict=True)]
+            fields["formation_radius_m"] = float(max(
+                [np.linalg.norm(p[:3, 3]) for p in poses if p is not None], default=0.0))
         writer.add(step.name, step.utc, step.world_from_camera, rgba, frame=stage,
                    target_quaternion_wxyz=step.raw["target"].get("quaternion_wxyz"),
                    sunlight_rgb=shine.round(6).tolist(), gain=gain,
                    earthshine=str(map_path) if map_path else None,
                    earthshine_peak=float(earth_peak),
-                   earthshine_fit_rms=float(rms) if rms is not None else None)
+                   earthshine_fit_rms=float(rms) if rms is not None else None, **fields)
         depth_written = None if a.drop_raw else files.submit(np.save, depth_path, depth)
         answer = {"name": step.name, "gain": gain, "k_rgb": k_rgb,
                   "rgba": None if a.drop_raw else str(a.output / f"{step.name}.npy"),
                   "depth": None if a.drop_raw else str(depth_path),
                   "sunlight_rgb": shine.round(6).tolist()}  # fmt: skip
+        ids_written = None
+        if labels:  # (--ids: not with --drop-raw)
+            answer["ids"] = str(a.output / f"{step.name}-ids.npy")
+            ids_written = files.submit(np.save, answer["ids"], labels[0])
+        if roster.ids:
+            answer["objects"] = [oid for oid, p in zip(roster.ids, poses, strict=True)
+                                 if p is not None]  # fmt: skip
         t3 = time.perf_counter()
         if a.compose and server:
             dt = (when - last).total_seconds() if last else 0.0
@@ -774,6 +1022,8 @@ def main():
         writer.wait(step.name)  # the frame's files on disk before it is answered
         if depth_written is not None:
             depth_written.result()
+        if ids_written is not None:
+            ids_written.result()
         last = when
         if a.timing:
             t5 = time.perf_counter()
