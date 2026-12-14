@@ -154,7 +154,8 @@ def git(*cmd):
 
 def blender_command(a, shot, out, steps_path):
     """Blender's command for the shot (its options `a`), resumed where it stopped: the Blender
-    example's --preset production, the shot's settings and --server-vram when given (it wins)."""
+    example's --preset production, the shot's settings, and --server-vram and --server-handover
+    when given (they win)."""
     command = [a.blender, "-b", "--factory-startup", "--python",
                str(ROOT / "examples" / "blender_render_target.py"), "--",
                "--output", str(out), "--steps", str(steps_path), "--resume",
@@ -168,6 +169,7 @@ def blender_command(a, shot, out, steps_path):
                "--compose-supersample", str(shot["compose_supersample"]),
                "--environment-every", str(a.environment_every)]  # fmt: skip
     command += ["--server-vram", str(a.server_vram)] if a.server_vram is not None else []
+    command += ["--server-handover", a.server_handover] if a.server_handover else []
     command += ["--tiles", a.tiles] if a.tiles else []
     command += [] if a.keep_raw else ["--drop-raw"]
     return command
@@ -190,9 +192,13 @@ def main():
     p.add_argument("--server-vram", type=float, default=None,
                    help="the Earth server's GPU budget, GB, passed to Blender only when given "
                    "(it wins over the preset's; default: --preset production's 13, which fits "
-                   "the 7168-texel patch of --tiles, one at a time: with --frames 24, "
-                   "which changes patch, the card's peak was 9.9 GB, the server 7.0 GB, "
-                   "on a 16 GB card)")
+                   "the 7168-texel patch of --tiles: with --frames 24, which changes patch, "
+                   "the card's peak was 12.6 GB, the server 9.8 GB, on a 16 GB card)")
+    p.add_argument("--server-handover", choices=("prefetch", "single"), default=None,
+                   help="the Earth server's handover, passed to Blender only when given "
+                   "(default: the server's, prefetch; single holds one patch at a time, for "
+                   "when the card's memory falls short: with --frames 24 the card's peak was "
+                   "9.9 GB, the server 7.0 GB, for a pause at each change of patch)")
     p.add_argument("--environment-every", type=float, default=1.0)
     p.add_argument("--crf", type=int, default=18, help="x264 quality (render_orbit's)")
     p.add_argument("--x264-preset", "--preset", dest="preset", default="medium",

@@ -364,7 +364,7 @@ with `--compose --compose-scale 1 --drop-raw`, `--tiles <tiles>` (optional: with
 ground is the global layer's ~2.6 km) and the server on the warp backend (the `fast` extra in
 its Python). For results and videos to keep, `--preset production` (the three examples): `iterate`'s
 render with the Earth stable from frame to frame (2 × 2 rays in every pixel and, with `--tiles`, the
-whole Earth in view at the tiles' resolution, within `--server-vram 13`, one patch at a time); it
+whole Earth in view at the tiles' resolution, within `--server-vram 13`); it
 needs `--compose`. The exact Earth is an option of its own (`--earth-quality exact`, the three
 engines), and Cycles at 128 samples in Blender too (`--engine cycles --samples 128
 --no-render-box`).

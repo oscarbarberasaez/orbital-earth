@@ -142,7 +142,7 @@ class EarthRenderer:
     next is taken depends on how long its assembly took. "single": one patch at a time; the
     current one, its margin of blocks included, is drawn as long as it holds the view, then
     given up and the next assembled in the frame that needs it (a pause of the assembly's
-    time, 1.8-2.0 s at 7168 px on an RTX 5080; `prefetch` does nothing). It holds about 3 GB
+    time, 1.7-2.0 s at 7168 px on an RTX 5080; `prefetch` does nothing). It holds about 3 GB
     less memory at its peak (6.7-7.0 GB against 9.5-9.9 measured at 7168 px) and its frames do
     not depend on timing.
 
