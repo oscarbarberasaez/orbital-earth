@@ -709,3 +709,144 @@ def test_a_need_no_patch_holds_is_not_assembled_again_every_frame():
         r._tiled_patch(None, None)
     r.prefetch(None, "2026-09-22T21:45:00Z")
     assert assembled == [r._tiled_box_for(need)] and r.tiled_pending is None
+
+
+def _tiled_stub(events, handover=None):
+    """An EarthRenderer of blocks of 4.5 deg and patches of 2 x 2 blocks on the CPU, without
+    its products: its assemblies and the warp backend's releases recorded in `events`."""
+    import types
+
+    from orbital_earth.render import EarthRenderer
+
+    r = EarthRenderer.__new__(EarthRenderer)
+    if handover is not None:
+        r.handover = handover
+    r.tiled = types.SimpleNamespace(block_deg=4.5, rows=40)
+    r.tiled_deg, r.device = 9.0, torch.device("cpu")
+    r.view = lambda camera, when, sun=None: None
+    r.patch = r.tiled_box = r.tiled_pending = r.tiled_worker = None
+    r._fast = types.SimpleNamespace(release_patch=lambda: events.append("release"))
+
+    def assemble(box):
+        events.append(("assemble", box, r.patch))  # (the patch held while it is assembled)
+        return types.SimpleNamespace(focus=None)
+
+    r._assemble = assemble
+    return r
+
+
+@pytest.mark.parametrize("handover", [None, "prefetch", "single"])
+def test_a_single_patch_is_drawn_to_its_margin_and_given_up_before_the_next(handover):
+    # a view moving east over a 2 x 2-block patch (its margin, a block a side). The patch
+    # given up before the next is assembled (None in the renderer, the warp backend's
+    # released), never two at once. Without a prefetch (the default when the renderer waits)
+    # the next is assembled when the view leaves the patch's box; with a single patch only
+    # when it leaves the margin too: one change instead of three here
+    from orbital_earth.render import EarthRenderer
+
+    events = []
+    r = _tiled_stub(events, handover)
+    needs = [(10.0, 12.0, lon, lon + 2.0) for lon in np.arange(10.0, 25.0, 0.5)]
+    for need in needs:
+        r._tiled_need = lambda view, camera, need=need: need
+        r._tiled_patch(None, None)  # (wait=True, render's of the torch backend)
+    expected, box = [], None
+    for need in needs:
+        m = 4.5
+        drawn = box if handover != "single" or box is None else (
+            box[0] - m, box[1] + m, box[2] - m, box[3] + m)  # fmt: skip
+        if not EarthRenderer._covers(drawn, need):
+            box = r._tiled_box_for(need)
+            expected.append(box)
+    assert [e[1] for e in events if e != "release"] == expected
+    assert len(expected) == (2 if handover == "single" else 4)
+    assert all(e[2] is None for e in events if e != "release")  # given up before
+    assert events[::2] == ["release"] * len(expected)  # released, then assembled
+    assert r.tiled_pending is None and r.tiled_worker is None
+
+
+def test_a_single_patch_prefetches_nothing():
+    # with a single patch neither prefetch nor render's own prefetch start an assembly (a
+    # renderer that prefetched would go on to look at the views it rendered: none here)
+    events = []
+    r = _tiled_stub(events, "single")
+    r._tiled_need = lambda view, camera: (10.0, 12.0, 10.0, 12.0)
+    r._tiled_patch(None, None)
+    r._tiled_need = lambda view, camera: (10.0, 12.0, 40.0, 42.0)  # far beyond its margin
+    r.prefetch(None, "2026-09-22T21:45:00Z")
+    assert r._auto_prefetch(None, "2026-09-22T21:45:00Z", None, enabled=True) is None
+    assert r.tiled_pending is None and r.tiled_worker is None
+    assert len(events) == 2
+
+
+def test_the_patch_handed_over_is_released_by_the_warp_backend_too():
+    # the prefetch's handover: the patch assembled meanwhile taken, the one given up released
+    # by the warp backend (its Patch and the last fill held it, and its memory with them)
+    import types
+    from concurrent.futures import Future
+
+    events = []
+    r = _tiled_stub(events)
+    old, new = types.SimpleNamespace(focus=None), types.SimpleNamespace(focus=None)
+    r.patch, r.tiled_box = old, (9.0, 18.0, 9.0, 18.0)
+    done = Future()
+    done.set_result((new, None))
+    r.tiled_pending = ((9.0, 18.0, 22.5, 31.5), done)
+    r._tiled_need = lambda view, camera: (10.0, 12.0, 28.0, 30.0)  # beyond the margin
+    r._tiled_patch(None, None, wait=False)
+    assert r.patch is new and r.tiled_box == (9.0, 18.0, 22.5, 31.5)
+    assert r.tiled_pending is None and events == ["release"]
+
+
+def test_the_handover_is_prefetch_or_single(monkeypatch):
+    import orbital_earth.render as render
+
+    with pytest.raises(ValueError):
+        EarthRenderer("no-globe", handover="double")
+    monkeypatch.setattr(render, "load_globe", lambda path, atm, *args, **kwargs:
+                        synthetic_globe(atm))  # fmt: skip
+    assert EarthRenderer("globe", device="cpu").handover == "prefetch"
+    assert EarthRenderer("globe", device="cpu", handover="single").handover == "single"
+
+
+def test_a_patch_given_up_goes_back_to_the_gpu_before_the_next_and_its_temporaries_after(
+        monkeypatch):  # fmt: skip
+    # what a patch's memory goes back through on the GPU, in order: the renderer's and the warp
+    # backend's references, the CUDA graphs', a cycle through a closure, the frames queued on it
+    # and PyTorch's pool, before the next is assembled; then the assembly's temporaries. At a
+    # prefetch's handover, the graphs, the warp backend and the pool. (The calls are checked
+    # here, on the CPU; the memory itself was measured on the GPU)
+    import types
+    from concurrent.futures import Future
+
+    import orbital_earth.render as render
+
+    events = []
+    monkeypatch.setattr(render, "drop_cuda_graphs", lambda: events.append("graphs"))
+    monkeypatch.setattr(render.gc, "collect", lambda *a: events.append("gc"))
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda *a: events.append("sync"))
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: events.append("empty"))
+    r = _tiled_stub(events, "single")
+    r.device = torch.device("cuda")  # (a device's type only: nothing allocated on it)
+    r._tiled_need = lambda view, camera: (10.0, 12.0, 10.0, 12.0)
+    r._tiled_patch(None, None)
+    r._tiled_need = lambda view, camera: (10.0, 12.0, 40.0, 42.0)
+    r._tiled_patch(None, None)
+    give_up = ["release", "graphs", "gc", "sync", "empty"]
+    assert [e if isinstance(e, str) else "assemble" for e in events] == (
+        give_up + ["assemble", "sync", "empty"]) * 2  # fmt: skip
+    events.clear()
+    r = _tiled_stub(events)
+    r.device = torch.device("cuda")
+    r.patch, r.tiled_box = types.SimpleNamespace(focus=None), (9.0, 18.0, 9.0, 18.0)
+    done = Future()
+    done.set_result((types.SimpleNamespace(focus=None), None))
+    r.tiled_pending = ((9.0, 18.0, 22.5, 31.5), done)
+    r._tiled_need = lambda view, camera: (10.0, 12.0, 28.0, 30.0)
+    r._tiled_patch(None, None, wait=False)
+    assert events == ["graphs", "release", "empty"]
+
+
+def test_a_renderer_of_parts_takes_prefetch_or_single_only():
+    with pytest.raises(ValueError):
+        EarthRenderer.from_parts(None, None, None, handover="double")
