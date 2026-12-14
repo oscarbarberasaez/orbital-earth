@@ -36,9 +36,15 @@ Run with Isaac Sim's Python (orbital_earth is imported from this repository):
     C:\\isaacsim\\python.bat examples\\isaac_render_target.py --output runs\\isaac-demo ^
         --globe ~/earth/globe-2026-09-22 --server-python ~/venv/bin/python --compose
 
---preset iterate (the default, where to start); which settings for what, the commands at 1080p
-(--width 1920 --height 1080) and how to tell which renderer ran: docs/assets.md, Choosing a
-preset.
+--preset iterate (the default, where to start); --preset production (results and videos to
+keep): iterate's render with the composed Earth's 2 x 2 rays in every pixel and the tiles'
+resolution over the whole Earth in view (--server-vram 13, the server's budget), one patch at a
+time (--server-handover single): it needs --compose, and --tiles for the tiles (without them it
+runs, with a warning saying what does not apply). Over 1120 steps at 1080p with the tiles, the
+card's peak was 10.3-10.7 GB with one patch at a time against 13.7-13.8 GB with two (the
+server's default, --server-handover prefetch); the change of patch is a pause of 1.8-2.0 s. Which
+settings for what, the commands at 1080p (--width 1920 --height 1080) and how to tell which
+renderer ran: docs/assets.md, Choosing a preset.
 """
 
 import argparse
@@ -72,8 +78,16 @@ from isaac_vehicles import (  # noqa: E402
 )
 from orbital_earth.steps import ObjectRoster, Step, demo_steps, read_steps, reply  # noqa: E402
 
-# --preset: measured at 1080p on an RTX 5080 against 64 subframes with DLAA (docs/assets.md)
+# --preset: iterate measured at 1080p on an RTX 5080 against 64 subframes with DLAA
+# (docs/assets.md)
 PRESETS = {"iterate": {"subframes": 2, "spp": 4, "earth_quality": "realtime"}}
+# iterate's render with the Earth of results and videos to keep: 2 x 2 rays in every pixel (one
+# ray a pixel reads clouds finer than the pixel as they come: they flicker as the camera moves)
+# and the whole Earth in view from the tiles (a 31.5 deg patch: no change of resolution in sight),
+# one patch at a time (about 3 GB less at its peak than prefetch's two, a pause at a change)
+PRESETS["production"] = dict(PRESETS["iterate"], compose_supersample=2,
+                             compose_supersample_where="all", server_tiled_px=7168,
+                             server_vram=13.0, server_handover="single")  # fmt: skip
 
 parser = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -82,8 +96,13 @@ parser.add_argument("--preset", choices=tuple(PRESETS), default="iterate",
                     help="defaults for a use (any option given wins): iterate (the default, "
                     "where to start: " + ", ".join(f"--{k.replace('_', '-')} {v}"
                                           for k, v in PRESETS["iterate"].items())
-                    + ", and --drop-raw with --compose); production is the Blender "
-                    "example's alone. 16 subframes of 1 sample with the exact Earth: "
+                    + ", and --drop-raw with --compose); production (results and videos to "
+                    "keep: iterate's render, --drop-raw with --compose too, with the composed "
+                    "Earth's --compose-supersample 2 in every pixel, the Earth stable from frame "
+                    "to frame, which needs --compose, and with --tiles --server-tiled-px 7168 "
+                    "--server-vram 13, the whole Earth in view at the tiles' resolution, and "
+                    "--server-handover single, one patch at a time). 16 "
+                    "subframes of 1 sample with the exact Earth: "
                     "--subframes 16 --spp 1 --earth-quality exact (with --compose, "
                     "--no-drop-raw keeps the raw RGBA)")
 parser.add_argument("--steps", help="the steps (JSON lines) to render: a file, or - (the "
@@ -141,6 +160,20 @@ parser.add_argument("--server-python", default="python3",
 parser.add_argument("--server-vram", type=float, default=8.0,
                     help="the GPU memory the server may take (GB): the rest stays the engine's "
                     "(without a bound it takes what is free and the engine falls back slowly)")
+parser.add_argument("--server-tiled-px", type=int, default=None,
+                    help="the side (texels) of the server's full-resolution patch of --tiles "
+                    "(default: the largest of 4096, 3072, 2048, 1024 that fits --server-vram; "
+                    "7168: the whole Earth a camera in low orbit sees at the tiles' "
+                    "resolution, with --server-vram 13)")
+parser.add_argument("--server-handover", choices=("prefetch", "single"), default="prefetch",
+                    help="how the server's patch of --tiles gives way to the next as the view "
+                    "moves: assembled meanwhile in a thread, two patches held then (prefetch, "
+                    "the default), or one patch at a time, its margin drawn while it holds the "
+                    "view and the next assembled in the step that needs it (single: about 3 GB "
+                    "less of the server's memory at its peak at 7168 px, a pause of the "
+                    "assembly at each change, the same Earth from run to run; at 1080p over 1120 "
+                    "steps the card's peak 10.3-10.7 GB against 13.7-13.8, a pause of 1.8-2.0 s: "
+                    "docs/assets.md, Choosing a preset)")
 parser.add_argument("--environment-every", type=float, default=1.0,
                     help="seconds of the steps' time between maps of the Earth's light (0: "
                     "every step)")
@@ -152,6 +185,13 @@ parser.add_argument("--compose", action="store_true",
 parser.add_argument("--compose-scale", type=float, default=1.0,
                     help="the composed Earth's rays at this fraction of the resolution (1: "
                     "all; 0.5: 4 x fewer, faster, the limb in steps that change in a video)")
+parser.add_argument("--compose-supersample", type=int, default=1,
+                    help="the composed Earth's rays a pixel side (2 with --compose-scale 1: "
+                    "a video's quality, no blocks nor stair steps on the clouds near the limb)")
+parser.add_argument("--compose-supersample-where", choices=("all", "grazing"), default="all",
+                    help="where --compose-supersample's rays go: every pixel (all), or only "
+                    "where the Earth is seen grazing, near the limb (grazing: one ray elsewhere, "
+                    "faster; see orbital_earth.server)")
 parser.add_argument("--compose-png", action="store_true",
                     help="the composed PNG written before the step is answered (its encoding, "
                     "~20 ms at 1080p, then on every step's time); by default the server writes "
@@ -161,7 +201,7 @@ parser.add_argument("--drop-raw", action=argparse.BooleanOptionalAction, default
                     help="with --compose: no raw RGBA (.npy), run.json's entries alone and the "
                     "composed images (a video's frames); each step is answered without waiting "
                     "for its files (all written before the run ends). Default: on with --compose "
-                    "(--preset iterate's), else off")
+                    "(--preset iterate's and production's), else off")
 parser.add_argument("--environment-raw", action=argparse.BooleanOptionalAction, default=True,
                     help="ask the server for each map's floats in its answer (default; the "
                     "texture is its file, used once written; a server that cannot sends none "
@@ -182,8 +222,8 @@ parser.add_argument("--max-gain", type=float, default=1e8,
 preset = parser.parse_known_args()[0].preset
 parser.set_defaults(**PRESETS[preset])
 args = parser.parse_args()
-if args.drop_raw is None:  # iterate: the composed images alone, when there are some
-    args.drop_raw = preset == "iterate" and args.compose
+if args.drop_raw is None:  # iterate, production: the composed images alone, when there are some
+    args.drop_raw = preset in ("iterate", "production") and args.compose
 if args.compose and not args.globe:
     parser.error("--compose needs --globe")
 if args.renderer == "pathtracing":  # its accumulation is Replicator's (only that one measured)
@@ -192,6 +232,15 @@ if args.spp is None:
     args.spp = 32 if args.renderer == "pathtracing" else 1
 if args.drop_raw and not args.compose:
     parser.error("--drop-raw keeps only the composed images: it needs --compose")
+if preset == "production" and not (args.compose and args.tiles):  # it runs all the same
+    print("warning: --preset production is a composed Earth to keep: "
+          + ("without --compose there is no composed Earth (its 2 x 2 rays a pixel and its "
+             "whole-Earth patch do nothing): the frames are iterate's render, though with "
+             f"--globe the Earth server still starts with --server-vram {args.server_vram:g}"
+             if not args.compose else
+             "without --tiles there is no tiled patch (--server-tiled-px "
+             f"{args.server_tiled_px} and --server-handover {args.server_handover} do "
+             "nothing): the composed Earth is the global layer's"), file=sys.stderr, flush=True)
 # the steps' stream and the answers, on the process's own standard input and output (Kit takes
 # over Python's sys.stdin and sys.stdout once started)
 import io  # noqa: E402
@@ -618,7 +667,9 @@ textures = args.output / "earthshine"
 if args.globe:
     server = EarthServer.start(args.globe, args.server_python, vram=args.server_vram,
                                tiles=args.tiles if args.compose else None,
-                               quality=args.earth_quality)  # fmt: skip
+                               quality=args.earth_quality,
+                               tiled_px=args.server_tiled_px,
+                               handover=args.server_handover)  # fmt: skip
     errors.closers.append(server.close)
     # the server's maps are in its units: in this light's, k_rgb / the server's per channel,
     # given by the dome's colour and intensity (the server's file is the texture as it is)
@@ -700,9 +751,9 @@ if earth_light:
 
     panel_radiance()
     for load_updates in range(9):
-        errors = [switch_error(2 * load_updates + k, load_updates) for k in (0, 1)]
-        dome_switches.append({"updates": load_updates, "errors": errors})
-        if max(abs(e) for e in errors) <= 0.02:
+        switch_errors = [switch_error(2 * load_updates + k, load_updates) for k in (0, 1)]
+        dome_switches.append({"updates": load_updates, "errors": switch_errors})
+        if max(abs(e) for e in switch_errors) <= 0.02:  # (not `errors`: the error answer's)
             break
     print(f"a new dome texture lights a capture after {load_updates} single updates "
           f"(errors {dome_switches})", flush=True)  # fmt: skip
@@ -869,7 +920,9 @@ for step in steps:
     earth = None
     if args.compose and server:  # rendered by the server while RTX renders
         earth = server.earth(step.world_from_camera, K, args.width, args.height, stage,
-                             step.utc, scale=args.compose_scale)  # fmt: skip
+                             step.utc, scale=args.compose_scale,
+                             supersample=args.compose_supersample,
+                             supersample_where=args.compose_supersample_where)  # fmt: skip
     # the Sun along the ephemeris, dimmed and reddened by the Earth's shadow
     sun = stage.sun(when)
     set_transform(light.GetPrim(), facing(sun))
@@ -930,7 +983,8 @@ for step in steps:
         composed = server.compose(
             step.world_from_camera, K, args.width, args.height, stage, step.utc, part,
             k_rgb, args.output / "composed" / f"{step.name}.png", gain=gain, dt=dt,
-            scale=args.compose_scale, earth=earth, bbox=box,
+            scale=args.compose_scale, supersample=args.compose_supersample, earth=earth,
+            supersample_where=args.compose_supersample_where, bbox=box,
             reply="png" if args.compose_png else "none", profile=args.timing)  # fmt: skip
         answer["composed"] = composed["out"]
         if args.timing:

@@ -382,6 +382,17 @@ class FastRenderer:
         p.focus = self._array(torch.zeros(4, dtype=torch.float64, device=self.renderer.device))
         return p
 
+    def release_patch(self):
+        """Let go of the renderer's patch: its Patch, the tensors it points to and the last
+        view's fill (whose launch holds the Patch; a fill asked for afterwards does nothing and
+        returns False, as once another view is rendered). The renderer gives a patch up
+        through this before its memory can go back to the GPU; the next frame builds the
+        Patch of the renderer's patch again."""
+        self._patch_keep = []
+        self.patch = self._no_patch()
+        self._patch_of = None
+        self._fill = None
+
     def _sync_patch(self):
         """The Patch of the renderer's current patch (built again when it holds another one),
         and the shell of the highest cloud with its tops."""
@@ -927,11 +938,13 @@ class FastRenderer:
                              f"{(camera.height, camera.width)}")  # fmt: skip
         out = self.render(camera, when, supersample, sun=sun, night=night, as_tensor=True,
                           hidden=hidden.to(torch.uint8).contiguous())  # fmt: skip
-        views, fill = self._views, self._fill
+        views = self._views
 
         def later(need):
-            if self._views != views:  # another view rendered since: its tables in their place
-                return False
+            # (the fill read now, not held: a patch given up, release_patch, takes it along)
+            fill = self._fill
+            if self._views != views or fill is None:  # another view rendered since: its
+                return False  # tables in their place
             fill(need)
             return True
 

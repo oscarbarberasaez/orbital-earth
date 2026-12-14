@@ -37,6 +37,11 @@ def _check_quality(quality):
         raise ValueError(f"quality: exact or realtime, not {quality!r}")
 
 
+def _check_handover(handover):
+    if handover not in (None, "prefetch", "single"):
+        raise ValueError(f"handover: prefetch or single, not {handover!r}")
+
+
 class EarthServer:
     """`orbital-earth serve` started as a subprocess (`command`: a list, or a command line).
     Requests go out in order and their answers come back in order; a request can be sent ahead
@@ -79,23 +84,28 @@ class EarthServer:
 
     @classmethod
     def start(cls, globe, python="python3", tiles=None, vram=None, wsl=None, transport=None,
-              quality=None, tiled_px=None):  # fmt: skip
+              quality=None, tiled_px=None, handover=None):  # fmt: skip
         """Serve `globe` (and `tiles`: paths as the server sees them) with `python`: through WSL
         on Windows (`wsl` default True there), else a local subprocess. `transport` (default:
         "auto" through WSL, else "pipe"): see the class. `quality`: the warp backend's
         estimator, "exact" (the server's default) or "realtime". `tiled_px`: the side (texels)
-        of the patch assembled from `tiles` (default: the server's, at most 4096)."""
+        of the patch assembled from `tiles` (default: the server's, at most 4096). `handover`:
+        how the server gets the next patch, "prefetch" (its default) or "single" (see
+        EarthRenderer)."""
         _check_quality(quality)
+        _check_handover(handover)
         wsl = os.name == "nt" if wsl is None else wsl
         transport = transport or ("auto" if wsl else "pipe")
         if wsl:
             return cls(cls.wsl_command(python, globe, tiles=tiles, vram=vram, quality=quality,
-                                       tiled_px=tiled_px), transport)  # fmt: skip
+                                       tiled_px=tiled_px, handover=handover),
+                       transport)  # fmt: skip
         command = [python, "-m", "orbital_earth", "serve", "--globe", str(globe)]
         command += ["--tiles", str(tiles)] if tiles else []
         command += ["--vram", str(vram)] if vram else []
         command += ["--quality", quality] if quality else []
         command += ["--tiled-px", str(int(tiled_px))] if tiled_px else []
+        command += ["--handover", handover] if handover else []
         return cls(command, transport)
 
     def _connect_tcp(self, timeout=1.5):
@@ -136,12 +146,13 @@ class EarthServer:
 
     @staticmethod
     def wsl_command(python, globe, repo=None, tiles=None, vram=None, quality=None,
-                    tiled_px=None):
+                    tiled_px=None, handover=None):
         """The command line that serves from WSL, for an engine on Windows: `python` the WSL
         Python with orbital-earth's requirements, `globe` (and `tiles`) WSL paths, `repo` this
-        repository (default: where this module is, as WSL sees it), `quality` and `tiled_px` as
-        in start."""
+        repository (default: where this module is, as WSL sees it), `quality`, `tiled_px` and
+        `handover` as in start."""
         _check_quality(quality)
+        _check_handover(handover)
         if repo is None:
             repo = Path(__file__).resolve().parents[1]
             drive, rest = str(repo)[0].lower(), str(repo)[2:].replace("\\", "/")
@@ -155,6 +166,8 @@ class EarthServer:
             serve += f" --quality {quality}"
         if tiled_px:
             serve += f" --tiled-px {int(tiled_px)}"
+        if handover:
+            serve += f" --handover {handover}"
         return ["wsl", "bash", "-lc", f"cd {repo} && {serve}"]
 
     # the protocol: a JSON line, then `payload` bytes if it says so; answers the same way

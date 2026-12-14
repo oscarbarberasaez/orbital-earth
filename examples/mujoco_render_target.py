@@ -25,7 +25,11 @@ bits deep: in the Earth's shadow every light of the step is raised by a gain tha
 brightest face back to --sun-diffuse (recorded per frame as `gain`; the composition divides by
 it). --preset iterate (the default, where to start: developing, iterating, closed loops) asks
 the server for its realtime Earth (--earth-quality realtime: approximate, faster);
---earth-quality exact for the exact one.
+--earth-quality exact for the exact one. --preset production (results and videos to keep): iterate's
+render with the composed Earth's 2 x 2 rays in every pixel and the tiles' resolution over the whole
+Earth in view (--server-vram 13, the server's budget), one patch at a time (--server-handover
+single): it needs --compose, and --tiles for the tiles (without them it runs, with a warning saying
+what does not apply).
 
 For each step the run folder gets the linear colour and alpha (<name>.npy, 2x2 supersampled by
 default, the alpha from the segmentation), the depth (<name>-depth.npy, metres along the view,
@@ -130,12 +134,36 @@ parser.add_argument("--server-python", default="python3",
 parser.add_argument("--server-vram", type=float, default=8.0,
                     help="the GPU memory the server may take (GB): the rest stays the engine's "
                     "(without a bound it takes what is free and the engine falls back slowly)")
+parser.add_argument("--server-tiled-px", type=int, default=None,
+                    help="the side (texels) of the server's full-resolution patch of --tiles "
+                    "(default: the largest of 4096, 3072, 2048, 1024 that fits --server-vram; "
+                    "7168: the whole Earth a camera in low orbit sees at the tiles' "
+                    "resolution, with --server-vram 13)")
+parser.add_argument("--server-handover", choices=("prefetch", "single"), default="prefetch",
+                    help="how the server's patch of --tiles gives way to the next as the view "
+                    "moves: assembled meanwhile in a thread, two patches held then (prefetch, "
+                    "the default), or one patch at a time, its margin drawn while it holds the "
+                    "view and the next assembled in the step that needs it (single: about 3 GB "
+                    "less of the server's memory at its peak at 7168 px, a pause of the "
+                    "assembly at each change, the same Earth from run to run)")
 # the settings as a whole, as the Blender and Isaac examples' (each still overridden by its option)
 PRESETS = {"iterate": {"earth_quality": "realtime"}}
+# iterate's render with the Earth of results and videos to keep: 2 x 2 rays in every pixel (one
+# ray a pixel reads clouds finer than the pixel as they come: they flicker as the camera moves)
+# and the whole Earth in view from the tiles (a 31.5 deg patch: no change of resolution in sight),
+# one patch at a time (about 3 GB less at its peak than prefetch's two, a pause at a change)
+PRESETS["production"] = dict(PRESETS["iterate"], compose_supersample=2,
+                             compose_supersample_where="all", server_tiled_px=7168,
+                             server_vram=13.0, server_handover="single")  # fmt: skip
 parser.add_argument("--preset", choices=tuple(PRESETS), default="iterate",
                     help="iterate (the default, where to start: the server's realtime Earth, "
                     "the exact one where it has no warp backend; --earth-quality exact: the "
-                    "exact Earth, the same render); production is the Blender example's alone")
+                    "exact Earth, the same render); production (results and videos to keep: "
+                    "iterate's render with the composed Earth's --compose-supersample 2 in "
+                    "every pixel, the Earth stable from frame to frame, which needs --compose, "
+                    "and with --tiles --server-tiled-px 7168 --server-vram 13, the whole Earth "
+                    "in view at the tiles' resolution, and --server-handover single, one patch "
+                    "at a time)")
 parser.add_argument("--earth-quality", choices=("exact", "realtime"), default="exact",
                     help="the server's estimator of the Earth (its warp backend): exact, or "
                     "realtime (approximations, for video)")
@@ -156,6 +184,13 @@ parser.add_argument("--compose", action="store_true",
 parser.add_argument("--compose-scale", type=float, default=1.0,
                     help="the composed Earth's rays at this fraction of the resolution (1: "
                     "all; 0.5: 4 x fewer, faster, the limb in steps that change in a video)")
+parser.add_argument("--compose-supersample", type=int, default=1,
+                    help="the composed Earth's rays a pixel side (2 with --compose-scale 1: "
+                    "a video's quality, no blocks nor stair steps on the clouds near the limb)")
+parser.add_argument("--compose-supersample-where", choices=("all", "grazing"), default="all",
+                    help="where --compose-supersample's rays go: every pixel (all), or only "
+                    "where the Earth is seen grazing, near the limb (grazing: one ray elsewhere, "
+                    "faster; see orbital_earth.server)")
 parser.add_argument("--compose-png", action="store_true",
                     help="the composed PNG written before the step is answered (its encoding, "
                     "~35 ms at 1080p, then on every step's time); by default the server writes "
@@ -644,7 +679,8 @@ class FastRender:
 
 
 def main():
-    parser.set_defaults(**PRESETS[parser.parse_known_args()[0].preset])
+    preset = parser.parse_known_args()[0].preset
+    parser.set_defaults(**PRESETS[preset])
     a = parser.parse_args()
     if a.drop_raw and not a.compose:
         parser.error("--drop-raw keeps only the composed images: it needs --compose")
@@ -654,6 +690,16 @@ def main():
         parser.error(f"--crossing N: N >= 1 vehicles, not {a.crossing}")
     if a.ids and a.drop_raw:
         parser.error("--ids writes <name>-ids.npy, --drop-raw no .npy: not both")
+    if preset == "production" and not (a.compose and a.tiles):  # it runs all the same
+        print("warning: --preset production is a composed Earth to keep: "
+              + ("without --compose there is no composed Earth (its 2 x 2 rays a pixel and its "
+                 "whole-Earth patch do nothing): the frames are iterate's render, though with "
+                 f"--globe the Earth server still starts with --server-vram {a.server_vram:g}"
+                 if not a.compose else
+                 "without --tiles there is no tiled patch (--server-tiled-px "
+                 f"{a.server_tiled_px} and --server-handover {a.server_handover} do nothing): "
+                 "the composed Earth is the global layer's"), file=sys.stderr,
+              flush=True)  # fmt: skip
     made = (crossing_steps(a.crossing, a.utc, a.lat, a.lon, a.seconds, a.fps)
             if a.crossing is not None
             else demo_steps(a.utc, a.lat, a.lon, seconds=a.seconds, fps=a.fps))  # fmt: skip
@@ -888,7 +934,9 @@ def main():
     if a.globe:
         server = EarthServer.start(a.globe, a.server_python, vram=a.server_vram,
                                    tiles=a.tiles if a.compose else None,
-                                   quality=a.earth_quality)  # fmt: skip
+                                   quality=a.earth_quality,
+                                   tiled_px=a.server_tiled_px,
+                                   handover=a.server_handover)  # fmt: skip
         print("the Earth server through", server.transport, file=sys.stderr, flush=True)
 
         def fit_map(path, radiance=None):
@@ -959,7 +1007,8 @@ def main():
         earth = None
         if a.compose and server:  # rendered by the server while MuJoCo renders
             earth = server.earth(step.world_from_camera, K, a.width, a.height, stage, step.utc,
-                                 scale=a.compose_scale)  # fmt: skip
+                                 scale=a.compose_scale, supersample=a.compose_supersample,
+                                 supersample_where=a.compose_supersample_where)  # fmt: skip
         sun_stage = stage.sun(when)
         shine = sunlight_approx(stage.origin, stage.axes @ sun_stage)  # the Earth's shadow
         model.light_dir[sun_id] = -sun_stage
@@ -1013,7 +1062,8 @@ def main():
             composed = server.compose(
                 step.world_from_camera, K, a.width, a.height, stage, step.utc, half,
                 k_rgb, a.output / "composed" / f"{step.name}.png", gain=gain, dt=dt,
-                scale=a.compose_scale, earth=earth, bbox=box,
+                scale=a.compose_scale, supersample=a.compose_supersample, earth=earth,
+                supersample_where=a.compose_supersample_where, bbox=box,
                 reply="png" if a.compose_png else "none", profile=a.timing)  # fmt: skip
             answer["composed"] = composed["out"]
             if a.timing:

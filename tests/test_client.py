@@ -295,3 +295,66 @@ def test_the_server_quality_is_passed_to_its_command_line_or_left_at_its_default
         EarthServer.wsl_command("py", "/g", repo="/r", quality="fast")
     with pytest.raises(ValueError):
         EarthServer.start("/g", quality="fast")
+
+
+def test_the_long_form_of_a_windows_path_is_read_under_mnt_on_linux(monkeypatch):
+    # Path.resolve on Windows can give \\?\C:\...: the server wrote such a file in its working
+    # folder under that name, not where the client asked
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert local_path("\\\\?\\C:\\Users\\me\\runs\\f.png") == "/mnt/c/Users/me/runs/f.png"
+    assert local_path("\\\\?\\UNC\\host\\share\\f.png") == "\\\\?\\UNC\\host\\share\\f.png"
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert local_path("\\\\?\\C:\\Users\\me") == "\\\\?\\C:\\Users\\me"
+
+
+def test_the_server_handover_is_passed_to_its_command_line_or_left_at_its_default(monkeypatch):
+    import pytest
+
+    from orbital_earth import cli, server
+    from orbital_earth.client import EarthServer
+
+    plain = EarthServer.wsl_command("py", "/g", repo="/r", tiles="/t")
+    single = EarthServer.wsl_command("py", "/g", repo="/r", tiles="/t", handover="single")
+    assert single[-1] == plain[-1] + " --handover single" and "--handover" not in plain[-1]
+    with pytest.raises(ValueError):
+        EarthServer.wsl_command("py", "/g", repo="/r", handover="double")
+    with pytest.raises(ValueError):
+        EarthServer.start("/g", handover="double")
+    started = []
+    monkeypatch.setattr(EarthServer, "__init__",
+                        lambda self, command, transport: started.append(command))  # fmt: skip
+    EarthServer.start("/g", "py", tiles="/t", wsl=False, handover="single")
+    EarthServer.start("/g", "py", tiles="/t", wsl=True, handover="single")
+    EarthServer.start("/g", "py", tiles="/t", wsl=False)
+    assert started[0][-2:] == ["--handover", "single"]
+    assert started[1][-1].endswith("--tiles /t --handover single")
+    assert "--handover" not in started[2]
+    served = []
+    serve = server.serve
+    monkeypatch.setattr(server, "serve", lambda *args: served.append(args))
+    cli.main(["serve", "--globe", "g", "--tiles", "t", "--handover", "single"])
+    cli.main(["serve", "--globe", "g", "--tiles", "t"])
+    assert [args[-1] for args in served] == ["single", "prefetch"]
+
+    class Built(Exception):
+        pass
+
+    def built(*args, **kwargs):
+        raise Built(kwargs)
+
+    import io
+    import types
+
+    pytest.importorskip("torch")  # (the server's renderer)
+    try:
+        import cv2  # noqa: F401
+    except ImportError:  # (a Python without OpenCV: the renderer's module imported all the same)
+        monkeypatch.setitem(sys.modules, "cv2", types.ModuleType("cv2"))
+    import orbital_earth.render as render
+
+    monkeypatch.setattr(render, "EarthRenderer", built)
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO()))
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(io.BytesIO()))
+    with pytest.raises(Built) as made:
+        serve("/g", tiles="/t", handover="single")
+    assert made.value.args[0]["handover"] == "single"
