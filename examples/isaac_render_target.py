@@ -36,15 +36,16 @@ Run with Isaac Sim's Python (orbital_earth is imported from this repository):
     C:\\isaacsim\\python.bat examples\\isaac_render_target.py --output runs\\isaac-demo ^
         --globe ~/earth/globe-2026-09-22 --server-python ~/venv/bin/python --compose
 
---preset iterate (the default, where to start); --preset production (results and videos to
-keep): iterate's render with the composed Earth's 2 x 2 rays in every pixel and the tiles'
-resolution over the whole Earth in view (--server-vram 13, the server's budget), one patch at a
-time (--server-handover single): it needs --compose, and --tiles for the tiles (without them it
-runs, with a warning saying what does not apply). Over 1120 steps at 1080p with the tiles, the
-card's peak was 10.3-10.7 GB with one patch at a time against 13.7-13.8 GB with two (the
-server's default, --server-handover prefetch); the change of patch is a pause of 1.8-2.0 s. Which
-settings for what, the commands at 1080p (--width 1920 --height 1080) and how to tell which
-renderer ran: docs/assets.md, Choosing a preset.
+--preset iterate (the default, where to start); --preset production (results and videos to keep):
+iterate's render with the composed Earth's 2 x 2 rays in every pixel and the tiles' resolution over
+the whole Earth in view (--server-vram 13, the server's budget): it needs --compose, and --tiles for
+the tiles (without them it runs, with a warning saying what does not apply). Over 1120 steps at
+1080p with the tiles, the card's peak was 13.5-13.8 GB of its 15.9 with the server's handover,
+prefetch (production's: the next patch assembled while the current one is drawn), and no step after
+the first took over 1 s; with a heavier scene, --server-handover single holds one patch at a time:
+10.3-10.7 GB, for a pause of 1.8-2.0 s at each change of patch. Which settings for what, the
+commands at 1080p (--width 1920 --height 1080) and how to tell which renderer ran: docs/assets.md,
+Choosing a preset.
 """
 
 import argparse
@@ -83,11 +84,11 @@ from orbital_earth.steps import ObjectRoster, Step, demo_steps, read_steps, repl
 PRESETS = {"iterate": {"subframes": 2, "spp": 4, "earth_quality": "realtime"}}
 # iterate's render with the Earth of results and videos to keep: 2 x 2 rays in every pixel (one
 # ray a pixel reads clouds finer than the pixel as they come: they flicker as the camera moves)
-# and the whole Earth in view from the tiles (a 31.5 deg patch: no change of resolution in sight),
-# one patch at a time (about 3 GB less at its peak than prefetch's two, a pause at a change)
+# and the whole Earth in view from the tiles (a 31.5 deg patch: no change of resolution in sight);
+# the server's handover its default, prefetch (--server-handover single where the card is short)
 PRESETS["production"] = dict(PRESETS["iterate"], compose_supersample=2,
                              compose_supersample_where="all", server_tiled_px=7168,
-                             server_vram=13.0, server_handover="single")  # fmt: skip
+                             server_vram=13.0)  # fmt: skip
 
 parser = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -100,8 +101,7 @@ parser.add_argument("--preset", choices=tuple(PRESETS), default="iterate",
                     "keep: iterate's render, --drop-raw with --compose too, with the composed "
                     "Earth's --compose-supersample 2 in every pixel, the Earth stable from frame "
                     "to frame, which needs --compose, and with --tiles --server-tiled-px 7168 "
-                    "--server-vram 13, the whole Earth in view at the tiles' resolution, and "
-                    "--server-handover single, one patch at a time). 16 "
+                    "--server-vram 13, the whole Earth in view at the tiles' resolution). 16 "
                     "subframes of 1 sample with the exact Earth: "
                     "--subframes 16 --spp 1 --earth-quality exact (with --compose, "
                     "--no-drop-raw keeps the raw RGBA)")
@@ -167,12 +167,13 @@ parser.add_argument("--server-tiled-px", type=int, default=None,
                     "resolution, with --server-vram 13)")
 parser.add_argument("--server-handover", choices=("prefetch", "single"), default="prefetch",
                     help="how the server's patch of --tiles gives way to the next as the view "
-                    "moves: assembled meanwhile in a thread, two patches held then (prefetch, "
-                    "the default), or one patch at a time, its margin drawn while it holds the "
-                    "view and the next assembled in the step that needs it (single: about 3 GB "
-                    "less of the server's memory at its peak at 7168 px, a pause of the "
-                    "assembly at each change, the same Earth from run to run; at 1080p over 1120 "
-                    "steps the card's peak 10.3-10.7 GB against 13.7-13.8, a pause of 1.8-2.0 s: "
+                    "moves: assembled meanwhile in a thread, two patches held then, the one given "
+                    "up let go (prefetch, the default, --preset production's too), or one patch at "
+                    "a time, its margin drawn while it holds the view and the next assembled in "
+                    "the step that needs it (single, for when the card's memory falls short: about "
+                    "3 GB less at the peak at 7168 px for a pause of 1.8-2.0 s at each change of "
+                    "patch, the same Earth from run to run; at 1080p over 1120 steps beside Isaac "
+                    "Sim the card's peak 10.3-10.7 GB against prefetch's 13.5-13.8 of its 15.9: "
                     "docs/assets.md, Choosing a preset)")
 parser.add_argument("--environment-every", type=float, default=1.0,
                     help="seconds of the steps' time between maps of the Earth's light (0: "

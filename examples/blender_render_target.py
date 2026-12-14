@@ -66,8 +66,8 @@ next step arrives); Cycles' next render rebuilds the world's importance map, kep
 (~5 ms; AUTOMATIC's 4096 x 2048 took ~0.13-0.2 s). --earth-quality realtime asks the server for
 its approximate Earth. --timing adds each stage's time to the answers. --preset production:
 iterate's render with the composed Earth of results and videos to keep (2 x 2 rays in every
-pixel and the tiles' resolution over the whole Earth in view, one patch at a time; --server-vram
-13, the server's budget): it needs --compose, and --tiles for the tiles (without them it runs,
+pixel and the tiles' resolution over the whole Earth in view; --server-vram 13, the server's
+budget): it needs --compose, and --tiles for the tiles (without them it runs,
 with a warning saying what does not apply).
 
 Cycles denoises with OptiX's denoiser where there is an OptiX GPU (NVIDIA's; --denoiser oidn:
@@ -182,11 +182,12 @@ parser.add_argument("--server-tiled-px", type=int, default=None,
                     "resolution, with --server-vram 13)")
 parser.add_argument("--server-handover", choices=("prefetch", "single"), default="prefetch",
                     help="how the server's patch of --tiles gives way to the next as the view "
-                    "moves: assembled meanwhile in a thread, two patches held then (prefetch, "
-                    "the default), or one patch at a time, its margin drawn while it holds the "
-                    "view and the next assembled in the step that needs it (single: about 3 GB "
-                    "less of the server's memory at its peak at 7168 px, a pause of the "
-                    "assembly at each change, the same Earth from run to run)")
+                    "moves: assembled meanwhile in a thread, two patches held then, the one given "
+                    "up let go (prefetch, the default, --preset production's too), or one patch at "
+                    "a time, its margin drawn while it holds the view and the next assembled in "
+                    "the step that needs it (single, for when the card's memory falls short: about "
+                    "3 GB less at the peak at 7168 px for a pause of 1.7-2.0 s at each change of "
+                    "patch, the same Earth from run to run)")
 parser.add_argument("--earth-quality", choices=("exact", "realtime"), default="exact",
                     help="the server's estimator of the Earth (its warp backend): exact, or "
                     "realtime (approximations, for video)")
@@ -240,11 +241,11 @@ PRESETS = {"iterate": {"engine": "eevee", "samples": 4, "render_box": True,
                        "earth_quality": "realtime"}}  # fmt: skip
 # iterate's render with the Earth of results and videos to keep: 2 x 2 rays in every pixel (one
 # ray a pixel reads clouds finer than the pixel as they come: they flicker as the camera moves)
-# and the whole Earth in view from the tiles (a 31.5 deg patch: no change of resolution in sight),
-# one patch at a time (about 3 GB less at its peak than prefetch's two, a pause at a change)
+# and the whole Earth in view from the tiles (a 31.5 deg patch: no change of resolution in sight);
+# the server's handover its default, prefetch (--server-handover single where the card is short)
 PRESETS["production"] = dict(PRESETS["iterate"], compose_supersample=2,
                              compose_supersample_where="all", server_tiled_px=7168,
-                             server_vram=13.0, server_handover="single")  # fmt: skip
+                             server_vram=13.0)  # fmt: skip
 parser.add_argument("--preset", choices=PRESETS, default="iterate",
                     help="iterate (the default, where to start: fast, approximate; EEVEE drawn "
                     "off screen, 4 samples, the target's box alone, the server's realtime "
@@ -252,8 +253,7 @@ parser.add_argument("--preset", choices=PRESETS, default="iterate",
                     "render with the composed Earth's --compose-supersample 2 in every pixel, "
                     "the Earth stable from frame to frame, which needs --compose, and with "
                     "--tiles --server-tiled-px 7168 --server-vram 13, the whole Earth in view "
-                    "at the tiles' resolution, and --server-handover single, one patch at a "
-                    "time). Cycles at 128 samples with the exact Earth: "
+                    "at the tiles' resolution). Cycles at 128 samples with the exact Earth: "
                     "--engine cycles --samples 128 --no-render-box --earth-quality exact. See "
                     "above and docs/assets.md, Choosing a preset")
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []

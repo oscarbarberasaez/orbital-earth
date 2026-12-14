@@ -68,7 +68,7 @@ own, and wins; the settings that are not a preset are options alone):
 |---|---|---|---|
 | `--preset iterate`, the default (all three engines) | where to start: developing, iterating, closed loops | Blender: EEVEE drawn off screen, 4 samples, the target's box alone. Isaac Sim: 2 RTX subframes of 4 samples, `--drop-raw` with `--compose`. MuJoCo: the same render whatever the Earth | the realtime Earth (`--earth-quality realtime`), one ray a pixel, the server's default tiled patch (the largest of 4096, 3072, 2048 or 1024 texels within `--server-vram`, default 8 GB; 18° at 4096) |
 | `iterate` with `--compose-supersample 2 --compose-supersample-where grazing` (all three engines) | iterating with the limb in view | as `iterate` | as `iterate`, with 2 × 2 rays where the Earth is seen grazing (near the limb), one ray elsewhere (§5) |
-| `--preset production` (all three engines) | results and videos to keep, the Earth stable from frame to frame (needs `--compose`, and `--tiles` for the patch) | as `iterate` | the realtime Earth with 2 × 2 rays in every pixel (`--compose-supersample 2`) and, with `--tiles`, the whole Earth in view at the tiles' resolution (`--server-tiled-px 7168`: a patch of 31.5° instead of 18°; `--server-vram 13`), one patch at a time (`--server-handover single`) |
+| `--preset production` (all three engines) | results and videos to keep, the Earth stable from frame to frame (needs `--compose`, and `--tiles` for the patch) | as `iterate` | the realtime Earth with 2 × 2 rays in every pixel (`--compose-supersample 2`) and, with `--tiles`, the whole Earth in view at the tiles' resolution (`--server-tiled-px 7168`: a patch of 31.5° instead of 18°; `--server-vram 13`); the server's handover its default, `prefetch` (`--server-handover single` where the card's memory falls short) |
 | options, not a preset: Blender `--engine cycles --samples 128 --no-render-box --earth-quality exact`; Isaac Sim `--subframes 16 --spp 1 --earth-quality exact`; MuJoCo `--earth-quality exact` | the exact Earth in the three engines and, in Blender and Isaac Sim, a higher-quality render of the satellite; Blender's is what its `iterate` is scored against (§4) | Blender: Cycles, 128 samples, OptiX's denoiser, the whole frame. Isaac Sim: 16 RTX subframes of 1 sample (with `--compose`, `--no-drop-raw` keeps the raw frames). MuJoCo: the same render | the exact Earth (`--earth-quality exact`), one ray a pixel |
 
 **Measured.** Blender, `--preset iterate` at 1920 x 1080, a model of Jason-3 (its 247 meshes
@@ -107,28 +107,36 @@ it with 8-bit textures and the global layer (seen beyond the patch) at half its 
 planned peak of 10.4 GB without the CUDA graphs' 1.2 GB. The same `--server-tiled-px 7168` with
 `--server-vram 12` does not fit that product: the server stops (MemoryError).
 
-**One patch at a time.** `production` asks the server for `--server-handover single`: the tiled
-patch, its margin of blocks included, is drawn as long as it holds the view; it is then given
-up, its memory back to the GPU, and the next one assembled in the step that needs it.
-`iterate` keeps the server's default, `prefetch`: the next patch assembled in a thread while the
-current one is drawn, two patches held meanwhile. **Measured** with Isaac Sim, 1120 steps of an
-approach in low orbit, at 1920 x 1080 with a camera of 40°, `--preset production --compose
---compose-scale 1` with the tiled product, the server on the warp backend, an RTX 5080 (16 GB), two
-runs with `prefetch` and three with `single`, the memory sampled every 0.2-1 s (nvidia-smi and
-Windows' counters, the higher of the two). With `prefetch`, the card reached 13.7-13.8 GB of
-its 15.9, the server 9.5-9.9 GB, and no step took over 1 s, the first left out (the longest
-0.47-0.49 s). With `single`, 10.3-10.7 GB while a patch was assembled (the first, or the one change;
-~7.6 GB otherwise), the server 6.7-6.8 GB, and one step over 1 s, the first left out: the change of
-patch, 1.8-2.0 s (the next patch's assembly). With either, none of Isaac Sim's memory moved to
-shared memory after the first step. The step's median 92-94 ms against 94-100; the 1120 steps
-117-121 s against 119-131. Its images match `prefetch`'s within the difference between two runs of
-Isaac Sim (up to ~1,700 of the 2.07 million pixels differ by more than 8 levels), except the 11-12
-frames between `prefetch`'s change of patch and its own (10,300-12,500 such pixels, 0.13-0.31 level
-on average) and the 3 frames after its change, whose mean is 0.06-0.17 level off. Blender, a shot of
-24 frames of `examples/orbit_target_video.py` that changes patch, one run of each: the card's peak
-9.9 GB against 12.6 GB, the server's 7.0 against 9.8 GB. MuJoCo was not measured. With `single` the
-server's Earth is the same from run to run; with `prefetch` the step that takes the next patch
-depends on when its assembly ends.
+**Handing a patch over.** `iterate` and `production` keep the server's default, `prefetch`: the next
+patch assembled in a thread while the current one is drawn, two patches held meanwhile, the one
+given up let go at the handover. `--server-handover single` is for when the card's memory falls
+short (a heavier Isaac Sim scene, a smaller card): the tiled patch, its margin of blocks included,
+is drawn as long as it holds the view; it is then given up, its memory back to the GPU, and the next
+one assembled in the step that needs it: about 3 GB less at the peak, for a pause of 1.7-2.0 s at
+each change of patch. **Measured** with Isaac Sim, 1120 steps of an approach in low orbit, at 1920 x
+1080 with a camera of 40°, `--preset production --compose --compose-scale 1` with the tiled product,
+the server on the warp backend, an RTX 5080 (16 GB), three runs with `prefetch` and three with
+`single`, the memory sampled every 0.2-1 s (nvidia-smi and Windows' counters, the higher of the
+two). With `prefetch`, the card reached 13.5-13.8 GB of its 15.9, the server 9.5-9.9 GB, and no step
+took over 1 s, the first left out (the longest 0.47-0.83 s). With `single`, 10.3-10.7 GB while a
+patch was assembled (the first, or the one change; ~7.6 GB otherwise), the server 6.7-6.8 GB, and
+one step over 1 s, the first left out: the change of patch, 1.8-2.0 s (the next patch's assembly).
+With either, none of Isaac Sim's memory moved to shared memory after the first step. The step's
+median 92-94 ms against 93-100; the 1120 steps 117-121 s against 119-133. `single`'s images match
+`prefetch`'s within the difference between two runs of Isaac Sim (up to ~1,700 of the 2.07 million
+pixels differ by more than 8 levels), except the 5-12 frames between `prefetch`'s change of patch
+and its own (10,000-12,700 such pixels, 0.12-0.31 level on average) and the 3 frames after its
+change, whose mean is 0.06-0.17 level off (the three `prefetch` runs against two of the `single`
+ones). Blender, a shot of 24 frames of `examples/orbit_target_video.py` that changes patch, one run
+of each: the card's peak 9.9 GB with `single` against 12.6 GB, the server's 7.0 against 9.8 GB.
+MuJoCo, the same 1120 steps, one run of each: the card's peak 11.4 GB with `prefetch` against 8.4 GB
+with `single`, the server's 9.8 against 6.9 GB; with `prefetch` no step over 1 s after the first
+(the longest 0.49 s), with `single` one, its change of patch, 1.7 s; the step's median 77 ms with
+either. With `single` the server's Earth is the same from run to run; with `prefetch` the step that
+takes the next patch depends on when its assembly ends. Beside Isaac Sim, with that scene and the
+measuring machine's desktop (0.9-1.3 GB of other programs before each run), `production` left
+2.1-2.4 GB of the card's 15.9 GB free at its peak; with a heavier Isaac Sim scene,
+`--server-handover single`.
 
 **At 1080p.** The commands of the starting configuration (your asset as in §4: `--asset`,
 `--target-usd`); the paths are examples:
@@ -195,9 +203,10 @@ made for the Earth's stability (the flicker above), with `iterate`'s render of t
 (Blender's EEVEE) and the realtime Earth. **`examples/orbit_target_video.py`** films a shot
 with it: it runs the Blender example with `--preset production`, the shot's `--compose-scale 1
 --compose-supersample 2` (2 × 2 rays in every pixel), `--environment-every 1`, and `--drop-raw`
-unless `--keep-raw`; its `--server-vram`, when given, wins over the preset's 13 GB (one patch at a
-time: 9.9 GB at the card's peak on a shot that changes patch); 1280 x 720 by
-default (`--width 1920 --height 1080` for 1080p).
+unless `--keep-raw`; its `--server-vram`, when given, wins over the preset's 13 GB, and its
+`--server-handover single` over the server's `prefetch` (on 24 frames that change patch, the
+card's peak 9.9 GB against 12.6 GB: Choosing a preset); 1280 x 720 by default (`--width 1920
+--height 1080` for 1080p).
 
 Without an engine, `examples/render_orbit.py` (README, Videos) renders the Earth alone:
 `--renderer exact` (the default, PyTorch) or `--renderer fast --quality realtime` (the warp
@@ -429,13 +438,12 @@ option; which to use: [Choosing a preset](#choosing-a-preset)):
   satellite 29.5 dB in sunlight and 36.7 dB in eclipse from Cycles' at 128 samples with the
   exact Earth (below).
 - `--preset production`, for results and videos to keep: `iterate`'s render with the composed
-  Earth's 2 x 2 rays in every pixel (`--compose-supersample 2`) and the whole Earth in view at
-  the tiles' resolution (`--server-tiled-px 7168 --server-vram 13`: a patch of 31.5° instead of
-  18°), one patch at a time (`--server-handover single`). With one ray a pixel the clouds finer than
-  the pixel flicker as the camera moves, and beyond the 18° patch the global layer (2.6 km) and the
-  end of the cirrus veil show. It needs `--compose`, and `--tiles` for the patch: without them it
-  still runs, with a warning saying what does not apply. Its flicker, its speed and its GPU memory:
-  [Choosing a preset](#choosing-a-preset).
+  Earth's 2 x 2 rays in every pixel (`--compose-supersample 2`) and the whole Earth in view at the
+  tiles' resolution (`--server-tiled-px 7168 --server-vram 13`: a patch of 31.5° instead of 18°).
+  With one ray a pixel the clouds finer than the pixel flicker as the camera moves, and beyond the
+  18° patch the global layer (2.6 km) and the end of the cirrus veil show. It needs `--compose`, and
+  `--tiles` for the patch: without them it still runs, with a warning saying what does not apply.
+  Its flicker, its speed and its GPU memory: [Choosing a preset](#choosing-a-preset).
 
 Cycles at 128 samples with the exact Earth, what `iterate` is scored against, is options alone:
 `--engine cycles --samples 128 --no-render-box --earth-quality exact` (OptiX's denoiser on an
@@ -501,13 +509,12 @@ What each setting trades:
   step answered without waiting for files. `--earth-quality realtime` asks the server for its
   approximate, faster Earth (the default, with `--preset iterate`; `--earth-quality exact`: the
   exact one). The times: [Choosing a preset](#choosing-a-preset).
-- **Presets.** `--preset iterate`, the default, is where to start: the server's realtime Earth,
-  the same render. `--preset production`, for results and videos to keep: the same render with
-  the composed Earth's 2 × 2 rays in every pixel (`--compose-supersample 2`) and, with
-  `--tiles`, the whole Earth in view at the tiles' resolution (`--server-tiled-px 7168
-  --server-vram 13`), one patch at a time (`--server-handover single`). It needs `--compose`,
-  and `--tiles` for the patch: without them it still runs, with a warning saying what does not
-  apply. Which to use: [Choosing a preset](#choosing-a-preset).
+- **Presets.** `--preset iterate`, the default, is where to start: the server's realtime Earth, the
+  same render. `--preset production`, for results and videos to keep: the same render with the
+  composed Earth's 2 × 2 rays in every pixel (`--compose-supersample 2`) and, with `--tiles`, the
+  whole Earth in view at the tiles' resolution (`--server-tiled-px 7168 --server-vram 13`). It needs
+  `--compose`, and `--tiles` for the patch: without them it still runs, with a warning saying what
+  does not apply. Which to use: [Choosing a preset](#choosing-a-preset).
 - **The lights of a new map** are fitted in a thread as the map arrives; the step after the
   map's request waits for that fit (30–100 ms measured at 1080p). `--environment-no-wait` keeps
   the lights before until the fit is done and switches at the first step that finds it done
@@ -532,22 +539,21 @@ writes its answers on the process's own, so `--steps -` works as with the others
 satellite, USD files or URIs): [isaac-multisatellite.md](isaac-multisatellite.md). The scene
 they build is checked with pxr on the CPU; rendering them with RTX has not been tested yet.
 
-**Presets.** `--preset iterate`, the default, is **where to start**: 2 subframes of 4
-samples, the server's realtime Earth and, with `--compose`, `--drop-raw`. `--preset production`,
-for results and videos to keep, is `iterate`'s render (`--drop-raw` with `--compose` too) with the
-composed Earth's 2 × 2 rays in every pixel (`--compose-supersample 2`) and, with `--tiles`, the
-whole Earth in view at the tiles' resolution (`--server-tiled-px 7168 --server-vram 13`), one patch
-at a time (`--server-handover single`: the card's peak 10.3-10.7 GB against 13.7-13.8 with two, on
-1120 steps at 1080p, [Choosing a preset](#choosing-a-preset)); it needs `--compose`, and `--tiles`
-for the patch (without them it still runs, with a warning saying what does not apply). A finer
-render of the satellite, 16 subframes of 1 sample, with the exact Earth and the raw frames on disk,
-is options
-alone: `--subframes 16 --spp 1
---earth-quality exact` (with `--compose`, `--no-drop-raw`). Options given explicitly win over the
-preset (which to use: [Choosing a preset](#choosing-a-preset)). At 1080p
-with the Earth composed (`--compose-scale 1`, the
-tiled product behind), on a 30 fps sequence (90 steps around a satellite turning 10°/s, 15 m
-away, `--drop-raw`: the step's median and 90th percentile), against 64 subframes with DLAA (the
+**Presets.** `--preset iterate`, the default, is **where to start**: 2 subframes of 4 samples, the
+server's realtime Earth and, with `--compose`, `--drop-raw`. `--preset production`, for results and
+videos to keep, is `iterate`'s render (`--drop-raw` with `--compose` too) with the composed Earth's
+2 × 2 rays in every pixel (`--compose-supersample 2`) and, with `--tiles`, the whole Earth in view
+at the tiles' resolution (`--server-tiled-px 7168 --server-vram 13`), the server's handover its
+default, `prefetch` (on 1120 steps at 1080p beside Isaac Sim, the card's peak 13.5-13.8 GB of its
+15.9; `--server-handover single` where the card's memory falls short: 10.3-10.7 GB, for a pause of
+1.8-2.0 s at each change of patch, [Choosing a preset](#choosing-a-preset)); it needs `--compose`,
+and `--tiles` for the patch (without them it still runs, with a warning saying what does not apply).
+A finer render of the satellite, 16 subframes of 1 sample, with the exact Earth and the raw frames
+on disk, is options alone: `--subframes 16 --spp 1 --earth-quality exact` (with `--compose`,
+`--no-drop-raw`). Options given explicitly win over the preset (which to use: [Choosing a
+preset](#choosing-a-preset)). At 1080p with the Earth composed (`--compose-scale 1`, the tiled
+product behind), on a 30 fps sequence (90 steps around a satellite turning 10°/s, 15 m away,
+`--drop-raw`: the step's median and 90th percentile), against 64 subframes with DLAA (the
 satellite's box, three states of light):
 
 | | step | PSNR vs 64 subframes (high sun / low sun / eclipse) |

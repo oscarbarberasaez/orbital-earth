@@ -102,7 +102,7 @@ def test_iterate_is_the_default_and_production_the_other_in_every_engine(monkeyp
     assert a.preset == "iterate"
     for key, value in example["PRESETS"]["iterate"].items():
         assert getattr(a, key) == value, key
-    assert a.server_handover == "prefetch"  # (the server's default: production's own is single)
+    assert a.server_handover == "prefetch"  # (the server's default, production's too)
 
 
 @pytest.mark.parametrize("name, preset", [(n, p) for n in ENGINES for p in PRESETS])
@@ -114,7 +114,8 @@ def test_a_preset_sets_its_settings_and_an_option_given_still_wins(monkeypatch, 
     if preset == "production":  # iterate's render, the composed Earth's settings its own
         assert settings == dict(example["PRESETS"]["iterate"], compose_supersample=2,
                                 compose_supersample_where="all", server_tiled_px=7168,
-                                server_vram=13.0, server_handover="single")  # fmt: skip
+                                server_vram=13.0)  # fmt: skip
+    assert a.server_handover == "prefetch"  # (neither preset sets it: the server's default)
     other = {"exact": "realtime", "realtime": "exact"}[settings["earth_quality"]]
     _, a = engine_run(monkeypatch, name, "--preset", preset, "--earth-quality", other)
     assert a.earth_quality == other
@@ -128,8 +129,7 @@ OWN_OPTIONS = {"all": [("earth_quality", ["--earth-quality", "exact"], "exact"),
                        ("compose_supersample_where", ["--compose-supersample-where", "grazing"],
                         "grazing"),
                        ("server_tiled_px", ["--server-tiled-px", "4096"], 4096),
-                       ("server_vram", ["--server-vram", "10"], 10.0),
-                       ("server_handover", ["--server-handover", "prefetch"], "prefetch")],
+                       ("server_vram", ["--server-vram", "10"], 10.0)],
                "blender_render_target": [("engine", ["--engine", "cycles"], "cycles"),
                                          ("samples", ["--samples", "64"], 64),
                                          ("render_box", ["--no-render-box"], False)],
@@ -171,6 +171,23 @@ def test_each_production_setting_gives_way_to_its_own_option(monkeypatch, name, 
     for options in seen:
         assert getattr(options, key) == value
         assert all(getattr(options, k) == v for k, v in settings.items() if k != key)
+
+
+@pytest.mark.parametrize("context", [[], ["--compose", "--tiles", "tiles"]],
+                         ids=["globe", "globe-compose-tiles"])
+@pytest.mark.parametrize("name", ENGINES)
+def test_production_takes_the_servers_handover_and_single_when_given(monkeypatch, name, context):
+    """--preset production leaves the server's handover at its default, prefetch; with
+    --server-handover single given, that is single and every production setting stays the
+    preset's (seen as in the test above, run on until the engine's first use)."""
+    example, a = run_to_engine(monkeypatch, name, "--preset", "production", *context)
+    assert a.server_handover == "prefetch"
+    example, a = run_to_engine(monkeypatch, name, "--preset", "production", *context,
+                               "--server-handover", "single")
+    settings = example["PRESETS"]["production"]
+    for options in [a] if name == "mujoco_render_target" else [a, example["args"]]:
+        assert options.server_handover == "single"
+        assert all(getattr(options, k) == v for k, v in settings.items())
 
 
 # the keyword arguments that carry the composed Earth's settings to the Earth server, per call,
@@ -327,11 +344,11 @@ def test_no_render_box_and_cycles_at_128_samples_from_options(monkeypatch):
 
 # Blender's production as its parser gives it: iterate's render (EEVEE drawn off screen, 4 samples,
 # the target's box, the realtime Earth), 2 x 2 rays in every pixel, the 7168-texel patch, 13 GB,
-# one patch at a time
+# the server's default handover, prefetch
 PRODUCTION = {"engine": "eevee", "samples": 4, "render_box": True, "earth_quality": "realtime",
               "compose_supersample": 2, "compose_supersample_where": "all",
               "server_tiled_px": 7168, "server_vram": 13.0,
-              "server_handover": "single"}  # fmt: skip
+              "server_handover": "prefetch"}  # fmt: skip
 
 
 def blender_from_video(monkeypatch, *argv):
@@ -349,6 +366,7 @@ def test_orbit_target_videos_blender_command_is_blenders_production(monkeypatch)
     command, b = blender_from_video(monkeypatch)
     assert command[command.index("--preset") + 1] == "production"
     assert "--server-vram" not in command and "--samples" not in command
+    assert "--server-handover" not in command
     assert b.preset == "production"
     assert {key: getattr(b, key) for key in PRODUCTION} == PRODUCTION
     assert b.compose and b.drop_raw and b.compose_scale == 1.0  # (the shot's and the script's)
@@ -358,6 +376,13 @@ def test_orbit_target_videos_server_vram_given_wins(monkeypatch):
     command, b = blender_from_video(monkeypatch, "--server-vram", "11")
     assert command[command.index("--server-vram") + 1] == "11.0"
     assert b.preset == "production" and b.server_vram == 11.0 and b.server_tiled_px == 7168
+
+
+def test_orbit_target_videos_server_handover_given_wins(monkeypatch):
+    command, b = blender_from_video(monkeypatch, "--server-handover", "single")
+    assert command[command.index("--server-handover") + 1] == "single"
+    assert b.preset == "production" and b.server_handover == "single"
+    assert b.server_vram == 13.0 and b.server_tiled_px == 7168
 
 
 def test_orbit_target_video_has_no_samples_option(monkeypatch, capsys):
@@ -410,14 +435,14 @@ def test_production_without_compose_warns_of_the_server_vram_given(monkeypatch, 
 @pytest.mark.parametrize("name", ENGINES)
 def test_production_without_tiles_warns_of_the_patch_options_given(monkeypatch, capsys, name):
     """Without --tiles, the warning names the patch's side and handover as given, not the
-    preset's 7168 and single."""
+    preset's 7168 and the server's prefetch."""
     run_to_engine(monkeypatch, name, "--preset", "production", "--compose",
-                  "--server-tiled-px", "4096", "--server-handover", "prefetch")
+                  "--server-tiled-px", "4096", "--server-handover", "single")
     warnings = [line for line in capsys.readouterr().err.splitlines()
                 if line.startswith("warning: --preset production")]
     assert len(warnings) == 1 and "without --tiles" in warnings[0]
-    assert "--server-tiled-px 4096 and --server-handover prefetch do nothing" in warnings[0]
-    assert "7168" not in warnings[0] and "single" not in warnings[0]
+    assert "--server-tiled-px 4096 and --server-handover single do nothing" in warnings[0]
+    assert "7168" not in warnings[0] and "prefetch" not in warnings[0]
 
 
 @pytest.mark.parametrize("name", ENGINES)
