@@ -354,3 +354,111 @@ def test_the_host_day_test_never_misses_ground_at_night():
         up = p[p @ o >= EARTH_RADIUS]
         assert (up @ s >= 0.05).all()
     assert said_day > 20
+
+
+def _sweep(r, needs, hidden=None):
+    """`r` rendering a view that follows the needs `needs` (east of 0-20 N, 0-20 E): its frames
+    on the host and the box of each frame's patch (with `hidden`, through render_behind, its
+    fills held, as the server holds a step's)."""
+    frames, boxes, fills = [], [], []
+    for need in needs:
+        r._tiled_need = lambda view, camera, need=need: need
+        lon = 0.5 * (need[2] + need[3])
+        cam = Camera.over(11.0, lon - 12.0, 420e3, 11.0, lon, 64, 40, 50.0)
+        if hidden is None:
+            frame = r.render(cam, WHEN, sun=SUN, as_tensor=True)
+        else:
+            frame, fill = r.render_behind(cam, WHEN, hidden, sun=SUN)
+            fills.append(fill)
+        frames.append(frame.cpu())
+        boxes.append(r.tiled_box)
+    return frames, boxes, fills
+
+
+SWEEP = [(10.0, 12.0, lon, lon + 2.0) for lon in np.arange(10.0, 25.0, 0.5)]
+
+
+@needs_warp
+@pytest.mark.parametrize("handover", ["prefetch", "single"])
+def test_a_patch_given_up_is_let_go_before_the_next_is_assembled(tmp_path, handover):
+    # the warp backend's Patch, the last view's fill and a fill its caller held (the server
+    # holds a step's until its compose) kept the patch given up through the next one's
+    # assembly: two patches in the GPU's memory where one was meant (2.5 GB more at 7168 px)
+    import weakref
+
+    from orbital_earth.render import EarthRenderer
+
+    r = _with_tiles(_renderer("cuda", "warp", handover=handover), _tiled_product(tmp_path))
+    assemble, alive = r._assemble, []
+
+    def watched(box, background=False):
+        alive.append([ref() is not None for ref in refs])
+        return assemble(box, background)
+
+    refs = []
+    r._assemble = watched
+    hidden = torch.zeros((40, 64), dtype=torch.bool, device="cuda")
+    hidden[10:20, 20:40] = True
+    for need in SWEEP:
+        _, _, fills = _sweep(r, [need], hidden)
+        if r.patch is not None and (not refs or refs[-1]() is not r.patch.top):
+            refs.append(weakref.ref(r.patch.top))
+    assert len(alive) == (2 if handover == "single" else 4)
+    assert all(not any(a) for a in alive)  # none alive when the next is assembled
+    assert EarthRenderer._covers(r._held_box(), SWEEP[-1])
+    assert fills[-1](hidden)  # the fill of the last view still works
+    r._fast.release_patch()
+    assert not fills[-1](hidden)  # (its patch let go since: nothing filled, and no error)
+
+
+@needs_warp
+def test_the_patch_handed_over_lets_the_one_given_up_go_at_once(tmp_path):
+    # the prefetch's handover gave the patch given up back to the GPU (empty_cache) while the
+    # warp backend still held it: it stayed in PyTorch's pool (~3 GB at 7168 px). Let go at the
+    # handover, without the garbage collector
+    import gc
+    import weakref
+
+    r = _with_tiles(_renderer("cuda", "warp"), _tiled_product(tmp_path))
+    hidden = torch.zeros((40, 64), dtype=torch.bool, device="cuda")
+    hidden[10:20, 20:40] = True
+    _, _, fills = _sweep(r, SWEEP[:1], hidden)
+    old = weakref.ref(r.patch.top)
+    r._prefetch_box(SWEEP[-1])
+    r.tiled_pending[1].result()
+    gc.disable()
+    try:
+        frames, boxes, _ = _sweep(r, SWEEP[-1:])
+        assert old() is None and r.tiled_pending is None
+    finally:
+        gc.enable()
+    assert not fills[0](hidden)  # (another view rendered since: nothing filled)
+
+
+@needs_warp
+@pytest.mark.parametrize("handover", ["prefetch", "single"])
+def test_letting_the_patch_go_leaves_the_frames_as_they_were_to_the_bit(tmp_path, monkeypatch,
+                                                                        handover):  # fmt: skip
+    # the same sweep with the patch given up as before (the renderer's reference alone, the
+    # warp backend's kept): the same frames and the same patches; with a single patch the
+    # patches change where the margin runs out
+    from orbital_earth.fast.renderer import FastRenderer
+    from orbital_earth.render import EarthRenderer
+
+    product = _tiled_product(tmp_path)
+    runs = []
+    for release in (True, False):
+        if not release:
+            def kept(self):
+                self.patch = None
+                drop_cuda_graphs()
+
+            monkeypatch.setattr(FastRenderer, "release_patch", lambda self: None)
+            monkeypatch.setattr(EarthRenderer, "_give_up_patch", kept)
+        r = _renderer("cuda", "warp", handover=handover)
+        assert r.auto_prefetch is (handover == "prefetch")  # (render's own, then none here)
+        runs.append(_sweep(_with_tiles(r, product), SWEEP))
+    (a, boxes_a, _), (b, boxes_b, _) = runs
+    assert boxes_a == boxes_b and len(set(boxes_a)) == (2 if handover == "single" else 4)
+    assert all(torch.equal(x, y) for x, y in zip(a, b, strict=True))
+    assert float(a[0].max()) > 0

@@ -2,6 +2,7 @@
 
 import contextlib
 import functools
+import gc
 import math
 import time
 from datetime import timedelta
@@ -135,7 +136,15 @@ class EarthRenderer:
 
     `tiles`: a tiled product (`data.tiles`) instead of a patch: each view assembles the
     full-resolution patch it needs from it (`tiled`), at most `tiled_px` texels on a side
-    (default: 5120, ~22.5 deg, else smaller within the memory plan).
+    (default: 5120, ~22.5 deg, else smaller within the memory plan). `handover`: how a view
+    that leaves the patch gets the next one. "prefetch" (default): assembled meanwhile, in a
+    thread, while the current one is drawn (see `prefetch`); both are held then, and when the
+    next is taken depends on how long its assembly took. "single": one patch at a time; the
+    current one, its margin of blocks included, is drawn as long as it holds the view, then
+    given up and the next assembled in the frame that needs it (a pause of the assembly's
+    time, 1.8-2.0 s at 7168 px on an RTX 5080; `prefetch` does nothing). It holds about 3 GB
+    less memory at its peak (6.7-7.0 GB against 9.5-9.9 measured at 7168 px) and its frames do
+    not depend on timing.
 
     `cuda_graphs`: replay the render's loops as CUDA graphs (calls up to ~1 M rays: the
     per-frame cost of a 256 x 256 image 0.08 -> 0.04 s), holding ~1 GB of GPU memory; by
@@ -158,7 +167,10 @@ class EarthRenderer:
                  camera_model=None, memory_fraction=None, shape="wgs84", vram_gb=None,
                  texture_bits=None, globe_reduce=None, tiles=None, tiled_px=None,
                  cuda_graphs=None, backend="torch", jitter=None, quality="exact",
-                 realtime=None):  # fmt: skip
+                 realtime=None, handover="prefetch"):  # fmt: skip
+        if handover not in ("prefetch", "single"):
+            raise ValueError('handover: "prefetch" or "single"')
+        self.handover = handover
         if device is None:
             device = "cuda" if torch.cuda.is_available() else "cpu"
         self.device = torch.device(device)
@@ -256,8 +268,9 @@ class EarthRenderer:
             if reason is not None and backend == "warp":
                 raise RuntimeError(f"the warp backend cannot run: {reason}")
         # the torch backend keeps the prefetch to its caller: its frames stay those of the
-        # validated sequences (another prefetch can choose another patch box)
-        self.auto_prefetch = self._fast is not None
+        # validated sequences (another prefetch can choose another patch box); none with a
+        # single patch
+        self.auto_prefetch = self._fast is not None and not self._single()
         if self._fast is None and backend == "auto" and (jitter, quality) != (None, "exact"):
             import warnings
 
@@ -338,6 +351,25 @@ class EarthRenderer:
         self.focus_rad = values  # its host copy (clouds.highest_top)
         self.patch.focus.copy_(torch.tensor(values, dtype=torch.float64), non_blocking=True)
 
+    def _single(self):
+        """Whether the patches are handed over one at a time (`handover`)."""
+        return getattr(self, "handover", "prefetch") == "single"
+
+    def _give_up_patch(self):
+        """Let go of the current patch so that its memory goes back to the GPU: the
+        renderer's reference, the warp backend's (its Patch and the last view's fill hold the
+        patch's tensors) and the CUDA graphs' (they hold the tensors they were captured with);
+        then what PyTorch's pool keeps of it returned."""
+        self.patch = None
+        fast = getattr(self, "_fast", None)
+        if fast is not None:
+            fast.release_patch()
+        drop_cuda_graphs()
+        if self.device.type == "cuda":
+            gc.collect()  # (a reference cycle through a closure would keep it)
+            torch.cuda.synchronize(self.device)  # (the frames queued on it done)
+            torch.cuda.empty_cache()
+
     def _held_box(self):
         """The ground the current patch holds: its box and its margin of blocks."""
         if self.patch is None or self.tiled_box is None:
@@ -351,7 +383,10 @@ class EarthRenderer:
         a prefetched one (`prefetch`) that holds it is taken instead, at once. Without `wait`,
         while the current patch's margin still holds the view, a prefetch on its way is not
         waited for (the margin is drawn meanwhile: the same ground at full resolution) and one
-        is started if none is."""
+        is started if none is. With a single patch (`handover`), the margin is drawn as long as
+        it holds the view, whatever `wait`, and the next patch is then assembled at once."""
+        if self._single():
+            wait = False  # (nothing prefetched: the margin, then the assembly here)
         self._margin_swap = not wait  # (what the auto prefetch aims at)
         need = self._tiled_need(view, camera)
         if need is None or self._covers(self.tiled_box, need):
@@ -367,6 +402,9 @@ class EarthRenderer:
             drop_cuda_graphs()  # they hold the patch given up
             self.patch, self.tiled_box = patch, pending[0]
             self.tiled_pending = None
+            fast = getattr(self, "_fast", None)
+            if fast is not None:
+                fast.release_patch()  # (its Patch and fill: the patch given up, until now)
             if self.device.type == "cuda":
                 # the patch given up back to the GPU, not kept in PyTorch's pool: an engine
                 # beside the server fell into shared memory (its steps 10 x slower) for as
@@ -381,14 +419,17 @@ class EarthRenderer:
             # current one (assembled again, every frame, it took ~1.7 s at 4096 px)
             self._set_focus(need)
             return
-        self.patch = None  # its memory back before the next one is assembled
-        drop_cuda_graphs()  # (the graphs of it hold it)
-        if pending is not None:
+        self._give_up_patch()  # its memory back before the next one is assembled
+        if pending is not None:  # (one prefetched for another view: dropped)
             self._handed_over(pending[1].result())
             self.tiled_pending = None
-        if self.device.type == "cuda":
-            torch.cuda.empty_cache()
+            del pending
+            if self.device.type == "cuda":
+                torch.cuda.empty_cache()
         self.patch, self.tiled_box = self._assemble(box), box
+        if self.device.type == "cuda":
+            torch.cuda.synchronize(self.device)  # the assembly's temporaries back (~3.5 GB at
+            torch.cuda.empty_cache()  # 7168 px), not kept in PyTorch's pool
         self._set_focus(need)
 
     def prefetch(self, camera, when, sun=None):
@@ -396,6 +437,8 @@ class EarthRenderer:
         will need, when the current patch does not hold it: `render` then takes it at once
         instead of stopping for seconds (call it a few frames ahead in a sequence). Takes the
         memory of a second patch while both are held. Without a tiled product, nothing.
+
+        With a single patch (`handover`) it does nothing.
 
         `render` also prefetches by itself (`auto_prefetch`, on by default): from the motion
         of the last views it renders it foresees where the camera will be `prefetch_lead_s`
@@ -419,6 +462,8 @@ class EarthRenderer:
         return need
 
     def _prefetch_box(self, need, later=()):
+        if self._single():
+            return
         box = self._tiled_box_ahead(need, later)
         if box == self.tiled_box:  # the best for it is the current one (see _tiled_patch)
             return
@@ -509,7 +554,8 @@ class EarthRenderer:
         camera's motion leads to; if its need leaves the current patch, the first instant it
         does (bisected) is prefetched, in the box that holds the needs after it longest.
         `enabled`: instead of `auto_prefetch`."""
-        if self.tiled is None or not (self.auto_prefetch if enabled is None else enabled):
+        if self.tiled is None or not (self.auto_prefetch if enabled is None else enabled) or (
+                self._single()):  # fmt: skip
             return
         now = time.perf_counter()
         seen = self._seen
@@ -565,10 +611,14 @@ class EarthRenderer:
 
     @classmethod
     def from_parts(cls, globe, patch, atmosphere, camera_model=None, shape="wgs84",
-                   backend="torch", jitter=None, quality="exact", realtime=None):  # fmt: skip
+                   backend="torch", jitter=None, quality="exact", realtime=None,
+                   handover="prefetch"):  # fmt: skip
         """A renderer of already loaded parts (`globe.Globe`, `patch.Patch` or None,
         `atmosphere.Atmosphere`)."""
+        if handover not in ("prefetch", "single"):
+            raise ValueError('handover: "prefetch" or "single"')
         self = cls.__new__(cls)
+        self.handover = handover
         self.shape, self.stretch = shape, _stretch(shape)
         self.device = atmosphere.device
         self.memory_plan, self.chunk = None, 2_000_000

@@ -414,8 +414,14 @@ def main(argv=None):
                    help="the side (texels) of the full-resolution patch assembled from --tiles "
                    "(default: the largest of 4096, 3072, 2048, 1024 that fits --vram; 7168: "
                    "31.5 deg, the whole Earth a camera in low orbit sees, with --vram 13)")
+    p.add_argument("--handover", choices=("prefetch", "single"), default="prefetch",
+                   help="how a view leaving the patch assembled from --tiles gets the next one: "
+                   "assembled meanwhile in a thread, two patches held then (prefetch), or one "
+                   "patch at a time, its margin drawn as long as it holds the view and the next "
+                   "assembled in the frame that needs it (single: about 3 GB less memory at the "
+                   "peak at 7168 px, a pause of the assembly's time at each change)")
     p.set_defaults(func=lambda a: __import__("orbital_earth.server", fromlist=["serve"]).serve(
-        a.globe, a.patch, a.tiles, a.vram, a.backend, a.quality, a.tiled_px))
+        a.globe, a.patch, a.tiles, a.vram, a.backend, a.quality, a.tiled_px, a.handover))
 
     a = parser.parse_args(argv)
     a.func(a)
