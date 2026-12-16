@@ -669,3 +669,22 @@ def test_the_server_leaves_the_rays_to_the_reuse():
     assert session._where(req) == "grazing"
     session.renderer.reuse = object()
     assert session._where(req) == "all"
+
+
+@needs_warp
+def test_a_camera_given_in_eci_has_the_frames_of_the_same_camera_in_ecef():
+    """The reuse takes a camera in ECI at the frame's time (as the renderer without it): the
+    frames of the sequence's cameras given in ECI are those of the same cameras in ECEF."""
+    import dataclasses
+
+    from orbital_earth.frames import eci_to_ecef
+
+    m = np.asarray(eci_to_ecef(WHEN), float)
+    cams = _cameras(n=20)
+    eci = [dataclasses.replace(c, position=m.T @ np.asarray(c.position, float),
+                               rotation=m.T @ np.asarray(c.rotation, float), frame="eci")
+           for c in cams]  # fmt: skip
+    a = _sequence(_renderer("world", "whole"), cams)
+    b = _sequence(_renderer("world", "whole"), eci)
+    worst = max(float((x.float() - y.float()).abs().max()) for x, y in zip(a, b, strict=True))
+    assert worst <= 1e-3, worst
