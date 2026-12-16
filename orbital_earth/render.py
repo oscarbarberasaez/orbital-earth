@@ -51,6 +51,13 @@ AIRGLOW_LAYERS = ((AIRGLOW_ZENITH, AIRGLOW_COLOUR, 95e3, 5e3),
 MOON_COLOUR = (1.03, 1.0, 0.95)
 
 
+def _check_reuse(reuse, reanchor):
+    if reuse not in ("none", "world"):
+        raise ValueError('reuse: "none" or "world"')
+    if reanchor not in ("spread", "whole"):
+        raise ValueError('reanchor: "spread" or "whole"')
+
+
 def _stretch(shape):
     """a / b of the Earth's shape: the stretch of the rendering space along z."""
     if shape == "wgs84":
@@ -161,15 +168,25 @@ class EarthRenderer:
     backend's draws, for the same image up to rounding). `quality` (warp): "exact" (default,
     the reference's estimator) or "realtime" (approximations for 30 fps video, see
     `orbital_earth.fast.FastRenderer`); it can be changed between frames. `realtime`: the
-    settings of "realtime" (`orbital_earth.fast.RealtimeOptions` or a dict of them)."""
+    settings of "realtime" (`orbital_earth.fast.RealtimeOptions` or a dict of them).
+
+    `reuse` (warp, hash jitter): "none" (default) or "world": the samples reused from frame to
+    frame on a lattice anchored to the ground, one ray a pixel and own rays at the limb, the
+    Earth's edge and the ground just uncovered (`orbital_earth.fast.reuse`), for the whole
+    frames at scale 1 without `sun` of `render(as_tensor=True)` and `render_behind`; it
+    replaces their supersampling. `reanchor`: how its lattice is anchored again, "spread"
+    (default: 2 of its 16 classes a frame while the current lattice serves) or "whole" (the
+    16 in the frame that needs them)."""
 
     def __init__(self, globe, patch=None, device=None, atmosphere=None, clouds=None,
                  camera_model=None, memory_fraction=None, shape="wgs84", vram_gb=None,
                  texture_bits=None, globe_reduce=None, tiles=None, tiled_px=None,
                  cuda_graphs=None, backend="torch", jitter=None, quality="exact",
-                 realtime=None, handover="prefetch"):  # fmt: skip
+                 realtime=None, handover="prefetch", reuse="none",
+                 reanchor="spread"):  # fmt: skip
         if handover not in ("prefetch", "single"):
             raise ValueError('handover: "prefetch" or "single"')
+        _check_reuse(reuse, reanchor)
         self.handover = handover
         if device is None:
             device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -245,6 +262,7 @@ class EarthRenderer:
             self.globe_texel_m = math.pi * EARTH_RADIUS / h
             self.tiled.fade_m = self.globe_texel_m  # its patches fade into the global layer
         self._set_backend(backend, jitter, quality, realtime)
+        self._set_reuse(reuse, reanchor)
 
     def _set_backend(self, backend, jitter, quality, realtime=None):
         """The backend of render and environment (see the class)."""
@@ -283,6 +301,19 @@ class EarthRenderer:
             if quality != "exact":
                 raise ValueError('quality "realtime" needs the warp backend')
         self.backend = "torch" if self._fast is None else "warp"
+
+    def _set_reuse(self, reuse, reanchor):
+        """The reuse of `render` and `render_behind` (see the class): `reuse`, None if "none"."""
+        self.reuse = None
+        if reuse == "none":
+            return
+        if self._fast is None:
+            raise ValueError('reuse "world" needs the warp backend')
+        if self._fast.jitter_mode != "hash":
+            raise ValueError('reuse "world" needs the hash jitter')
+        from .fast.reuse import WorldReuse
+
+        self.reuse = WorldReuse(self, reanchor)
 
     @property
     def quality(self):
@@ -612,11 +643,12 @@ class EarthRenderer:
     @classmethod
     def from_parts(cls, globe, patch, atmosphere, camera_model=None, shape="wgs84",
                    backend="torch", jitter=None, quality="exact", realtime=None,
-                   handover="prefetch"):  # fmt: skip
+                   handover="prefetch", reuse="none", reanchor="spread"):  # fmt: skip
         """A renderer of already loaded parts (`globe.Globe`, `patch.Patch` or None,
         `atmosphere.Atmosphere`)."""
         if handover not in ("prefetch", "single"):
             raise ValueError('handover: "prefetch" or "single"')
+        _check_reuse(reuse, reanchor)
         self = cls.__new__(cls)
         self.handover = handover
         self.shape, self.stretch = shape, _stretch(shape)
@@ -626,6 +658,7 @@ class EarthRenderer:
         self.atmosphere, self.globe, self.patch = atmosphere, globe, patch
         self.tiled = None
         self._set_backend(backend, jitter, quality, realtime)
+        self._set_reuse(reuse, reanchor)
         return self
 
     # --- geometry ------------------------------------------------------------------------------
@@ -723,6 +756,11 @@ class EarthRenderer:
         (the same view, scale^2 of the rays and of the time), resampled to the camera's size
         (bicubic): the sources are no finer than ~500 m (the tiled product's texel), so a
         1080p camera whose pixels see ~150 m keeps nearly all of them at 0.5."""
+        if (getattr(self, "reuse", None) is not None and as_tensor and rows is None
+                and scale == 1.0 and sun is None):  # fmt: skip
+            made = self.reuse.frame(camera, when, chunk, night)
+            if made is not None:
+                return made[0]
         if self._fast is not None:
             return self._fast.render(camera, when, supersample, rows, chunk, sun, night,
                                      as_tensor, scale)  # fmt: skip
@@ -778,6 +816,14 @@ class EarthRenderer:
         False, having done nothing, once the renderer has rendered another view (render again
         then). The fill is None when nothing was left out (the warp backend at scale 1 leaves
         pixels out; the others render everything)."""
+        if (getattr(self, "reuse", None) is not None and hidden is not None and scale == 1.0
+                and sun is None):  # fmt: skip
+            if tuple(hidden.shape) != (camera.height, camera.width):
+                raise ValueError(f"hidden {tuple(hidden.shape)} is not the camera's "
+                                 f"{(camera.height, camera.width)}")  # fmt: skip
+            made = self.reuse.frame(camera, when, None, night, hidden)
+            if made is not None:
+                return made
         if self._fast is not None:
             return self._fast.render_behind(camera, when, hidden, supersample, scale, sun, night)
         return self.render(camera, when, supersample, sun=sun, night=night, as_tensor=True,

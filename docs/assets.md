@@ -68,7 +68,7 @@ own, and wins; the settings that are not a preset are options alone):
 |---|---|---|---|
 | `--preset iterate`, the default (all three engines) | where to start: developing, iterating, closed loops | Blender: EEVEE drawn off screen, 4 samples, the target's box alone. Isaac Sim: 2 RTX subframes of 4 samples, `--drop-raw` with `--compose`. MuJoCo: the same render whatever the Earth | the realtime Earth (`--earth-quality realtime`), one ray a pixel, the server's default tiled patch (the largest of 4096, 3072, 2048 or 1024 texels within `--server-vram`, default 8 GB; 18° at 4096) |
 | `iterate` with `--compose-supersample 2 --compose-supersample-where grazing` (all three engines) | iterating with the limb in view | as `iterate` | as `iterate`, with 2 × 2 rays where the Earth is seen grazing (near the limb), one ray elsewhere (§5) |
-| `--preset production` (all three engines) | results and videos to keep, the Earth stable from frame to frame (needs `--compose`, and `--tiles` for the patch) | as `iterate` | the realtime Earth with 2 × 2 rays in every pixel (`--compose-supersample 2`) and, with `--tiles`, the whole Earth in view at the tiles' resolution (`--server-tiled-px 7168`: a patch of 31.5° instead of 18°; `--server-vram 13`); the server's handover its default, `prefetch` (`--server-handover single` where the card's memory falls short) |
+| `--preset production` (all three engines) | results and videos to keep, the Earth stable from frame to frame (needs `--compose`, and `--tiles` for the patch) | as `iterate` | the realtime Earth, its rays reused from frame to frame (`--server-reuse world --server-reanchor whole`: [Reuse](#reuse)) and 2 × 2 rays a pixel where they are not (`--compose-supersample 2`) and, with `--tiles`, the whole Earth in view at the tiles' resolution (`--server-tiled-px 7168`: a patch of 31.5° instead of 18°; `--server-vram 13`); the server's handover its default, `prefetch` (`--server-handover single` where the card's memory falls short) |
 | options, not a preset: Blender `--engine cycles --samples 128 --no-render-box --earth-quality exact`; Isaac Sim `--subframes 16 --spp 1 --earth-quality exact`; MuJoCo `--earth-quality exact` | the exact Earth in the three engines and, in Blender and Isaac Sim, a higher-quality render of the satellite; Blender's is what its `iterate` is scored against (§4) | Blender: Cycles, 128 samples, OptiX's denoiser, the whole frame. Isaac Sim: 16 RTX subframes of 1 sample (with `--compose`, `--no-drop-raw` keeps the raw frames). MuJoCo: the same render | the exact Earth (`--earth-quality exact`), one ray a pixel |
 
 **Measured.** Blender, `--preset iterate` at 1920 x 1080, a model of Jason-3 (its 247 meshes
@@ -114,7 +114,8 @@ short (a heavier Isaac Sim scene, a smaller card): the tiled patch, its margin o
 is drawn as long as it holds the view; it is then given up, its memory back to the GPU, and the next
 one assembled in the step that needs it: about 3 GB less at the peak, for a pause of 1.7-2.0 s at
 each change of patch. **Measured** with Isaac Sim, 1120 steps of an approach in low orbit, at 1920 x
-1080 with a camera of 40°, `--preset production --compose --compose-scale 1` with the tiled product,
+1080 with a camera of 40°, `--preset production --compose --compose-scale 1` with the tiled product
+and without the reuse (`--server-reuse none`; with it: [Reuse](#reuse)),
 the server on the warp backend, an RTX 5080 (16 GB), three runs with `prefetch` and three with
 `single`, the memory sampled every 0.2-1 s (nvidia-smi and Windows' counters, the higher of the
 two). With `prefetch`, the card reached 13.5-13.8 GB of its 15.9, the server 9.5-9.9 GB, and no step
@@ -134,9 +135,10 @@ with `single`, the server's 9.8 against 6.9 GB; with `prefetch` no step over 1 s
 (the longest 0.49 s), with `single` one, its change of patch, 1.7 s; the step's median 77 ms with
 either. With `single` the server's Earth is the same from run to run; with `prefetch` the step that
 takes the next patch depends on when its assembly ends. Beside Isaac Sim, with that scene and the
-measuring machine's desktop (0.9-1.3 GB of other programs before each run), `production` left
-2.1-2.4 GB of the card's 15.9 GB free at its peak; with a heavier Isaac Sim scene,
-`--server-handover single`.
+measuring machine's desktop (0.9-1.3 GB of other programs before each run), `production` without
+the reuse left 2.1-2.4 GB of the card's 15.9 GB free at its peak; with the reuse, 0.75 GB (the
+card's peak 15.2 GB with 1.9 GB of other programs before the run: [Reuse](#reuse)). With
+a heavier Isaac Sim scene, `--server-handover single`.
 
 **At 1080p.** The commands of the starting configuration (your asset as in §4: `--asset`,
 `--target-usd`); the paths are examples:
@@ -202,8 +204,10 @@ when you need any of these (leave `--drop-raw` out; Isaac Sim: `--no-drop-raw`).
 made for the Earth's stability (the flicker above), with `iterate`'s render of the satellite
 (Blender's EEVEE) and the realtime Earth. **`examples/orbit_target_video.py`** films a shot
 with it: it runs the Blender example with `--preset production`, the shot's `--compose-scale 1
---compose-supersample 2` (2 × 2 rays in every pixel), `--environment-every 1`, and `--drop-raw`
-unless `--keep-raw`; its `--server-vram`, when given, wins over the preset's 13 GB, and its
+--compose-supersample 2` (2 × 2 rays in every pixel), `--environment-every 1`, `--drop-raw`
+unless `--keep-raw`, and `--server-reuse none`: the preset's reuse left out, which its wide view
+with the limb across it makes slower ([Reuse](#reuse); `--server-reuse world` given to the script
+brings it back). Its `--server-vram`, when given, wins over the preset's 13 GB, and its
 `--server-handover single` over the server's `prefetch` (on 24 frames that change patch, the
 card's peak 9.9 GB against 12.6 GB: Choosing a preset); 1280 x 720 by default (`--width 1920
 --height 1080` for 1080p).
@@ -221,6 +225,152 @@ to libx264 when NVENC does not work. Some ffmpeg builds have no libx264; this ex
 it encodes:
 
     ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc=size=256x256:rate=1 -frames:v 2 -c:v libx264 -f null -
+
+### Reuse
+
+`--preset production` has the server reuse the Earth's rays from frame to frame
+(`--server-reuse world --server-reanchor whole` in the three examples, `orbital-earth serve
+--reuse world --reanchor whole`, `EarthRenderer(reuse="world", reanchor="whole")`; the warp
+backend only, else the requests' supersampling, with a line on the server's standard error).
+`--server-reuse none`, the default and `iterate`'s, renders each frame afresh, the same to the
+bit as without the option (checked on a sequence that changes patch).
+
+**What it does** (`orbital_earth/fast/reuse.py`). Each frame traces one ray a pixel, not through
+the pixel's centre but through a lattice anchored to the ground: 16 classes of offsets in a
+4 × 4 Bayer order, one class a frame, so that over 16 frames each pixel's ground is sampled at 16
+points. A frame is the last 16 frames' samples carried to its pixels through the ground they hit,
+weighted by a tent around each lattice point taken in this frame's pixels (the lattice, fixed on
+the ground, spreads or crowds in the image as the perspective changes; a tent in the lattice's
+own pixels blurs the image by that spread, its error growing with the view's move until it passed
+production's after ~120 px). Where an earlier frame's sample would show, the
+frame's own rays (production's sub-rays, each its own jitter): 2 × 2 a pixel in the 40 pixels of
+space around the Earth, on the ground seen grazing (the cosine of the incidence below 0.28,
+blended into the reuse from 0.20) and on the ground just uncovered (behind a vehicle that moved,
+at the frame's border: a history under 3/4 of a full one); 4 × 4 within 5 pixels of the Earth's
+edge. Production's render (2 × 2 rays in every pixel) serves a frame that cuts: its view moved
+more than 8 pixels since the last, or its light changed (the Sun moved more than 0.0021° in the
+Earth's frame since the last frame, the hour about 0.5 s further, or the night side's emissions
+switched; the camera's exposure is applied after the Earth's radiance and needs no cut). It also
+serves while the ground worth reusing is under 5 % of the frame (a view of the limb against
+space; over 6.25 % to leave it). The lattice is anchored again when it has deformed past 0.2 (a
+lattice ~1.22 times coarser or finer than this frame's pixels: every ~125 frames at 1.6 px a frame
+along a low orbit) or when the ground short of samples has grown by 2 % of the frame (not counting
+the ground a vehicle hid in the last 16 frames, which a new lattice would not mend): its 16
+classes in the frame that needs them (`--server-reanchor whole`, production's: one ring of
+samples), or 2 classes a frame into a second ring while the first serves (`spread`, the server's
+default without the preset: no frame renders more than 3 classes, for a second ring's memory).
+After a cut, production's render serves the cut's frame and, with `whole`, the next anchors the
+new lattice; with `spread`, production's render serves until the new lattice is whole, 7 frames.
+A change of the image's size or of its intrinsics (another camera's, a zoom) is a cut too. A cut
+right after a cut (two cameras alternated on one server, of the same size or not, a zoom or a view
+that jumps every frame) has production's render serve alone, nothing built for a view the next
+frame leaves: the reuse holds one view's history. The start is anchored the same way.
+
+**Measured**, the Earth alone through the server (the path the engines compose through), 24
+frames after 16 of warm-up at 1920 x 1080 with a camera of 40° on an approach in low orbit,
+against 8 × 8 rays a pixel; the mean error and the flicker (the second difference in time of the
+difference to the reference) in 8-bit levels, the flicker on a 640 x 360 crop and over the whole
+frame; the server's step, the median of the 24; `production` without the reuse first, then with
+it (`whole`):
+
+| frames | error | flicker, crop | flicker, frame | step |
+|---|---|---|---|---|
+| 0.39 px a frame | 0.86 / 0.28 | 1.70 / 0.67 | 1.27 / 0.58 | 69 / 56 ms |
+| 1.6 px a frame | 0.85 / 0.40 | 2.51 / 1.22 | 2.08 / 1.14 | 69 / 54 ms |
+| the limb in view | 0.46 / 0.27 | 0.58 / 0.40 | 0.69 / 0.45 | 75 / 56 ms |
+| a cut, 12 + 12 frames | 0.86 / 0.28 | 1.78 / 0.64 | 1.35 / 0.57 | 68 / 55 ms |
+
+With `--server-reanchor spread` the first three rows are within 0.03 of these; the cut's row is
+0.41, 1.04 and 0.86, production's render serving the 7 frames after it.
+
+Over a long run, the same camera at 1.6 px a frame for 320 frames (the lattice anchored again for
+its deformation at frames ~125 and ~250), the error stayed at 0.39-0.42 in each 80 frames, on
+the crop and over the frame (production's 0.67-1.04), and the flicker over the frame at
+1.10-1.15 (production's 1.71-2.03); the same with a vehicle in front of the Earth. Compared at a
+common exposure (each frame's white taken from the reference's), no band of the image by its
+distance to the Earth's edge (the whole Earth inside, 60 px of space outside) had more error or
+flicker than production's in any 40 frames of the 320 on the Earth alone. The automatic exposure
+meters each image's own content: it set the reuse's frames ~0.4 % darker than the reference's and
+production's ~0.6 % brighter, and as rendered the bands 10-80 px inside the limb came out 1-5 %
+over production's error in the last 80 frames. With the vehicle, at a common exposure, the ground
+within 24 px of it and the ground it uncovered over the last 16 frames came out up to 10 % over
+production's error (6 % its flicker) in the last 40 frames: the reuse's frames are ~0.3 % brighter
+than the reference's (+0.18 levels; production's 0.2 % darker) from the 16th frame after an anchor
+on, the same over the whole Earth and not growing with the frames, and that ground is the least
+noisy of the frame, where the offset shows. A change of the light is a cut: with the hour moved
+by 1 h, production's render serves the frame of the change (`whole`) and the error on the crop is
+0.17-0.31 from the next, against production's 1.06-1.11; a light that changes every frame by less
+than the cut (the hour 0.47 s a frame at the terminator) left the error at 0.37-0.41 against
+production's 0.49-0.69.
+
+Live, `--preset production` against `--preset production --server-reuse none`, the same 120
+steps at 1920 x 1080 with a camera of 40°, `--compose --compose-scale 1` and the tiles, the
+step's median (p95, the longest after the first, which anchors the lattice): Blender 59 ms (73,
+111) against 73 (104, 142), Isaac Sim 73 (98, 175) against 89 (99, 160), MuJoCo 59 (p90 77)
+against 72 (92). In MuJoCo 7 of the steps, in both runs, waited 1.3-2.0 s on the 7 maps of the
+Earth's light: the example's own wait, after the server has answered (in 20-40 ms), which runs
+without the reuse and from the repository before it have as often (MuJoCo, 120 steps that cross
+the horizon, two runs of each alternated: with the reuse 11 and 4 maps of 11 over 1 s, without
+11 and 11).
+
+**Where it gains less, or not at all.** The faster the view moves across the pixels, the less:
+at 1.6 px a frame the flicker over the frame is 1.14, against production's 2.08 but about twice
+the 0.58 at 0.39 px a frame. A view of the limb against space (a vehicle crossing the horizon)
+has production's render serve under the surface guard, at production's cost: with three vehicles
+crossing the horizon in MuJoCo (120 steps as above), the server's Earth took 14.4-14.8 ms a step
+against 13.8 without the reuse (medians, two runs of each), no gain. Two cameras alternated on one
+server (two sensors, each its own frame) have production's render serve each frame, the same
+images as without the reuse: over 80 frames a frame's median 69.6 ms against 67.9 (the mean
+74 against 70: the light's test and the reuse's bookkeeping). Of different sizes, production's
+render serves each frame after the first too (a change of the image's size is a cut; the run's
+1920 x 1080 and the same view at 1280 x 720, 24 steps after 16 of warm-up, two runs of each):
+68-69 and 37-40 ms a frame with the reuse, against 67-68 and 37-38 without. A wide view with a
+long limb loses: `examples/orbit_target_video.py`'s default shot (1280 x 720, a camera of 73.7°,
+the limb across the frame, 1800 frames) took 42-44 ms a frame
+with production's reuse (`whole`; the medians of two runs) against 32-35 without it (four runs),
+which is why that script passes `--server-reuse none`. Timed with the GPU synchronised on the shot
+compressed into 150 frames (`--frames 150`: 12 times the view's move a frame, so that in 96 of
+them it moved more than 8 pixels and production's render served), a frame of the reuse took 38 ms
+(the median of the other 54): 7.0 for its one ray a pixel, 15.1 for the 4 × 4 rays of the 13800
+pixels within 5 of the Earth's edge, 6.0 for the 2 × 2 rays of 161000 pixels (space around the
+Earth, the ground seen grazing, the ground just uncovered). A cut costs more than production's
+frame: with `whole`, the frame after it renders the new lattice's 16 classes, ~300 ms (in the cut
+above; with `spread`, the 7 frames from it render production's 2 × 2 rays and 2 classes of the
+new lattice, 100-141 ms against production's 68). A re-anchoring without a cut is one frame of
+303-367 ms with `whole`; with `spread`, 2 more classes in each of 8 frames, 85-127 ms, median 89,
+against the reuse's 54 (made to happen with the ground's threshold at 0.1 %: at 1.6 px a frame it
+grew 0.2 % and stayed there over 120 frames). The deformation's anchor comes every ~125 frames
+at 1.6 px a frame, ~4 s at 30 frames a second: with `whole` a step of ~0.3 s each time, with
+`spread` 8 steps of ~90 ms.
+The reuse holds while the cameras of 16 frames see the ground from nearly the same direction: on
+a synthetic globe (`tests/test_reuse.py`'s, 40 frames), its error on the ground was 0.75 of
+production's at 0.034° of view turn a frame (low orbit at 30 frames a second), 0.30 at 0.14°,
+0.43 at 0.55° and 0.64 at 1.5°: the turn deforms the lattice, which was anchored again 3-6 times
+in those frames (each with `whole` a frame of ~0.3 s at 1920 x 1080). With frames far apart in
+time the view turns more and the lattice is anchored more often: keep `--server-reuse none`
+there.
+
+**Memory.** The lattice's samples take ~650 MiB at 1920 x 1080: one ring with `whole`,
+production's, two with `spread`. Beside Isaac Sim, 1120 steps at 1080p with the tiles and the
+server's handover `prefetch` (production's), the memory sampled every second (Windows' counters):
+the card's peak 15.2 GB of its 15.9 with production (1.9 GB of other programs before) and 13.8 GB
+with `--server-reuse none` (1.8 GB before), the server's 10.5 against 9.5 GB. The card's peak
+came with the change of patch, two patches held a moment, and left 0.75 GB of it free; Isaac Sim's
+shared memory stayed at 0.9 GB and nothing moved to it. The lattice was anchored again 8 times
+for its deformation, every 125 steps, each a step of 0.32-0.35 s (the server's Earth 314-339 ms);
+the step's median 75 ms against 93 without the reuse (p95 126 against 206, none over 1 s). The
+other 13 steps over 0.25 s (38 without the reuse, up to 0.64 s) waited on the example's side, the
+server's Earth in 46-107 ms. (In earlier runs of the same steps one waited 0.5-1.7 s on the
+Earth's light at 80 of its 279 maps, the example's own wait, which runs without the reuse have
+had too: up to 29 of the 279 over 0.5 s.) With
+`--server-reanchor spread` (the server's 11.1-11.2 GB) the card peaked at 15.1-15.3 GB, the
+step's median 88 ms with 110 steps over 0.25 s and 3 over 1 s in the last run; in two others the
+next patch took 9 and 24 s to assemble instead of 2.6-2.9, and in the second, which needed one more
+patch before the first was let go, the server's memory spilled into shared memory (0.5 GB) and 224
+of its steps took over 1 s (up to 17 s). With a heavier Isaac Sim scene, `--server-handover
+single`: one patch at a time, about 3 GB less at the peak (without the reuse 10.3-10.7 GB against
+13.5-13.8) for a pause of 1.8-2.0 s at each change of patch ([Choosing a
+preset](#choosing-a-preset)).
 
 ## 1. Steps: the simulation sends, the engine renders
 
@@ -438,9 +588,11 @@ option; which to use: [Choosing a preset](#choosing-a-preset)):
   satellite 29.5 dB in sunlight and 36.7 dB in eclipse from Cycles' at 128 samples with the
   exact Earth (below).
 - `--preset production`, for results and videos to keep: `iterate`'s render with the composed
-  Earth's 2 x 2 rays in every pixel (`--compose-supersample 2`) and the whole Earth in view at the
-  tiles' resolution (`--server-tiled-px 7168 --server-vram 13`: a patch of 31.5° instead of 18°).
-  With one ray a pixel the clouds finer than the pixel flicker as the camera moves, and beyond the
+  Earth's rays reused from frame to frame (`--server-reuse world --server-reanchor whole`:
+  [Reuse](#reuse)), 2 x 2 rays a pixel where they are not (`--compose-supersample 2`), and the
+  whole Earth in view at the tiles' resolution (`--server-tiled-px 7168 --server-vram 13`: a patch
+  of 31.5° instead of 18°). With
+  one ray a pixel the clouds finer than the pixel flicker as the camera moves, and beyond the
   18° patch the global layer (2.6 km) and the end of the cirrus veil show. It needs `--compose`, and
   `--tiles` for the patch: without them it still runs, with a warning saying what does not apply.
   Its flicker, its speed and its GPU memory: [Choosing a preset](#choosing-a-preset).
@@ -511,8 +663,10 @@ What each setting trades:
   exact one). The times: [Choosing a preset](#choosing-a-preset).
 - **Presets.** `--preset iterate`, the default, is where to start: the server's realtime Earth, the
   same render. `--preset production`, for results and videos to keep: the same render with the
-  composed Earth's 2 × 2 rays in every pixel (`--compose-supersample 2`) and, with `--tiles`, the
-  whole Earth in view at the tiles' resolution (`--server-tiled-px 7168 --server-vram 13`). It needs
+  composed Earth's rays reused from frame to frame (`--server-reuse world --server-reanchor
+  whole`: [Reuse](#reuse)), 2 × 2 rays a pixel where they are not (`--compose-supersample 2`)
+  and, with `--tiles`, the whole Earth in view at the tiles' resolution (`--server-tiled-px 7168
+  --server-vram 13`). It needs
   `--compose`, and `--tiles` for the patch: without them it still runs, with a warning saying what
   does not apply. Which to use: [Choosing a preset](#choosing-a-preset).
 - **The lights of a new map** are fitted in a thread as the map arrives; the step after the
@@ -542,12 +696,15 @@ they build is checked with pxr on the CPU; rendering them with RTX has not been 
 **Presets.** `--preset iterate`, the default, is **where to start**: 2 subframes of 4 samples, the
 server's realtime Earth and, with `--compose`, `--drop-raw`. `--preset production`, for results and
 videos to keep, is `iterate`'s render (`--drop-raw` with `--compose` too) with the composed Earth's
-2 × 2 rays in every pixel (`--compose-supersample 2`) and, with `--tiles`, the whole Earth in view
-at the tiles' resolution (`--server-tiled-px 7168 --server-vram 13`), the server's handover its
-default, `prefetch` (on 1120 steps at 1080p beside Isaac Sim, the card's peak 13.5-13.8 GB of its
-15.9; `--server-handover single` where the card's memory falls short: 10.3-10.7 GB, for a pause of
-1.8-2.0 s at each change of patch, [Choosing a preset](#choosing-a-preset)); it needs `--compose`,
-and `--tiles` for the patch (without them it still runs, with a warning saying what does not apply).
+rays reused from frame to frame (`--server-reuse world --server-reanchor whole`: [Reuse](#reuse)),
+2 × 2 rays a pixel where they are not (`--compose-supersample 2`) and, with `--tiles`, the whole
+Earth in view at the tiles' resolution (`--server-tiled-px 7168 --server-vram 13`), the server's
+handover its default,
+`prefetch` (on 1120 steps at 1080p beside Isaac Sim, the card's peak 15.2 GB of its 15.9;
+`--server-handover single` where the card's memory falls short: 10.3-10.7 GB without the reuse,
+for a pause of 1.8-2.0 s at each change of patch, [Choosing a preset](#choosing-a-preset)); it
+needs `--compose`, and `--tiles` for the patch (without them it still runs, with a warning saying
+what does not apply).
 A finer render of the satellite, 16 subframes of 1 sample, with the exact Earth and the raw frames
 on disk, is options alone: `--subframes 16 --spp 1 --earth-quality exact` (with `--compose`,
 `--no-drop-raw`). Options given explicitly win over the preset (which to use: [Choosing a

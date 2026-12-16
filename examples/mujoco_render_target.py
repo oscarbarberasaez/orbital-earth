@@ -12,23 +12,23 @@ depth and composed image), so a simulation can run it as a subprocess in its loo
 (orbital_earth.steps.demo_steps: a circular orbit, a tumbling target, a camera closing in along
 the V-bar) stands in for a simulation.
 
-Light, from the step's state: a directional light along the Sun (dimmed and reddened in the
-Earth's penumbra, off in its umbra: orbital_earth.eclipse.sunlight_approx), and the Earth's
-light (earthshine) as seven directional lights and an ambient term fitted to the irradiance a
-map of it gives a face in every direction (MuJoCo's renderer draws eight lights;
---check-earthshine measures the fit). The maps are made in the loop for the step's state by
-`orbital-earth serve` (--globe; through WSL on Windows: orbital_earth.client.EarthServer), one
-every --environment-every seconds of the steps' time (0: every step). With --compose the server
-also renders the Earth behind every frame (the camera look, an automatic exposure following
-the sequence): the image the loop would see. MuJoCo's rasteriser is linear in the light and 8
-bits deep: in the Earth's shadow every light of the step is raised by a gain that brings its
-brightest face back to --sun-diffuse (recorded per frame as `gain`; the composition divides by
-it). --preset iterate (the default, where to start: developing, iterating, closed loops) asks
-the server for its realtime Earth (--earth-quality realtime: approximate, faster);
---earth-quality exact for the exact one. --preset production (results and videos to keep): iterate's
-render with the composed Earth's 2 x 2 rays in every pixel and the tiles' resolution over the whole
-Earth in view (--server-vram 13, the server's budget): it needs --compose, and --tiles for the tiles
-(without them it runs, with a warning saying what does not apply).
+Light, from the step's state: a directional light along the Sun (dimmed and reddened in the Earth's
+penumbra, off in its umbra: orbital_earth.eclipse.sunlight_approx), and the Earth's light
+(earthshine) as seven directional lights and an ambient term fitted to the irradiance a map of it
+gives a face in every direction (MuJoCo's renderer draws eight lights; --check-earthshine measures
+the fit). The maps are made in the loop for the step's state by `orbital-earth serve` (--globe;
+through WSL on Windows: orbital_earth.client.EarthServer), one every --environment-every seconds of
+the steps' time (0: every step). With --compose the server also renders the Earth behind every frame
+(the camera look, an automatic exposure following the sequence): the image the loop would see.
+MuJoCo's rasteriser is linear in the light and 8 bits deep: in the Earth's shadow every light of the
+step is raised by a gain that brings its brightest face back to --sun-diffuse (recorded per frame as
+`gain`; the composition divides by it). --preset iterate (the default, where to start: developing,
+iterating, closed loops) asks the server for its realtime Earth (--earth-quality realtime:
+approximate, faster); --earth-quality exact for the exact one. --preset production (results and
+videos to keep): iterate's render with the composed Earth's rays reused from frame to frame (2 x 2
+rays a pixel where they are not) and the tiles' resolution over the whole Earth in view
+(--server-vram 13, the server's budget): it needs --compose, and --tiles for the tiles (without them
+it runs, with a warning saying what does not apply).
 
 For each step the run folder gets the linear colour and alpha (<name>.npy, 2x2 supersampled by
 default, the alpha from the segmentation), the depth (<name>-depth.npy, metres along the view,
@@ -146,23 +146,43 @@ parser.add_argument("--server-handover", choices=("prefetch", "single"), default
                     "the step that needs it (single, for when the card's memory falls short: about "
                     "3 GB less at the peak at 7168 px for a pause of 1.7-2.0 s at each change of "
                     "patch, the same Earth from run to run)")
+parser.add_argument("--server-reuse", choices=("none", "world"), default="none",
+                    help="the server's composed Earth from frame to frame (its warp backend): "
+                    "each frame its own --compose-supersample rays (none, the default), or the "
+                    "rays of the last 16 frames reused (world, --preset production's): one ray a "
+                    "pixel on a lattice anchored to the ground, each frame's own rays at the "
+                    "limb, the Earth's edge and the ground just uncovered, and each frame its own "
+                    "rays where the view jumps or the Earth fills little of it "
+                    "(orbital_earth.fast.reuse; docs/assets.md, Reuse)")
+parser.add_argument("--server-reanchor", choices=("spread", "whole"), default=None,
+                    help="how the lattice of --server-reuse world is anchored again (after a cut, "
+                    "or as the ground it holds drifts out of view): whole, in one frame of the "
+                    "full render (--preset production's: one ring of samples), or spread, two "
+                    "of its 16 classes a frame into a second ring, production's render "
+                    "meanwhile (the server's default without the preset; ~650 MiB more at 1920 "
+                    "x 1080). docs/assets.md, Reuse")
 # the settings as a whole, as the Blender and Isaac examples' (each still overridden by its option)
 PRESETS = {"iterate": {"earth_quality": "realtime"}}
 # iterate's render with the Earth of results and videos to keep: 2 x 2 rays in every pixel (one
 # ray a pixel reads clouds finer than the pixel as they come: they flicker as the camera moves)
 # and the whole Earth in view from the tiles (a 31.5 deg patch: no change of resolution in sight);
-# the server's handover its default, prefetch (--server-handover single where the card is short)
+# the server's handover its default, prefetch (--server-handover single where the card is short);
+# the rays reused from frame to frame (--server-reuse world), the lattice anchored again in
+# one frame (--server-reanchor whole: one ring of samples, the card's memory beside an engine)
 PRESETS["production"] = dict(PRESETS["iterate"], compose_supersample=2,
                              compose_supersample_where="all", server_tiled_px=7168,
-                             server_vram=13.0)  # fmt: skip
+                             server_vram=13.0, server_reuse="world",
+                             server_reanchor="whole")  # fmt: skip
 parser.add_argument("--preset", choices=tuple(PRESETS), default="iterate",
                     help="iterate (the default, where to start: the server's realtime Earth, "
                     "the exact one where it has no warp backend; --earth-quality exact: the "
                     "exact Earth, the same render); production (results and videos to keep: "
-                    "iterate's render with the composed Earth's --compose-supersample 2 in "
-                    "every pixel, the Earth stable from frame to frame, which needs --compose, "
-                    "and with --tiles --server-tiled-px 7168 --server-vram 13, the whole Earth "
-                    "in view at the tiles' resolution)")
+                    "iterate's render with the composed Earth's rays reused from frame to frame, "
+                    "--server-reuse world --server-reanchor whole, and --compose-supersample 2 "
+                    "where they are not, the "
+                    "Earth stable from frame to frame, which needs --compose, and with --tiles "
+                    "--server-tiled-px 7168 --server-vram 13, the whole Earth in view at the "
+                    "tiles' resolution)")
 parser.add_argument("--earth-quality", choices=("exact", "realtime"), default="exact",
                     help="the server's estimator of the Earth (its warp backend): exact, or "
                     "realtime (approximations, for video)")
@@ -691,9 +711,10 @@ def main():
         parser.error("--ids writes <name>-ids.npy, --drop-raw no .npy: not both")
     if preset == "production" and not (a.compose and a.tiles):  # it runs all the same
         print("warning: --preset production is a composed Earth to keep: "
-              + ("without --compose there is no composed Earth (its 2 x 2 rays a pixel and its "
-                 "whole-Earth patch do nothing): the frames are iterate's render, though with "
-                 f"--globe the Earth server still starts with --server-vram {a.server_vram:g}"
+              + ("without --compose there is no composed Earth (its rays reused, its 2 x 2 "
+                 "rays and its whole-Earth patch do nothing): the frames are iterate's "
+                 "render, though with --globe the Earth server still starts with "
+                 f"--server-vram {a.server_vram:g}"
                  if not a.compose else
                  "without --tiles there is no tiled patch (--server-tiled-px "
                  f"{a.server_tiled_px} and --server-handover {a.server_handover} do nothing): "
@@ -935,7 +956,9 @@ def main():
                                    tiles=a.tiles if a.compose else None,
                                    quality=a.earth_quality,
                                    tiled_px=a.server_tiled_px,
-                                   handover=a.server_handover)  # fmt: skip
+                                   handover=a.server_handover,
+                                   reuse=a.server_reuse,
+                                   reanchor=a.server_reanchor)  # fmt: skip
         print("the Earth server through", server.transport, file=sys.stderr, flush=True)
 
         def fit_map(path, radiance=None):

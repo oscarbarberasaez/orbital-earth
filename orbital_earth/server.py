@@ -132,11 +132,12 @@ def local_path(path):
 
 
 def serve(globe, patch=None, tiles=None, vram=None, backend="auto", quality="exact",
-          tiled_px=None, handover="prefetch"):
+          tiled_px=None, handover="prefetch", reuse="none", reanchor="spread"):
     """Serve the requests of standard input. `backend`: the renderer's (EarthRenderer; by
     default the warp kernel where it can run, else PyTorch); `quality`: the warp backend's;
     `tiled_px`: the side of the patch assembled from `tiles` and `handover`: how the next
-    patch is got (EarthRenderer's)."""
+    patch is got; `reuse` and `reanchor`: the samples reused from frame to frame
+    (EarthRenderer's; no reuse where the backend is PyTorch's)."""
     from .render import EarthRenderer
 
     reply_to = sys.stdout.buffer
@@ -144,8 +145,16 @@ def serve(globe, patch=None, tiles=None, vram=None, backend="auto", quality="exa
     sys.stdout = sys.stderr  # the protocol alone on the standard output
     renderer = EarthRenderer(local_path(globe), patch and local_path(patch),
                              tiles=tiles and local_path(tiles), vram_gb=vram, backend=backend,
-                             quality=quality, tiled_px=tiled_px, handover=handover)  # fmt: skip
+                             quality=quality, tiled_px=tiled_px, handover=handover,
+                             reanchor=reanchor)  # fmt: skip
     print(f"orbital-earth server: {renderer.backend} backend", file=sys.stderr, flush=True)
+    if reuse != "none" and renderer.backend != "warp":  # the requests' supersampling then
+        print(f"orbital-earth server: no reuse {reuse} without the warp backend", file=sys.stderr,
+              flush=True)  # fmt: skip
+    elif reuse != "none":
+        renderer._set_reuse(reuse, reanchor)
+        print(f"orbital-earth server: reuse {reuse}, reanchor {reanchor}", file=sys.stderr,
+              flush=True)  # fmt: skip
     Session(renderer).run(requests, reply_to)
 
 
@@ -478,8 +487,9 @@ class Session:
             raise ValueError(f"unknown supersample_where {where!r} (all or grazing)")
         if (where == "all" or int(req.get("supersample", 1)) <= 1
                 or float(req.get("scale", 1.0)) != 1.0
-                or getattr(self.renderer, "_fast", None) is None):  # fmt: skip
-            return "all"
+                or getattr(self.renderer, "_fast", None) is None
+                or getattr(self.renderer, "reuse", None) is not None):  # fmt: skip
+            return "all"  # (the reuse places its own rays)
         return where
 
     def _render_where(self, camera, req, hidden):

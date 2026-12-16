@@ -1,0 +1,670 @@
+"""The reuse of the Earth's samples from frame to frame (EarthRenderer(reuse="world"),
+orbital_earth.fast.reuse) on a synthetic globe whose clouds are finer than a pixel (they flicker
+in a render of few rays a pixel): its error and its flicker against a reference of 8 x 8 rays a
+pixel, by bands of the image (the ground, the limb, the Earth's edge, the space around it),
+against production's render (2 x 2 rays a pixel) on the same frames; the same frames from two
+renderers; production's render to the bit where the reuse gives way (the surface guard, a cut)
+and on the ground seen grazing; the guard's hysteresis; no step in the error at a jump of the
+camera; two cameras alternated, of the same size or not, and a zoom: production's render; a
+vehicle's pixels seen through as if never hidden, uncovered as if never hidden, and its move
+anchoring nothing; a fill after another view refused; scale < 1 production's render; its options
+refused where it cannot run."""
+
+import importlib.util
+
+import numpy as np
+import pytest
+import torch
+
+from orbital_earth import Camera, CameraModel, EarthRenderer
+from orbital_earth.atmosphere import Atmosphere
+from orbital_earth.globe import Globe, Texture
+
+WHEN = "2026-09-22T12:00:00Z"
+HAS_WARP = importlib.util.find_spec("warp") is not None
+needs_warp = pytest.mark.skipif(not (HAS_WARP and torch.cuda.is_available()),
+                                reason="needs warp-lang and a CUDA GPU")  # fmt: skip
+W, H = 192, 108  # the frames' size
+FRAMES = 40  # the sequence's frames, the first 16 the history's warm-up (not measured)
+WARM = 16
+
+
+def _globe(atm, height=1800, width=3600):
+    """Land and ocean in blocks of 3 deg and broken clouds of 0.1 deg cells (~11 km, about a
+    pixel of the frames below: a render of 1 or 2 x 2 rays a pixel reads them as noise that
+    moves)."""
+    rng = np.random.default_rng(7)
+    lat = 90 - (np.arange(height) + 0.5) * 180 / height
+    lon = -180 + (np.arange(width) + 0.5) * 360 / width
+    land = ((np.floor(lat[:, None] / 3) + np.floor(lon[None, :] / 3)) % 2) == 0
+    image = np.where(land[..., None], np.array([150, 120, 80], np.uint8),
+                     np.array([2, 18, 60], np.uint8))  # fmt: skip
+    ground = Texture.from_srgb(np.ascontiguousarray(image), atm.device, torch.float16)
+    cells = rng.random((height, width)) < 0.35
+    own = np.zeros((height, width, 3), np.float32)
+    own[cells] = 0.6
+    own = torch.as_tensor(own, device=atm.device)
+    alpha = (torch.clamp((own[..., 1] - 0.03) / 0.05, 0, 1) * 255).to(torch.uint8)
+    return Globe(ground, own, alpha, 2000.0, atm, {"volume_steps": 8}, dtype=torch.float16)
+
+
+_PARTS = {}
+
+
+def _renderer(reuse="none", reanchor="spread", quality="realtime"):
+    """A warp renderer of the synthetic globe (the parts loaded once)."""
+    if "globe" not in _PARTS:
+        atm = Atmosphere({"multiple_scattering": False, "steps": 8, "sun_steps": 8}, "cuda")
+        _PARTS["atm"], _PARTS["globe"] = atm, _globe(atm)
+    return EarthRenderer.from_parts(_PARTS["globe"], None, _PARTS["atm"], CameraModel(),
+                                    backend="warp", quality=quality, reuse=reuse,
+                                    reanchor=reanchor)  # fmt: skip
+
+
+# a camera in low orbit (420 km) over the equator moving east at 0.009 deg a frame (1 km: low
+# orbit's 7.6 km/s at 7.6 frames a second) and turning to the east (its view of the ground 3 N,
+# 14 deg ahead, moving 0.363 deg a frame): the image moves ~1.6 px a frame, its top a third space
+TRANSLATE, LOOK = 0.009, 0.363
+
+
+def _cameras(n=FRAMES, jump_at=None, jump_deg=6.0):
+    """The sequence's cameras; with `jump_at`, the view turned `jump_deg` further east from that
+    frame on (a cut)."""
+    cams = []
+    for i in range(n):
+        j = jump_deg if jump_at is not None and i >= jump_at else 0.0
+        cams.append(Camera.over(0.0, 30.0 + TRANSLATE * i, 420e3, 3.0, 44.0 + LOOK * i + j, W, H,
+                                50.0))  # fmt: skip
+    return cams
+
+
+def _sequence(r, cams, supersample=2):
+    return [r.render(c, WHEN, supersample, as_tensor=True).clone() for c in cams]
+
+
+def _bands(cam):
+    """The image's bands (bool, H x W) from the sphere: the ground (mu >= 0.28, more than 8 px
+    from the frame's border), the ground within 8 px of the border (where the view uncovers
+    ground), the limb (mu < 0.28), the Earth's edge (5 px each side), the space within 40 px of
+    the Earth."""
+    from orbital_earth.fast import reuse
+
+    c = reuse.camera_of(cam, 1.0)
+    gx, gy = np.meshgrid(np.arange(W) + 0.5, np.arange(H) + 0.5)
+    o, d = reuse._rays(c, np.stack([gx.ravel(), gy.ravel()], 1))
+    x, hit = reuse._hit(o, d)
+    mu = -(d * (x / np.linalg.norm(x, axis=1, keepdims=True))).sum(1)
+    front = ((x - o) * d).sum(1) > 0
+    earth = torch.as_tensor((hit & front).reshape(H, W))
+    mu = torch.as_tensor(mu.reshape(H, W))
+    edge = reuse._dilate(earth, 5) & reuse._dilate(~earth, 5)
+    inner = torch.zeros_like(earth)
+    inner[8:-8, 8:-8] = True
+    return {"ground": earth & (mu >= 0.28) & inner & ~edge,
+            "border": earth & (mu >= 0.28) & ~inner & ~edge, "limb": earth & (mu < 0.28) & ~edge,
+            "edge": edge, "space": ~earth & reuse._dilate(earth, 40) & ~edge}  # fmt: skip
+
+
+def _scores(frames, ref, cams):
+    """Per band, over the frames after the warm-up: the error, mean |X - REF|, and the flicker,
+    mean |(X_t - X_t-1) - (REF_t - REF_t-1)|, over the reference's mean on the ground (the
+    luminance of the three channels' mean)."""
+    lum = [f.mean(-1).cpu() for f in frames]
+    rl = [f.mean(-1).cpu() for f in ref]
+    bands = [_bands(c) for c in cams]
+    scale = float(torch.stack([rl[i][bands[i]["ground"]].mean() for i in range(WARM, len(cams))])
+                  .mean())  # fmt: skip
+    out = {}
+    for key in bands[0]:
+        err = [float((lum[i] - rl[i])[bands[i][key]].abs().mean()) for i in range(WARM, len(cams))]
+        fl = [float(((lum[i] - lum[i - 1]) - (rl[i] - rl[i - 1]))[bands[i][key] & bands[i - 1][key]]
+                    .abs().mean()) for i in range(WARM + 1, len(cams))]  # fmt: skip
+        out[key] = (np.mean(err) / scale, np.mean(fl) / scale, np.array(err) / scale)
+    return out
+
+
+@pytest.fixture(scope="module")
+def smooth():
+    """The smooth sequence: the reference (8 x 8 rays a pixel), production's (2 x 2) and the
+    reuse's ("spread" and "whole") frames."""
+    if not (HAS_WARP and torch.cuda.is_available()):
+        pytest.skip("needs warp-lang and a CUDA GPU")
+    cams = _cameras()
+    made = {"ref": _sequence(_renderer(), cams, 8), "production": _sequence(_renderer(), cams)}
+    for reanchor in ("spread", "whole"):
+        r = _renderer("world", reanchor)
+        made[reanchor] = _sequence(r, cams)
+        made[reanchor + "_reuse"] = r.reuse
+    made["cams"] = cams
+    return made
+
+
+# on the ground the reuse's error and flicker under GAIN x production's (measured on this
+# sequence with the tent in this frame's pixels: "whole" 0.30 and 0.27 x, "spread" 0.37 and
+# 0.31 x); elsewhere under CEILING x production's error and flicker, measured in both (each with
+# the part of the reuse it stands on left out, in brackets): the ground the view uncovers at the
+# frame's border 0.41 / 0.52 x the error ("whole" / "spread"; without the trail's own rays 0.60 /
+# 0.78), the limb 0.77-0.79 x (without the blend into the reuse: 1.0), the Earth's edge 0.36 x
+# the error, 0.32 x the flicker (its rays at 2 x 2: 1.0), the space around it 1.0 x (without the
+# halo's own rays: 4.0 x)
+GAIN = {"whole": (0.5, 0.5), "spread": (0.5, 0.5)}
+CEILING = {"border": {"whole": 0.5, "spread": 0.65}, "limb": 0.9, "edge": 0.6, "space": 1.5}
+
+
+@needs_warp
+@pytest.mark.parametrize("reanchor", ["spread", "whole"])
+def test_the_reuse_beats_production_on_the_ground_and_holds_at_the_edges(smooth, reanchor):
+    ref, cams = smooth["ref"], smooth["cams"]
+    p = _scores(smooth["production"], ref, cams)
+    x = _scores(smooth[reanchor], ref, cams)
+    report = {k: (round(p[k][0], 4), round(x[k][0], 4), round(p[k][1], 4), round(x[k][1], 4))
+              for k in p}  # fmt: skip
+    print(reanchor, "band: (err P, err reuse, flicker P, flicker reuse)", report)
+    # the ground: less error and less flicker than production
+    assert x["ground"][0] < GAIN[reanchor][0] * p["ground"][0], report
+    assert x["ground"][1] < GAIN[reanchor][1] * p["ground"][1], report
+    # the border, the limb, the edge and the space: their own rays, under the ceiling x
+    # production's error (and flicker but at the border)
+    for key, top in CEILING.items():
+        top = top[reanchor] if isinstance(top, dict) else top
+        assert x[key][0] < top * p[key][0], (key, report)
+        if key != "border":
+            assert x[key][1] < max(top, 1.0) * p[key][1], (key, report)
+    reuse = smooth[reanchor + "_reuse"]
+    assert reuse.cuts == 0 and reuse.guarded == 0  # (a smooth move over the ground)
+
+
+@needs_warp
+@pytest.mark.parametrize("reanchor", ["spread", "whole"])
+def test_the_ground_seen_grazing_is_productions_render_to_the_bit(smooth, reanchor):
+    """Under the grazing band's blend (mu < 0.20, here < 0.18 on the sphere, 7 px from the
+    Earth's edge): the frame's own rays, production's render to the bit."""
+    from orbital_earth.fast import reuse
+
+    n = 0
+    for i in range(WARM, len(smooth["cams"])):
+        c = reuse.camera_of(smooth["cams"][i], 1.0)
+        gx, gy = np.meshgrid(np.arange(W) + 0.5, np.arange(H) + 0.5)
+        o, d = reuse._rays(c, np.stack([gx.ravel(), gy.ravel()], 1))
+        x, hit = reuse._hit(o, d)
+        mu = torch.as_tensor((-(d * (x / np.linalg.norm(x, axis=1, keepdims=True))).sum(1))
+                             .reshape(H, W))  # fmt: skip
+        earth = torch.as_tensor((hit & (((x - o) * d).sum(1) > 0)).reshape(H, W))
+        core = earth & (mu < 0.18) & ~(reuse._dilate(earth, 7) & reuse._dilate(~earth, 7))
+        core = core.cuda()
+        n += int(core.sum())
+        assert torch.equal(smooth[reanchor][i][core], smooth["production"][i][core]), i
+    assert n > 1000  # (the band in view)
+
+
+@needs_warp
+@pytest.mark.parametrize("reanchor", ["spread", "whole"])
+def test_the_reuse_repeats_to_the_bit(smooth, reanchor):
+    again = _sequence(_renderer("world", reanchor), smooth["cams"])
+    assert all(torch.equal(a, b) for a, b in zip(again, smooth[reanchor], strict=True))
+
+
+@needs_warp
+@pytest.mark.parametrize("reanchor", ["spread", "whole"])
+def test_the_surface_guard_is_productions_render_to_the_bit(reanchor):
+    """A view of the limb against space (under 5 % of the image on ground the reuse serves):
+    production's render, to the bit, every frame."""
+    cams = [Camera.over(0.0, 30.0 + 0.012 * i, 3.0e6, 0.0, 80.0 + 0.012 * i, W, H, 5.0)
+            for i in range(6)]  # fmt: skip
+    r = _renderer("world", reanchor)
+    from orbital_earth.fast import reuse
+
+    assert reuse.surface(reuse.camera_of(cams[0], r.stretch), W, H) < reuse.SURFACE_MIN
+    got = _sequence(r, cams)
+    want = _sequence(_renderer(), cams)
+    assert r.reuse.guarded == len(cams)
+    assert all(torch.equal(a, b) for a, b in zip(got, want, strict=True))
+
+
+@needs_warp
+@pytest.mark.parametrize("reanchor", ["spread", "whole"])
+def test_the_surface_guard_holds_until_the_ground_passes_its_hysteresis(reanchor):
+    """The guard's view (far above, looking toward the limb) with its look point moved: ground
+    over 6.25 % of the image (no guard), under 5 % (the guard), between the two after it (the
+    guard still: the hysteresis), over 6.25 % again (the guard left)."""
+    from orbital_earth.fast import reuse
+
+    r = _renderer("world", reanchor)
+    looks = (67.0, 68.0, 67.65, 67.0)
+    cams = [Camera.over(0.0, 30.0, 3.0e6, 0.0, look, W, H, 5.0) for look in looks]
+    s = [reuse.surface(reuse.camera_of(c, r.stretch), W, H) for c in cams]
+    lo, hi = reuse.SURFACE_MIN, reuse.SURFACE_MIN * reuse.SURFACE_HYSTERESIS
+    assert s[0] > hi and s[1] < lo and lo < s[2] < hi, s
+    guard = []
+    for c in cams:
+        r.render(c, WHEN, 2, as_tensor=True)
+        guard.append(r.reuse.guard)
+    assert guard == [False, True, True, False], (guard, s)
+
+
+@needs_warp
+@pytest.mark.parametrize("reanchor", ["spread", "whole"])
+def test_a_jump_is_productions_render_and_leaves_no_step(reanchor):
+    """A cut (the view turned 6 deg further at frame 28, over 8 px): production's render to the
+    bit at the cut ("whole") or until the new lattice is whole ("spread": 7 frames, the 8th the
+    new lattice's); from the cut on, no frame's error on the ground over production's on the
+    same frame (no step up past production's own level)."""
+    from orbital_earth.fast import reuse
+
+    jump = 28
+    cams = _cameras(jump_at=jump)
+    a, b = (reuse.camera_of(c, 1.0) for c in cams[jump - 1:jump + 1])
+    assert reuse.jump_px(a, b, W, H) > reuse.JUMP_PX
+    r = _renderer("world", reanchor)
+    got = _sequence(r, cams)
+    want = _sequence(_renderer(), cams)
+    assert r.reuse.cuts == 1
+    served = range(jump, jump + (7 if reanchor == "spread" else 1))
+    for i in served:
+        assert torch.equal(got[i], want[i]), i
+    assert not torch.equal(got[served[-1] + 1], want[served[-1] + 1])  # the reuse again
+    ref = _sequence(_renderer(), cams, 8)
+    x = _scores(got, ref, cams)["ground"][2][jump - WARM:]
+    p = _scores(want, ref, cams)["ground"][2][jump - WARM:]
+    print(reanchor, "ground error from the cut: reuse", np.round(x, 4), "production",
+          np.round(p, 4))  # fmt: skip
+    assert (x <= p * (1 + 1e-6)).all(), (x, p)
+
+
+@needs_warp
+@pytest.mark.parametrize("reanchor", ["spread", "whole"])
+def test_the_lattice_drifted_from_the_pixels_stays_under_production(reanchor, monkeypatch):
+    """The smooth course over 100 frames: the anchor's lattice drifts from this frame's pixel
+    grid as the view's perspective changes (its deformation ~0.007 a frame here, 0.2 at ~frame
+    60). The resolve's tent in this frame's pixels and a new anchor past REANCHOR_DEFORM keep
+    the ground's error and flicker over the last 30 frames under production's; with the tent in
+    the anchor's pixels and no anchor for the deformation (the drift unchecked) the error there
+    is over production's. (The fill's anchor set aside: on this small image the ground its
+    border uncovers, ~1.6 px a frame of 192, anchors it every few frames, which would hide the
+    drift; on 1920 px it is a tenth of that.)"""
+    from orbital_earth.fast import reuse
+
+    n, last = 100, 30
+    cams = _cameras(n=n)
+    ref = _sequence(_renderer(), cams, 8)
+    tail = slice(n - last - WARM, n)
+
+    def score(frames):
+        return _scores(frames[tail], ref[tail], cams[tail])["ground"]
+
+    p = score(_sequence(_renderer(), cams))
+    monkeypatch.setattr(reuse, "REANCHOR_FILL", float("inf"))
+    r = _renderer("world", reanchor)
+    x = score(_sequence(r, cams))
+    # anchored for the deformation (the start's and at least one more; each one counted once)
+    assert 1 <= r.reuse.deform_anchors <= r.reuse.anchors - 1, (r.reuse.deform_anchors,
+                                                                r.reuse.anchors)  # fmt: skip
+    monkeypatch.setattr(reuse, "SCALED", False)
+    monkeypatch.setattr(reuse, "REANCHOR_DEFORM", float("inf"))
+    old = score(_sequence(_renderer("world", reanchor), cams))
+    print(reanchor, "ground (err, flicker) over the last frames: production", p[:2], "reuse", x[:2],
+          "drift unchecked", old[:2])  # fmt: skip
+    assert x[0] < p[0] and x[1] < p[1], (x[:2], p[:2])
+    assert old[0] > p[0], (old[:2], p[:2])
+
+
+@needs_warp
+@pytest.mark.parametrize("reanchor", ["spread", "whole"])
+def test_a_camera_rolling_about_its_axis_keeps_the_lattice_sharp(reanchor, monkeypatch):
+    """The camera of the smooth course held still and rolled about its optical axis, 0.3 deg a
+    frame over 100 frames (30 deg): the lattice turns in this frame's pixels without deforming
+    (no anchor for it, no cut), and the resolve's tent, carried by J^-1, turns with it: the
+    ground's error and flicker over the last 30 frames under production's (measured 0.71 and
+    0.56 x; with J^-1 transposed, the tent turned the other way, 0.76 and 0.63 x: a tent of a
+    pixel's radius hardly minds its turn). (The fill's anchor set aside, as above: the corners
+    the roll uncovers would anchor it.)"""
+    import dataclasses
+
+    from orbital_earth.fast import reuse
+
+    n, last = 100, 30
+    c0 = _cameras(n=1)[0]
+    cams = []
+    for i in range(n):
+        a = np.radians(0.3 * i)
+        roll = np.array([[np.cos(a), -np.sin(a), 0.0], [np.sin(a), np.cos(a), 0.0], [0, 0, 1.0]])
+        cams.append(dataclasses.replace(c0, rotation=c0.rotation @ roll))
+    tail = slice(n - last - WARM, n)
+    ref = _sequence(_renderer(), cams, 8)
+
+    def score(frames):
+        return _scores(frames[tail], ref[tail], cams[tail])["ground"]
+
+    p = score(_sequence(_renderer(), cams))
+    monkeypatch.setattr(reuse, "REANCHOR_FILL", float("inf"))
+    r = _renderer("world", reanchor)
+    x = score(_sequence(r, cams))
+    print(reanchor, "rolling, ground (err, flicker): production", p[:2], "reuse", x[:2],
+          "anchors", r.reuse.anchors, "deformation", round(r.reuse.deform, 4))  # fmt: skip
+    assert r.reuse.anchors == 1 and r.reuse.cuts == 0, (r.reuse.anchors, r.reuse.cuts)
+    assert x[0] < 0.85 * p[0] and x[1] < 0.7 * p[1], (x[:2], p[:2])
+
+
+@needs_warp
+@pytest.mark.parametrize("reanchor", ["spread", "whole"])
+@pytest.mark.parametrize("change", ["hour", "night"])
+def test_a_change_of_light_is_productions_render_then_a_new_anchor(reanchor, change):
+    """The camera on its smooth course, the light changed at frame 28: the hour moved by 1 h (the
+    Sun 15 deg further in the Earth's frame) or the night side's emissions switched off: a cut,
+    production's render to the bit at the change ("whole") or until the new lattice is whole
+    ("spread"), the reuse again after; from the change on (the hour), no frame's error on the
+    ground over production's on the same frame (no trail of the old light)."""
+    from datetime import timedelta
+
+    from orbital_earth.frames import as_utc
+
+    at = 28
+    cams = _cameras()
+    hour = 1.0 if change == "hour" else 0.0
+    whens = [as_utc(WHEN) + timedelta(hours=hour if i >= at else 0.0) for i in range(len(cams))]
+    nights = [change != "night" or i < at for i in range(len(cams))]
+
+    def run(r, ss=2):
+        return [r.render(c, t, ss, night=n, as_tensor=True).clone()
+                for c, t, n in zip(cams, whens, nights, strict=True)]  # fmt: skip
+
+    r = _renderer("world", reanchor)
+    got, want = run(r), run(_renderer())
+    assert r.reuse.lit_cuts == 1 and r.reuse.cuts == 1, (r.reuse.lit_cuts, r.reuse.cuts)
+    served = range(at, at + (7 if reanchor == "spread" else 1))
+    for i in served:
+        assert torch.equal(got[i], want[i]), i
+    assert not torch.equal(got[served[-1] + 1], want[served[-1] + 1])  # the reuse again
+    if change == "hour":
+        ref = run(_renderer(), 8)
+        x = _scores(got, ref, cams)["ground"][2][at - WARM:]
+        p = _scores(want, ref, cams)["ground"][2][at - WARM:]
+        print(reanchor, "ground error from the change: reuse", np.round(x, 4), "production",
+              np.round(p, 4))  # fmt: skip
+        assert (x <= p * (1 + 1e-6)).all(), (x, p)
+
+
+def test_the_light_cut_follows_the_sun_and_the_night_side():
+    """The light's check alone (no render): the Sun's move a frame in the Earth's frame over
+    SUN_SPAN_DEG / CLASSES (the hour), or the night side's emissions switched."""
+    from datetime import timedelta
+
+    from orbital_earth.fast import reuse
+    from orbital_earth.frames import as_utc
+
+    r = object.__new__(reuse.WorldReuse)
+    r.sun = r.night = None
+    t = as_utc(WHEN)
+    step = reuse.SUN_SPAN_DEG / reuse.CLASSES / 360.0 * 86400.0  # (s: the Sun's limit a frame)
+    assert r._light(t, True) is False  # (the first frame)
+    assert r._light(t + timedelta(seconds=0.5 * step), True) is False
+    assert r._light(t + timedelta(seconds=2.0 * step), True) is True
+    assert r._light(t + timedelta(seconds=2.0 * step), False) is True
+    assert r._light(t + timedelta(seconds=2.0 * step), False) is False
+    # the measured limit in time: a frame 0.25 s later holds, 1 s later cuts (4 s of the hour at
+    # the terminator left the error under production's, 12 s did not; the limit 0.5 s a frame)
+    t = t + timedelta(seconds=2.0 * step)
+    assert r._light(t + timedelta(seconds=0.25), False) is False
+    assert r._light(t + timedelta(seconds=1.25), False) is True
+
+
+@needs_warp
+@pytest.mark.parametrize("reanchor", ["spread", "whole"])
+def test_two_cameras_alternated_are_productions_render_and_build_nothing(reanchor, monkeypatch):
+    """Two views of the course 6 deg apart, alternated each frame (two cameras served by one
+    renderer): from the second frame on, production's render to the bit, and from the third
+    no lattice class rendered (a cut after a cut: production's render alone, no new lattice
+    begun for a view the next frame leaves)."""
+    from orbital_earth.fast import reuse
+
+    a, b = _cameras(n=12), _cameras(n=12, jump_at=0)
+    cams = [a[i] if i % 2 == 0 else b[i] for i in range(12)]
+    count = []
+    sample = reuse._View.sample
+
+    def counted(self):
+        count.append(len(frames))
+        return sample(self)
+
+    monkeypatch.setattr(reuse._View, "sample", counted)
+    r = _renderer("world", reanchor)
+    frames = []
+    for c in cams:
+        frames.append(r.render(c, WHEN, 2, as_tensor=True).clone())
+    want = _sequence(_renderer(), cams)
+    for i in range(1, len(cams)):
+        assert torch.equal(frames[i], want[i]), i
+    assert [i for i in count if i >= 2] == [], count
+
+
+@needs_warp
+@pytest.mark.parametrize("reanchor", ["spread", "whole"])
+@pytest.mark.parametrize("change", ["size", "zoom"])
+def test_another_image_size_or_zoom_every_frame_is_productions_render(reanchor, change,
+                                                                      monkeypatch):  # fmt: skip
+    """The image's size or intrinsics changed every frame (two cameras of different sizes
+    alternated on the course; a zoom of 0.05 % a frame): a cut after a cut, as two cameras
+    alternated, from the second frame on production's render to the bit, and from the third no
+    lattice class rendered (not the whole lattice anew each frame)."""
+    from orbital_earth.fast import reuse
+
+    if change == "size":
+        small = [Camera.over(0.0, 30.0 + TRANSLATE * i, 420e3, 3.0, 44.0 + LOOK * i, 160, 90,
+                             50.0) for i in range(12)]  # fmt: skip
+        cams = [c if i % 2 == 0 else small[i] for i, c in enumerate(_cameras(n=12))]
+    else:
+        cams = [Camera.over(0.0, 30.0 + TRANSLATE * i, 420e3, 3.0, 44.0 + LOOK * i, W, H,
+                            50.0 * (1 - 0.0005 * i)) for i in range(12)]  # fmt: skip
+    count = []
+    sample = reuse._View.sample
+
+    def counted(self):
+        count.append(len(frames))
+        return sample(self)
+
+    monkeypatch.setattr(reuse._View, "sample", counted)
+    r = _renderer("world", reanchor)
+    frames = []
+    for c in cams:
+        frames.append(r.render(c, WHEN, 2, as_tensor=True).clone())
+    want = _sequence(_renderer(), cams)
+    for i in range(1, len(cams)):
+        assert torch.equal(frames[i], want[i]), i
+    assert [i for i in count if i >= 2] == [], count
+
+
+@needs_warp
+@pytest.mark.parametrize("reanchor", ["spread", "whole"])
+def test_one_change_of_image_size_is_a_cut(reanchor):
+    """The course's camera at 192 x 108, then at 160 x 90 from frame 8 (one change of size): its
+    frame production's render to the bit, then the reuse again at the new size (the counts kept
+    across the change)."""
+    big = _cameras(n=20)
+    small = [Camera.over(0.0, 30.0 + TRANSLATE * i, 420e3, 3.0, 44.0 + LOOK * i, 160, 90, 50.0)
+             for i in range(20)]  # fmt: skip
+    cams = big[:8] + small[8:]
+    r = _renderer("world", reanchor)
+    got = _sequence(r, cams)
+    want = _sequence(_renderer(), cams)
+    assert torch.equal(got[8], want[8])
+    assert not torch.equal(got[-1], want[-1])  # the reuse again
+    assert r.reuse.anchors >= 2, r.reuse.anchors
+
+
+@needs_warp
+def test_the_pixels_hidden_then_seen_are_filled():
+    """render_behind with pixels left out (a vehicle): the reuse's frame and its later(need)
+    fill the pixels seen afterwards; those never shown stay 0."""
+    cams = _cameras(n=20)
+    r = _renderer("world", "whole")
+    hidden = torch.zeros((H, W), dtype=torch.bool, device="cuda")
+    hidden[40:70, 80:120] = True
+    for c in cams[:-1]:
+        r.render(c, WHEN, 2, as_tensor=True)
+    image, later = r.render_behind(cams[-1], WHEN, hidden, 2)
+    assert later is not None
+    assert float(image[hidden].abs().max()) == 0.0
+    assert float(image[~hidden].mean(-1).min()) >= 0.0
+    need = torch.zeros_like(hidden)
+    need[50:60, 90:100] = True
+    assert later(need) is True
+    assert bool((image[need].mean(-1) > 0).all())
+    assert float(image[hidden & ~need].abs().max()) == 0.0
+
+
+@needs_warp
+def test_the_pixels_seen_through_a_vehicle_are_as_if_never_hidden():
+    """A vehicle hides pixels in two frames, all of them seen through after (later(need) with
+    need = hidden: the vehicle's own pixels transparent): those frames and the next ones are the
+    frames never hidden, to the bit (the pixels' samples pushed into the lattice's history)."""
+    cams = _cameras(n=26)
+
+    def run(hide):
+        r = _renderer("world", "spread")
+        out = []
+        for i, c in enumerate(cams):
+            if hide and i in (18, 19):
+                hidden = torch.zeros((H, W), dtype=torch.bool, device="cuda")
+                hidden[40:70, 80:120] = True
+                image, later = r.render_behind(c, WHEN, hidden, 2)
+                assert later(hidden.clone()) is True
+                out.append(image.clone())
+            else:
+                out.append(r.render(c, WHEN, 2, as_tensor=True).clone())
+        return out
+
+    never, seen = run(False), run(True)
+    for i in range(18, len(cams)):
+        assert torch.equal(never[i], seen[i]), i
+
+
+@needs_warp
+def test_the_ground_a_vehicle_leaves_is_as_if_never_hidden():
+    """A vehicle hides a block of the Earth for 12 frames, never seen through (no fill), then
+    leaves: the uncovered block in the next 16 frames within 2 % of the frames never hidden (the
+    hidden pixels' samples kept out of the lattice's history; pushed into it, 7 % darker at the
+    start, gone as the history renews over 16 frames)."""
+    cams = _cameras(n=44)
+    block = torch.zeros((H, W), dtype=torch.bool, device="cuda")
+    block[40:70, 80:120] = True
+
+    def run(hide):
+        r = _renderer("world", "spread")
+        out = []
+        for i, c in enumerate(cams):
+            if hide and 16 <= i < 28:
+                out.append(r.render_behind(c, WHEN, block.clone(), 2)[0].clone())
+            else:
+                out.append(r.render(c, WHEN, 2, as_tensor=True).clone())
+        return out
+
+    never, left = run(False), run(True)
+    off = [float((left[i][block] - never[i][block]).abs().mean() / never[i][block].abs().mean())
+           for i in range(28, 44)]  # fmt: skip
+    assert max(off) < 0.02, np.round(off, 4)
+
+
+@needs_warp
+@pytest.mark.parametrize("reuse", ["world", "none"])
+@pytest.mark.parametrize("between", ["another camera", "the next frame"])
+def test_a_fill_after_another_view_does_nothing(reuse, between):
+    """render_behind's fill once the renderer has rendered another view (another camera's
+    frame, the next frame of the course): False, the image left as it was, with the reuse as
+    without it."""
+    cams = _cameras(n=20)
+    hidden = torch.zeros((H, W), dtype=torch.bool, device="cuda")
+    hidden[40:70, 80:120] = True
+    r = _renderer(reuse, "whole")
+    for c in cams[:-2]:
+        r.render(c, WHEN, 2, as_tensor=True)
+    image, later = r.render_behind(cams[-2], WHEN, hidden, 2)
+    assert later is not None
+    if reuse == "world":  # (the reuse's frame, not production's)
+        assert type(getattr(later, "__self__", None)).__name__ == "_View"
+    before = image.clone()
+    other = _cameras(n=20, jump_at=0)[-2] if between == "another camera" else cams[-1]
+    r.render(other, WHEN, 2, as_tensor=True)
+    assert later(hidden.clone()) is False
+    assert torch.equal(image, before)
+
+
+@needs_warp
+def test_a_vehicle_moving_over_the_ground_does_not_anchor_the_lattice_again():
+    """A vehicle sliding 2 px a frame across the Earth (render_behind's hidden pixels) leaves the
+    ground it uncovers short of history; that is the vehicle's, not the lattice's drift, and a
+    new anchor would not mend it: over 60 frames the lattice is anchored as often as without the
+    vehicle (with the uncovered ground counted, twice as often)."""
+
+    def anchors(vehicle):
+        r = _renderer("world", "spread")
+        for i, c in enumerate(_cameras(n=60)):
+            hidden = torch.zeros((H, W), dtype=torch.bool, device="cuda")
+            if vehicle:
+                hidden[50:95, 20 + 2 * i : 60 + 2 * i] = True
+            r.render_behind(c, WHEN, hidden, 2)
+        return r.reuse.anchors
+
+    alone, behind = anchors(False), anchors(True)
+    assert behind == alone, (behind, alone)
+
+
+@needs_warp
+def test_the_reuse_leaves_a_smaller_scale_to_production():
+    """render and render_behind at scale < 1 (production's rays at a fraction of the resolution,
+    resampled): production's render to the bit, the reuse not run."""
+    cams = _cameras(n=4)
+    hidden = torch.zeros((H, W), dtype=torch.bool, device="cuda")
+    hidden[40:70, 80:120] = True
+
+    def run(r):
+        out = [r.render(c, WHEN, 2, as_tensor=True, scale=0.5).clone() for c in cams]
+        return out + [r.render_behind(cams[-1], WHEN, hidden, 2, scale=0.5)[0].clone()]
+
+    r = _renderer("world", "whole")
+    got, want = run(r), run(_renderer())
+    assert all(torch.equal(a, b) for a, b in zip(got, want, strict=True))
+    assert r.reuse.frames == 0 and r.reuse.size is None
+
+
+def test_the_reuse_options_are_checked():
+    atm = Atmosphere({"multiple_scattering": False, "steps": 8, "sun_steps": 8}, "cpu")
+    globe = _globe(atm, 90, 180)
+    with pytest.raises(ValueError):
+        EarthRenderer.from_parts(globe, None, atm, CameraModel(), reuse="screen")
+    with pytest.raises(ValueError):
+        EarthRenderer.from_parts(globe, None, atm, CameraModel(), reanchor="half")
+    with pytest.raises(ValueError, match="warp backend"):  # the torch backend
+        EarthRenderer.from_parts(globe, None, atm, CameraModel(), reuse="world")
+    r = EarthRenderer.from_parts(globe, None, atm, CameraModel())
+    assert r.reuse is None
+
+
+@needs_warp
+def test_the_reuse_refuses_the_exact_jitter():
+    """The lattice's rays need the hash jitter (each sample's offsets fixed by its point)."""
+    import gc
+
+    _renderer()
+    with pytest.raises(ValueError, match="hash jitter"):
+        EarthRenderer.from_parts(_PARTS["globe"], None, _PARTS["atm"], CameraModel(),
+                                 backend="warp", jitter="exact", reuse="world")  # fmt: skip
+    # the renderer the error left half made is held by a cycle through the traceback: freed
+    # now, not by a later collection in the middle of another test's CUDA graph capture
+    gc.collect()
+    torch.cuda.synchronize()
+
+
+def test_the_server_leaves_the_rays_to_the_reuse():
+    """A request's supersampling "grazing" is the server's own placing of rays; under the reuse
+    the reuse places them, and the server renders as for "all" (the reuse's frame)."""
+    from orbital_earth.server import Session
+
+    class Renderer:
+        _fast, reuse = object(), None
+
+    session = object.__new__(Session)
+    session.renderer = Renderer()
+    req = {"supersample": 2, "supersample_where": "grazing", "scale": 1.0}
+    assert session._where(req) == "grazing"
+    session.renderer.reuse = object()
+    assert session._where(req) == "all"
