@@ -11,10 +11,14 @@ preset's or one given), the server calls passing the composed Earth's settings o
 each example's source, not run), Isaac Sim's error answer `errors` bound once in its module's
 own scope (read from its source, not run), Isaac Sim's --drop-raw with production, Cycles at
 128 samples with the exact Earth from options alone (--no-render-box), the command
-orbit_target_video.py gives Blender (Blender's production, its --server-vram only when given),
-and the video scripts' --x264-preset (--preset, its former name, still accepted). The examples
-are run only up to their first use of the engine: what they do after it, the server's start
-included, is not run, and an options object made later than that first use is not seen."""
+orbit_target_video.py gives Blender (Blender's production with --server-reuse none, the
+video's, or world when given; its --server-vram and --server-handover only when given), the
+server's reuse (--server-reuse: none by default and with iterate, world with production, either
+given wins) and its re-anchoring (--server-reanchor: the server's default by default and with
+iterate, whole with production, either given wins) and the video scripts' --x264-preset
+(--preset, its former name, still accepted). The examples are run only up to their first use of
+the engine: what they do after it, the server's start included, is not run, and an options
+object made later than that first use is not seen."""
 
 import argparse
 import ast
@@ -103,6 +107,8 @@ def test_iterate_is_the_default_and_production_the_other_in_every_engine(monkeyp
     for key, value in example["PRESETS"]["iterate"].items():
         assert getattr(a, key) == value, key
     assert a.server_handover == "prefetch"  # (the server's default, production's too)
+    assert a.server_reuse == "none"  # (the server's default: iterate's frames unchanged)
+    assert a.server_reanchor is None  # (not passed: the server's default)
 
 
 @pytest.mark.parametrize("name, preset", [(n, p) for n in ENGINES for p in PRESETS])
@@ -114,7 +120,8 @@ def test_a_preset_sets_its_settings_and_an_option_given_still_wins(monkeypatch, 
     if preset == "production":  # iterate's render, the composed Earth's settings its own
         assert settings == dict(example["PRESETS"]["iterate"], compose_supersample=2,
                                 compose_supersample_where="all", server_tiled_px=7168,
-                                server_vram=13.0)  # fmt: skip
+                                server_vram=13.0, server_reuse="world",
+                                server_reanchor="whole")  # fmt: skip
     assert a.server_handover == "prefetch"  # (neither preset sets it: the server's default)
     other = {"exact": "realtime", "realtime": "exact"}[settings["earth_quality"]]
     _, a = engine_run(monkeypatch, name, "--preset", preset, "--earth-quality", other)
@@ -129,7 +136,9 @@ OWN_OPTIONS = {"all": [("earth_quality", ["--earth-quality", "exact"], "exact"),
                        ("compose_supersample_where", ["--compose-supersample-where", "grazing"],
                         "grazing"),
                        ("server_tiled_px", ["--server-tiled-px", "4096"], 4096),
-                       ("server_vram", ["--server-vram", "10"], 10.0)],
+                       ("server_vram", ["--server-vram", "10"], 10.0),
+                       ("server_reuse", ["--server-reuse", "none"], "none"),
+                       ("server_reanchor", ["--server-reanchor", "spread"], "spread")],
                "blender_render_target": [("engine", ["--engine", "cycles"], "cycles"),
                                          ("samples", ["--samples", "64"], 64),
                                          ("render_box", ["--no-render-box"], False)],
@@ -190,10 +199,39 @@ def test_production_takes_the_servers_handover_and_single_when_given(monkeypatch
         assert all(getattr(options, k) == v for k, v in settings.items())
 
 
+@pytest.mark.parametrize("name", ENGINES)
+def test_the_servers_reuse_is_productions_and_an_option_of_iterate(monkeypatch, name):
+    """--server-reuse: none with iterate (the default), world with production; given, it wins
+    with either preset and nothing else of the preset changes."""
+    for preset, reuse in (("iterate", "none"), ("production", "world")):
+        example, a = engine_run(monkeypatch, name, "--preset", preset)
+        assert a.server_reuse == reuse
+        other = {"none": "world", "world": "none"}[reuse]
+        _, a = engine_run(monkeypatch, name, "--preset", preset, "--server-reuse", other)
+        assert a.server_reuse == other
+        settings = example["PRESETS"][preset]
+        assert all(getattr(a, k) == v for k, v in settings.items() if k != "server_reuse")
+
+
+@pytest.mark.parametrize("name", ENGINES)
+def test_productions_lattice_is_anchored_again_whole_and_spread_is_an_option(monkeypatch, name):
+    """--server-reanchor: not set with iterate (None: the server's default, spread), whole with
+    production (one ring of samples); given, it wins with either preset and nothing else of the
+    preset changes."""
+    for preset, reanchor, other in (("iterate", None, "whole"), ("production", "whole", "spread")):
+        example, a = engine_run(monkeypatch, name, "--preset", preset)
+        assert a.server_reanchor == reanchor
+        _, a = engine_run(monkeypatch, name, "--preset", preset, "--server-reanchor", other)
+        assert a.server_reanchor == other
+        settings = example["PRESETS"][preset]
+        assert all(getattr(a, k) == v for k, v in settings.items() if k != "server_reanchor")
+
+
 # the keyword arguments that carry the composed Earth's settings to the Earth server, per call,
 # and the options they come from
 SERVER_CALLS = {"start": {"tiled_px": "server_tiled_px", "vram": "server_vram",
-                          "handover": "server_handover"},
+                          "handover": "server_handover", "reuse": "server_reuse",
+                          "reanchor": "server_reanchor"},
                 "earth": {"supersample": "compose_supersample",
                           "supersample_where": "compose_supersample_where"},
                 "compose": {"supersample": "compose_supersample",
@@ -206,8 +244,9 @@ def test_the_server_calls_pass_the_composed_earths_settings_on(name):
     """Read from the example's source, not run (its syntax tree: the calls come after its engine's
     first use, which these tests cannot pass): it has at least one EarthServer.start, one
     server.earth and one server.compose call, and each of them passes the settings as keywords
-    taken from the parsed options (`a.<option>` or `args.<option>`): start's tiled_px, vram and
-    handover from --server-tiled-px, --server-vram and --server-handover, earth's and compose's
+    taken from the parsed options (`a.<option>` or `args.<option>`): start's tiled_px, vram,
+    handover, reuse and reanchor from --server-tiled-px, --server-vram, --server-handover,
+    --server-reuse and --server-reanchor, earth's and compose's
     supersample and supersample_where from --compose-supersample and
     --compose-supersample-where."""
     path = EXAMPLES / f"{name}.py"
@@ -313,7 +352,8 @@ def test_the_help_says_iterate_is_where_to_start_and_production_results_to_keep(
     assert "iterate (the default, where to start" in text
     assert "production (results and videos to keep" in text
     assert "Blender only" not in text and "the Blender example's alone" not in text
-    for option in ("--server-tiled-px", "--compose-supersample", "--compose-supersample-where"):
+    for option in ("--server-tiled-px", "--compose-supersample", "--compose-supersample-where",
+                   "--server-reuse", "--server-reanchor"):
         assert option in text
 
 
@@ -342,13 +382,14 @@ def test_no_render_box_and_cycles_at_128_samples_from_options(monkeypatch):
     assert a.render_box is True  # the last one given wins
 
 
-# Blender's production as its parser gives it: iterate's render (EEVEE drawn off screen, 4 samples,
-# the target's box, the realtime Earth), 2 x 2 rays in every pixel, the 7168-texel patch, 13 GB,
-# the server's default handover, prefetch
+# Blender's production as orbit_target_video.py gives it: iterate's render (EEVEE drawn off
+# screen, 4 samples, the target's box, the realtime Earth), 2 x 2 rays in every pixel, the
+# preset's reuse left out (--server-reuse none, the video's: its wide view with the limb across
+# it is faster without), the 7168-texel patch, 13 GB, the server's default handover, prefetch
 PRODUCTION = {"engine": "eevee", "samples": 4, "render_box": True, "earth_quality": "realtime",
               "compose_supersample": 2, "compose_supersample_where": "all",
               "server_tiled_px": 7168, "server_vram": 13.0,
-              "server_handover": "prefetch"}  # fmt: skip
+              "server_handover": "prefetch", "server_reuse": "none"}  # fmt: skip
 
 
 def blender_from_video(monkeypatch, *argv):
@@ -366,7 +407,8 @@ def test_orbit_target_videos_blender_command_is_blenders_production(monkeypatch)
     command, b = blender_from_video(monkeypatch)
     assert command[command.index("--preset") + 1] == "production"
     assert "--server-vram" not in command and "--samples" not in command
-    assert "--server-handover" not in command
+    assert "--server-handover" not in command and "--server-reanchor" not in command
+    assert command[command.index("--server-reuse") + 1] == "none"
     assert b.preset == "production"
     assert {key: getattr(b, key) for key in PRODUCTION} == PRODUCTION
     assert b.compose and b.drop_raw and b.compose_scale == 1.0  # (the shot's and the script's)
@@ -383,6 +425,14 @@ def test_orbit_target_videos_server_handover_given_wins(monkeypatch):
     assert command[command.index("--server-handover") + 1] == "single"
     assert b.preset == "production" and b.server_handover == "single"
     assert b.server_vram == 13.0 and b.server_tiled_px == 7168
+
+
+@pytest.mark.parametrize("reuse", ["none", "world"])
+def test_orbit_target_videos_server_reuse_given_wins(monkeypatch, reuse):
+    command, b = blender_from_video(monkeypatch, "--server-reuse", reuse)
+    assert command[command.index("--server-reuse") + 1] == reuse
+    assert b.preset == "production" and b.server_reuse == reuse
+    assert b.server_vram == 13.0 and b.server_tiled_px == 7168 and b.compose_supersample == 2
 
 
 def test_orbit_target_video_has_no_samples_option(monkeypatch, capsys):

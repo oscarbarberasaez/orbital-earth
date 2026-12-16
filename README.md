@@ -207,8 +207,8 @@ so a patch change does not stop the video.
 camera: the target flies that orbit nadir-pointing, the camera flies around it (70 deg) while
 closing in from 12 to 5 m, Blender renders it with the Earth composed in the loop, and ffmpeg
 makes the video (resumable; only the composed frames kept, ~1 MB each; the shot, the framing
-and the provenance in its docstring; Blender runs with `--preset production`:
-[Choosing a preset](docs/assets.md#choosing-a-preset)):
+and the provenance in its docstring; Blender runs with `--preset production` and
+`--server-reuse none`: [Choosing a preset](docs/assets.md#choosing-a-preset)):
 
     python examples/orbit_target_video.py --output runs/orbit-target --asset my_sat.blend --asset-rotation -90 0 -90 --globe ~/earth/globe --tiles ~/earth/tiles --server-python ~/venv/bin/python --video videos/orbit-target.mp4
 
@@ -363,15 +363,19 @@ iterating, closed loops), at `--width 1920 --height 1080` (the examples default 
 with `--compose --compose-scale 1 --drop-raw`, `--tiles <tiles>` (optional: without it the
 ground is the global layer's ~2.6 km) and the server on the warp backend (the `fast` extra in
 its Python). For results and videos to keep, `--preset production` (the three examples): `iterate`'s
-render with the Earth stable from frame to frame (2 × 2 rays in every pixel and, with `--tiles`, the
-whole Earth in view at the tiles' resolution, within `--server-vram 13`); it
-needs `--compose`. The exact Earth is an option of its own (`--earth-quality exact`, the three
-engines), and Cycles at 128 samples in Blender too (`--engine cycles --samples 128
---no-render-box`).
+render with the Earth stable from frame to frame (its rays reused from frame to frame by the
+server, `--server-reuse world --server-reanchor whole`, 2 × 2 rays a pixel where they are not and,
+with `--tiles`, the whole Earth in view at the tiles' resolution, within `--server-vram 13`); it
+needs `--compose`.
+The reuse and where it gains less: [docs/assets.md, Reuse](docs/assets.md#reuse). The exact
+Earth is an option of its own (`--earth-quality exact`, the three engines), and Cycles at 128
+samples in Blender too (`--engine cycles --samples 128 --no-render-box`).
 
-`examples/orbit_target_video.py` runs the Blender example with `--preset production`. What each asks
-for, the measurements and their conditions, the commands at 1080p, what `--drop-raw` discards, how
-to tell whether the server fell back to PyTorch, and ffmpeg's libx264 for the videos:
+`examples/orbit_target_video.py` runs the Blender example with `--preset production`, the
+Earth's rays not reused (`--server-reuse none`: its wide view with the limb is faster so). What
+each asks for, the measurements and their conditions, the commands at 1080p, what `--drop-raw`
+discards, how to tell whether the server fell back to PyTorch, and ffmpeg's libx264 for the
+videos:
 [docs/assets.md, Choosing a preset](docs/assets.md#choosing-a-preset).
 
 [docs/assets.md](docs/assets.md) explains the steps and the closed loop, the stage, the

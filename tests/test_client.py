@@ -334,7 +334,7 @@ def test_the_server_handover_is_passed_to_its_command_line_or_left_at_its_defaul
     monkeypatch.setattr(server, "serve", lambda *args: served.append(args))
     cli.main(["serve", "--globe", "g", "--tiles", "t", "--handover", "single"])
     cli.main(["serve", "--globe", "g", "--tiles", "t"])
-    assert [args[-1] for args in served] == ["single", "prefetch"]
+    assert [args[7] for args in served] == ["single", "prefetch"]
 
     class Built(Exception):
         pass
@@ -358,3 +358,108 @@ def test_the_server_handover_is_passed_to_its_command_line_or_left_at_its_defaul
     with pytest.raises(Built) as made:
         serve("/g", tiles="/t", handover="single")
     assert made.value.args[0]["handover"] == "single"
+
+
+def test_the_server_reanchor_is_passed_to_its_command_line_or_left_at_its_default(monkeypatch):
+    """--reanchor whole or spread from the client's start and wsl_command to `orbital-earth
+    serve`, after --reuse; not given, nothing (the server's default, spread); anything else
+    refused before a server is started."""
+    import pytest
+
+    from orbital_earth.client import EarthServer
+
+    plain = EarthServer.wsl_command("py", "/g", repo="/r", reuse="world")
+    for reanchor in ("whole", "spread"):
+        given = EarthServer.wsl_command("py", "/g", repo="/r", reuse="world", reanchor=reanchor)
+        assert given[-1] == plain[-1] + f" --reanchor {reanchor}"
+    assert "--reanchor" not in plain[-1]
+    with pytest.raises(ValueError):
+        EarthServer.wsl_command("py", "/g", repo="/r", reanchor="half")
+    started = []
+    monkeypatch.setattr(EarthServer, "__init__",
+                        lambda self, command, transport: started.append(command))  # fmt: skip
+    with pytest.raises(ValueError):
+        EarthServer.start("/g", "py", wsl=False, reanchor="half")
+    EarthServer.start("/g", "py", tiles="/t", wsl=False, reuse="world", reanchor="whole")
+    EarthServer.start("/g", "py", tiles="/t", wsl=True, reuse="world", reanchor="whole")
+    EarthServer.start("/g", "py", tiles="/t", wsl=False, reuse="world")
+    assert started[0][-4:] == ["--reuse", "world", "--reanchor", "whole"]
+    assert started[1][-1].endswith("--tiles /t --reuse world --reanchor whole")
+    assert "--reanchor" not in started[2] and len(started) == 3
+
+
+def test_the_server_reuse_is_passed_to_its_command_line_or_left_at_its_default(monkeypatch):
+    """--reuse world (and --reanchor) from the client's start and wsl_command to `orbital-earth
+    serve` and on to the renderer; none (the default) passes nothing; a server whose backend is
+    PyTorch's serves without the reuse (said on its standard error), not an error."""
+    import io
+    import types
+
+    import pytest
+
+    from orbital_earth import cli, server
+    from orbital_earth.client import EarthServer
+
+    plain = EarthServer.wsl_command("py", "/g", repo="/r", tiles="/t")
+    world = EarthServer.wsl_command("py", "/g", repo="/r", tiles="/t", reuse="world")
+    assert world[-1] == plain[-1] + " --reuse world" and "--reuse" not in plain[-1]
+    with pytest.raises(ValueError):
+        EarthServer.wsl_command("py", "/g", repo="/r", reuse="screen")
+    with pytest.raises(ValueError):
+        EarthServer.start("/g", reuse="screen")
+    started = []
+    monkeypatch.setattr(EarthServer, "__init__",
+                        lambda self, command, transport: started.append(command))  # fmt: skip
+    EarthServer.start("/g", "py", tiles="/t", wsl=False, reuse="world")
+    EarthServer.start("/g", "py", tiles="/t", wsl=True, reuse="world", handover="single")
+    EarthServer.start("/g", "py", tiles="/t", wsl=False)
+    assert started[0][-2:] == ["--reuse", "world"]
+    assert started[1][-1].endswith("--tiles /t --handover single --reuse world")
+    assert "--reuse" not in started[2]
+    served = []
+    serve = server.serve
+    monkeypatch.setattr(server, "serve", lambda *args: served.append(args))
+    cli.main(["serve", "--globe", "g", "--reuse", "world"])
+    cli.main(["serve", "--globe", "g", "--reuse", "world", "--reanchor", "whole"])
+    cli.main(["serve", "--globe", "g"])
+    assert [args[8:] for args in served] == [("world", "spread"), ("world", "whole"),
+                                             ("none", "spread")]  # fmt: skip
+
+    pytest.importorskip("torch")  # (the server's renderer)
+    try:
+        import cv2  # noqa: F401
+    except ImportError:  # (a Python without OpenCV: the renderer's module imported all the same)
+        monkeypatch.setitem(sys.modules, "cv2", types.ModuleType("cv2"))
+    import orbital_earth.render as render
+
+    class Renderer:
+        def __init__(self, *args, **kwargs):
+            self.kwargs, self.reused = kwargs, None
+            self.backend = backend
+
+        def _set_reuse(self, reuse, reanchor):
+            self.reused = (reuse, reanchor)
+
+    made = []
+
+    class Ran(Exception):
+        pass
+
+    def session(renderer):
+        made.append(renderer)
+        raise Ran
+
+    monkeypatch.setattr(render, "EarthRenderer", Renderer)
+    monkeypatch.setattr(server, "Session", session)
+    for backend, reuse, reused in (("warp", "world", ("world", "whole")), ("torch", "world", None),
+                                   ("warp", "none", None)):  # fmt: skip
+        err = io.StringIO()
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO()))
+        monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(io.BytesIO()))
+        monkeypatch.setattr(sys, "stderr", err)
+        with pytest.raises(Ran):
+            serve("/g", reuse=reuse, reanchor="whole")
+        assert made[-1].reused == reused
+        assert "reuse" not in made[-1].kwargs and made[-1].kwargs["reanchor"] == "whole"
+        assert ("no reuse world without the warp backend" in err.getvalue()) == (
+            backend == "torch")

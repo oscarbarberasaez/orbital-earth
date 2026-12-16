@@ -205,6 +205,7 @@ class FastRenderer:
         self._list_stub = self._array(torch.full((1,), -1, dtype=torch.int32, device=dev))
         self._orders = {}  # (width, rows) -> _tile_order
         self._views = 0  # the views rendered (a fill is made before the next one)
+        self.lattice = None  # see _geo
         self._streams = {}
         self._vec_stub = self._array(torch.zeros((AIR_PARTS * 4, 3), dtype=torch.float32,
                                                  device=dev), dtype=wp.vec3)  # fmt: skip
@@ -550,6 +551,21 @@ class FastRenderer:
         g.ss, g.first, g.sub_width, g.step, g.chunk, g.env_height = 1, 0, 1, 1, 1, 1
         g.hash_jitter = int(self.jitter_mode == "hash")
         g.seed = int(self.renderer.globe.jitter_seed)
+        # the lattice anchored to the ground (reuse.WorldReuse sets it for a render): (the
+        # anchor camera's origin, axes and intrinsics in the rendering space, the class's
+        # offset); None: each pixel's own ray
+        g.lattice = 0
+        if self.lattice is not None and mode == 0:
+            origin, rot, k_anchor, c = self.lattice
+            rot = np.asarray(rot, np.float64)
+            k_anchor = np.asarray(k_anchor, np.float64)
+            g.lattice = 1
+            g.anchor_origin = wp.vec3d(*np.asarray(origin, np.float64))
+            g.anchor_rot = wp.mat33d(*rot.ravel())
+            g.anchor_inv_rot = wp.mat33d(*np.linalg.inv(rot).ravel())
+            g.anchor_k = wp.mat33d(*k_anchor.ravel())
+            g.anchor_inv_k = wp.mat33d(*np.linalg.inv(k_anchor).ravel())
+            g.lattice_c = wp.vec2d(float(c[0]), float(c[1]))
         return g
 
     def _jitter_table(self, sizes):
@@ -727,6 +743,7 @@ class FastRenderer:
                       device=self.device, stream=self._stream())  # fmt: skip
 
         fill.keep = (out, table)  # the memory its inputs point to
+        fill.geo = geo  # (its launches read it as it is then: reuse.WorldReuse changes it)
         return fill
 
     def _adaptive(self, inputs, out, n_out, hidden, width, rows, stream):

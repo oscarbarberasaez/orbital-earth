@@ -37,15 +37,18 @@ Run with Isaac Sim's Python (orbital_earth is imported from this repository):
         --globe ~/earth/globe-2026-09-22 --server-python ~/venv/bin/python --compose
 
 --preset iterate (the default, where to start); --preset production (results and videos to keep):
-iterate's render with the composed Earth's 2 x 2 rays in every pixel and the tiles' resolution over
-the whole Earth in view (--server-vram 13, the server's budget): it needs --compose, and --tiles for
-the tiles (without them it runs, with a warning saying what does not apply). Over 1120 steps at
-1080p with the tiles, the card's peak was 13.5-13.8 GB of its 15.9 with the server's handover,
-prefetch (production's: the next patch assembled while the current one is drawn), and no step after
-the first took over 1 s; with a heavier scene, --server-handover single holds one patch at a time:
-10.3-10.7 GB, for a pause of 1.8-2.0 s at each change of patch. Which settings for what, the
-commands at 1080p (--width 1920 --height 1080) and how to tell which renderer ran: docs/assets.md,
-Choosing a preset.
+iterate's render with the composed Earth's rays reused from frame to frame (2 x 2 rays a pixel where
+they are not) and the tiles' resolution over the whole Earth in view (--server-vram 13, the server's
+budget): it needs --compose, and --tiles for the tiles (without them it runs, with a warning saying
+what does not apply). Over 1120 steps at 1080p with the tiles, the card's peak was 15.2 GB of its
+15.9 with production's reuse (its lattice anchored again whole, one ring of samples) and the
+server's handover, prefetch (production's too: the next patch assembled while the current one is
+drawn), against 13.8 GB with --server-reuse none (other programs held 1.9 and 1.8 GB of the card
+before each run): 0.75 GB of the card free at the peak, which came with the change of patch.
+Nothing moved to shared memory. With a heavier scene, --server-handover single, which holds one
+patch at a time (without the reuse 10.3-10.7 GB against prefetch's 13.5-13.8) for a pause of
+1.8-2.0 s at each change of patch. Which settings for what, the commands at 1080p (--width 1920
+--height 1080) and how to tell which renderer ran: docs/assets.md, Choosing a preset.
 """
 
 import argparse
@@ -85,10 +88,13 @@ PRESETS = {"iterate": {"subframes": 2, "spp": 4, "earth_quality": "realtime"}}
 # iterate's render with the Earth of results and videos to keep: 2 x 2 rays in every pixel (one
 # ray a pixel reads clouds finer than the pixel as they come: they flicker as the camera moves)
 # and the whole Earth in view from the tiles (a 31.5 deg patch: no change of resolution in sight);
-# the server's handover its default, prefetch (--server-handover single where the card is short)
+# the server's handover its default, prefetch (--server-handover single where the card is short);
+# the rays reused from frame to frame (--server-reuse world), the lattice anchored again in
+# one frame (--server-reanchor whole: one ring of samples, the card's memory beside an engine)
 PRESETS["production"] = dict(PRESETS["iterate"], compose_supersample=2,
                              compose_supersample_where="all", server_tiled_px=7168,
-                             server_vram=13.0)  # fmt: skip
+                             server_vram=13.0, server_reuse="world",
+                             server_reanchor="whole")  # fmt: skip
 
 parser = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -99,7 +105,9 @@ parser.add_argument("--preset", choices=tuple(PRESETS), default="iterate",
                                           for k, v in PRESETS["iterate"].items())
                     + ", and --drop-raw with --compose); production (results and videos to "
                     "keep: iterate's render, --drop-raw with --compose too, with the composed "
-                    "Earth's --compose-supersample 2 in every pixel, the Earth stable from frame "
+                    "Earth's rays reused from frame to frame, --server-reuse world "
+                    "--server-reanchor whole, and "
+                    "--compose-supersample 2 where they are not, the Earth stable from frame "
                     "to frame, which needs --compose, and with --tiles --server-tiled-px 7168 "
                     "--server-vram 13, the whole Earth in view at the tiles' resolution). 16 "
                     "subframes of 1 sample with the exact Earth: "
@@ -173,8 +181,24 @@ parser.add_argument("--server-handover", choices=("prefetch", "single"), default
                     "the step that needs it (single, for when the card's memory falls short: about "
                     "3 GB less at the peak at 7168 px for a pause of 1.8-2.0 s at each change of "
                     "patch, the same Earth from run to run; at 1080p over 1120 steps beside Isaac "
-                    "Sim the card's peak 10.3-10.7 GB against prefetch's 13.5-13.8 of its 15.9: "
-                    "docs/assets.md, Choosing a preset)")
+                    "Sim, without --server-reuse, the card's peak 10.3-10.7 GB against "
+                    "prefetch's 13.5-13.8 of its 15.9, and with production's reuse prefetch's "
+                    "15.2: docs/assets.md, Choosing a preset)")
+parser.add_argument("--server-reuse", choices=("none", "world"), default="none",
+                    help="the server's composed Earth from frame to frame (its warp backend): "
+                    "each frame its own --compose-supersample rays (none, the default), or the "
+                    "rays of the last 16 frames reused (world, --preset production's): one ray a "
+                    "pixel on a lattice anchored to the ground, each frame's own rays at the "
+                    "limb, the Earth's edge and the ground just uncovered, and each frame its own "
+                    "rays where the view jumps or the Earth fills little of it "
+                    "(orbital_earth.fast.reuse; docs/assets.md, Reuse)")
+parser.add_argument("--server-reanchor", choices=("spread", "whole"), default=None,
+                    help="how the lattice of --server-reuse world is anchored again (after a cut, "
+                    "or as the ground it holds drifts out of view): whole, in one frame of the "
+                    "full render (--preset production's: one ring of samples), or spread, two "
+                    "of its 16 classes a frame into a second ring, production's render "
+                    "meanwhile (the server's default without the preset; ~650 MiB more at 1920 "
+                    "x 1080). docs/assets.md, Reuse")
 parser.add_argument("--environment-every", type=float, default=1.0,
                     help="seconds of the steps' time between maps of the Earth's light (0: "
                     "every step)")
@@ -235,9 +259,9 @@ if args.drop_raw and not args.compose:
     parser.error("--drop-raw keeps only the composed images: it needs --compose")
 if preset == "production" and not (args.compose and args.tiles):  # it runs all the same
     print("warning: --preset production is a composed Earth to keep: "
-          + ("without --compose there is no composed Earth (its 2 x 2 rays a pixel and its "
-             "whole-Earth patch do nothing): the frames are iterate's render, though with "
-             f"--globe the Earth server still starts with --server-vram {args.server_vram:g}"
+          + ("without --compose there is no composed Earth (its rays reused, its 2 x 2 rays "
+             "and its whole-Earth patch do nothing): the frames are iterate's render, though "
+             f"with --globe the Earth server still starts with --server-vram {args.server_vram:g}"
              if not args.compose else
              "without --tiles there is no tiled patch (--server-tiled-px "
              f"{args.server_tiled_px} and --server-handover {args.server_handover} do "
@@ -670,7 +694,9 @@ if args.globe:
                                tiles=args.tiles if args.compose else None,
                                quality=args.earth_quality,
                                tiled_px=args.server_tiled_px,
-                               handover=args.server_handover)  # fmt: skip
+                               handover=args.server_handover,
+                               reuse=args.server_reuse,
+                               reanchor=args.server_reanchor)  # fmt: skip
     errors.closers.append(server.close)
     # the server's maps are in its units: in this light's, k_rgb / the server's per channel,
     # given by the dome's colour and intensity (the server's file is the texture as it is)

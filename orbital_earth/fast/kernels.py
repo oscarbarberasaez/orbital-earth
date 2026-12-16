@@ -78,6 +78,16 @@ class Geo:
     seed: int
     tiled: int  # mode 0: 1 the threads by blocks of the image (tile_pixel), 0 by rows
     rows: int  # mode 0 tiled: the output's rows
+    # mode 0, lattice 1: the samples on a lattice anchored to the ground (reuse.WorldReuse):
+    # a pixel's ray traced through the anchor camera's lattice point of class `lattice_c`
+    # nearest to the ground point the pixel's own ray meets (world_lattice_ray)
+    lattice: int
+    anchor_origin: wp.vec3d
+    anchor_inv_rot: wp.mat33d
+    anchor_k: wp.mat33d
+    anchor_rot: wp.mat33d
+    anchor_inv_k: wp.mat33d
+    lattice_c: wp.vec2d
 
 
 @wp.struct
@@ -1681,7 +1691,42 @@ def sub_ray(geo: Geo, sub_row: int, sub_col: int):
     uv = wp.vec3d(wp.float64(sub_col) + wp.float64(0.5), wp.float64(sub_row) + wp.float64(0.5),
                   wp.float64(1.0))  # fmt: skip
     ray = geo.rotation @ (geo.inv_k @ uv)
-    return ray / wp.length(ray)
+    ray = ray / wp.length(ray)
+    if geo.lattice == 1:
+        ray = world_lattice_ray(geo, ray)
+    return ray
+
+
+@wp.func
+def world_lattice_ray(geo: Geo, ray: wp.vec3d):
+    """The ray to the ground point of the anchored lattice nearest to where `ray` meets the
+    sphere: that point u in the anchor camera's image, floor(u - c) + 1/2 + c (c the class's
+    offset), traced from the anchor camera to the sphere, then seen from this camera; `ray`
+    itself where either ray misses the sphere."""
+    zero = wp.float64(0.0)
+    half = wp.float64(0.5)
+    b = wp.dot(ray, geo.origin)
+    disc = b * b - (wp.dot(geo.origin, geo.origin) - R64 * R64)
+    out = ray
+    if disc > zero:
+        t = -b - wp.sqrt(disc)
+        if t > zero:
+            x = geo.origin + t * ray
+            p = geo.anchor_k @ (geo.anchor_inv_rot @ (x - geo.anchor_origin))
+            if p[2] > zero:
+                ax = wp.floor(p[0] / p[2] - geo.lattice_c[0])
+                ay = wp.floor(p[1] / p[2] - geo.lattice_c[1])
+                uv2 = wp.vec3d(ax + half + geo.lattice_c[0], ay + half + geo.lattice_c[1],
+                               wp.float64(1.0))  # fmt: skip
+                r2 = geo.anchor_rot @ (geo.anchor_inv_k @ uv2)
+                r2 = r2 / wp.length(r2)
+                b2 = wp.dot(r2, geo.anchor_origin)
+                d2 = b2 * b2 - (wp.dot(geo.anchor_origin, geo.anchor_origin) - R64 * R64)
+                if d2 > zero:
+                    x2 = geo.anchor_origin + (-b2 - wp.sqrt(d2)) * r2
+                    v = x2 - geo.origin
+                    out = v / wp.length(v)
+    return out
 
 
 @wp.func
