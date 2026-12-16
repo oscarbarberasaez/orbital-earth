@@ -384,6 +384,7 @@ def test_a_change_of_light_is_productions_render_then_a_new_anchor(reanchor, cha
         assert (x <= p * (1 + 1e-6)).all(), (x, p)
 
 
+@pytest.mark.skipif(not HAS_WARP, reason="needs warp-lang")
 def test_the_light_cut_follows_the_sun_and_the_night_side():
     """The light's check alone (no render): the Sun's move a frame in the Earth's frame over
     SUN_SPAN_DEG / CLASSES (the hour), or the night side's emissions switched."""
