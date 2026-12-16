@@ -104,11 +104,11 @@ SCALED = True  # the resolve's tent in this frame's pixels (False: in the anchor
 # --- host geometry (float64) ------------------------------------------------------------------
 
 
-def camera_of(camera, stretch):
-    """(origin, axes, intrinsics) of `camera` in the rendering space (z stretched by
+def camera_of(camera, stretch, when=None):
+    """(origin, axes, intrinsics) of `camera` at `when` in the rendering space (z stretched by
     `stretch`): an image position x (pixel centres at + 1/2) has the ray axes K^-1 (x, 1)."""
     s = np.diag([1.0, 1.0, stretch])
-    position, rotation = camera.in_ecef(None)
+    position, rotation = camera.in_ecef(when)
     return (s @ np.asarray(position, float), s @ np.asarray(rotation, float),
             np.asarray(camera.K, float))  # fmt: skip
 
@@ -791,7 +791,7 @@ class WorldReuse:
         """The reuse's frame of `camera` at `when` (`hidden`: (H, W) of the pixels left out,
         render_behind's): None where production's render serves it, else (image, later)."""
         resized = self._size_check(camera)
-        cam = camera_of(camera, self.stretch)
+        cam = camera_of(camera, self.stretch, when)
         w, h = camera.width, camera.height
         move = 0.0 if self.last is None else jump_px(self.last, cam, w, h)
         lit = self._light(when, night)
