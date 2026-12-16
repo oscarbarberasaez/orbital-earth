@@ -36,11 +36,15 @@ stair steps. Blender runs the Blender example's --preset production (results and
 keep): EEVEE drawn off screen at 4 samples in the target's box, and the server's realtime Earth
 with the shot's 2 x 2 rays in every pixel and, with --tiles, the whole Earth in view at the
 tiles' resolution (--server-tiled-px 7168 within the preset's --server-vram 13; --server-vram
-given here wins); see docs/assets.md, Choosing a preset. The default shot with --tiles and a
-model of Jason-3 (9.7 m across its solar arrays), on an RTX 5080, Blender 5.3 on Windows and the
-server on the warp backend in WSL2, with no change of the tiled patch in its 1800 frames: ~36 ms
-a frame (the median of the 1800, in two runs), after the start of Blender and the server and
-before the encoding.
+given here wins); see docs/assets.md, Choosing a preset. The preset's reuse of the Earth's rays
+from frame to frame is left out (--server-reuse none, passed to Blender; --server-reuse world
+given here brings it back): this wide view, with the limb across it, makes it slower. The
+default shot with --tiles and a model of Jason-3 (9.7 m across its solar arrays), on an RTX
+5080, Blender 5.3 on Windows and the server on the warp backend in WSL2, with no change of the
+tiled patch in its 1800 frames: 32-35 ms a frame (the medians of four runs; 42-44 with
+--server-reuse world, its rays of 4 x 4 a pixel within 5 px of the Earth's edge costing more
+than it saves: docs/assets.md, Reuse), after the start of Blender and the server and before the
+encoding.
 
 Resumable: the steps are written once (steps.jsonl, with the shot's parameters in shot.json; a
 different shot in the same folder is refused), Blender runs with --resume (the steps whose
@@ -154,8 +158,8 @@ def git(*cmd):
 
 def blender_command(a, shot, out, steps_path):
     """Blender's command for the shot (its options `a`), resumed where it stopped: the Blender
-    example's --preset production, the shot's settings, and --server-vram and --server-handover
-    when given (they win)."""
+    example's --preset production, the shot's settings, --server-reuse (none by default: the
+    preset's reuse left out) and --server-vram and --server-handover when given (they win)."""
     command = [a.blender, "-b", "--factory-startup", "--python",
                str(ROOT / "examples" / "blender_render_target.py"), "--",
                "--output", str(out), "--steps", str(steps_path), "--resume",
@@ -170,6 +174,7 @@ def blender_command(a, shot, out, steps_path):
                "--environment-every", str(a.environment_every)]  # fmt: skip
     command += ["--server-vram", str(a.server_vram)] if a.server_vram is not None else []
     command += ["--server-handover", a.server_handover] if a.server_handover else []
+    command += ["--server-reuse", a.server_reuse]
     command += ["--tiles", a.tiles] if a.tiles else []
     command += [] if a.keep_raw else ["--drop-raw"]
     return command
@@ -199,6 +204,11 @@ def main():
                    "(default: the server's, prefetch; single holds one patch at a time, for "
                    "when the card's memory falls short: with --frames 24 the card's peak was "
                    "9.9 GB, the server 7.0 GB, for a pause at each change of patch)")
+    p.add_argument("--server-reuse", choices=("none", "world"), default="none",
+                   help="the Earth server's reuse of the rays from frame to frame, passed to "
+                   "Blender (it wins over the preset's world): none (the default), each frame "
+                   "its own 2 x 2 rays a pixel, 32-35 ms a frame in the default shot; world, "
+                   "--preset production's reuse, 42-44 (docs/assets.md, Reuse)")
     p.add_argument("--environment-every", type=float, default=1.0)
     p.add_argument("--crf", type=int, default=18, help="x264 quality (render_orbit's)")
     p.add_argument("--x264-preset", "--preset", dest="preset", default="medium",

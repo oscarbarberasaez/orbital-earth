@@ -188,6 +188,21 @@ parser.add_argument("--server-handover", choices=("prefetch", "single"), default
                     "the step that needs it (single, for when the card's memory falls short: about "
                     "3 GB less at the peak at 7168 px for a pause of 1.7-2.0 s at each change of "
                     "patch, the same Earth from run to run)")
+parser.add_argument("--server-reuse", choices=("none", "world"), default="none",
+                    help="the server's composed Earth from frame to frame (its warp backend): "
+                    "each frame its own --compose-supersample rays (none, the default), or the "
+                    "rays of the last 16 frames reused (world, --preset production's): one ray a "
+                    "pixel on a lattice anchored to the ground, each frame's own rays at the "
+                    "limb, the Earth's edge and the ground just uncovered, and each frame its own "
+                    "rays where the view jumps or the Earth fills little of it "
+                    "(orbital_earth.fast.reuse; docs/assets.md, Reuse)")
+parser.add_argument("--server-reanchor", choices=("spread", "whole"), default=None,
+                    help="how the lattice of --server-reuse world is anchored again (after a cut, "
+                    "or as the ground it holds drifts out of view): whole, in one frame of the "
+                    "full render (--preset production's: one ring of samples), or spread, two "
+                    "of its 16 classes a frame into a second ring, production's render "
+                    "meanwhile (the server's default without the preset; ~650 MiB more at 1920 "
+                    "x 1080). docs/assets.md, Reuse")
 parser.add_argument("--earth-quality", choices=("exact", "realtime"), default="exact",
                     help="the server's estimator of the Earth (its warp backend): exact, or "
                     "realtime (approximations, for video)")
@@ -242,15 +257,20 @@ PRESETS = {"iterate": {"engine": "eevee", "samples": 4, "render_box": True,
 # iterate's render with the Earth of results and videos to keep: 2 x 2 rays in every pixel (one
 # ray a pixel reads clouds finer than the pixel as they come: they flicker as the camera moves)
 # and the whole Earth in view from the tiles (a 31.5 deg patch: no change of resolution in sight);
-# the server's handover its default, prefetch (--server-handover single where the card is short)
+# the server's handover its default, prefetch (--server-handover single where the card is short);
+# the rays reused from frame to frame (--server-reuse world), the lattice anchored again in
+# one frame (--server-reanchor whole: one ring of samples, the card's memory beside an engine)
 PRESETS["production"] = dict(PRESETS["iterate"], compose_supersample=2,
                              compose_supersample_where="all", server_tiled_px=7168,
-                             server_vram=13.0)  # fmt: skip
+                             server_vram=13.0, server_reuse="world",
+                             server_reanchor="whole")  # fmt: skip
 parser.add_argument("--preset", choices=PRESETS, default="iterate",
                     help="iterate (the default, where to start: fast, approximate; EEVEE drawn "
                     "off screen, 4 samples, the target's box alone, the server's realtime "
                     "Earth); production (results and videos to keep: iterate's "
-                    "render with the composed Earth's --compose-supersample 2 in every pixel, "
+                    "render with the composed Earth's rays reused from frame to frame, "
+                    "--server-reuse world --server-reanchor whole, and --compose-supersample 2 "
+                    "where they are not, "
                     "the Earth stable from frame to frame, which needs --compose, and with "
                     "--tiles --server-tiled-px 7168 --server-vram 13, the whole Earth in view "
                     "at the tiles' resolution). Cycles at 128 samples with the exact Earth: "
@@ -264,9 +284,9 @@ if args.drop_raw and not args.compose:
     parser.error("--drop-raw keeps only the composed images: it needs --compose")
 if preset == "production" and not (args.compose and args.tiles):  # it runs all the same
     print("warning: --preset production is a composed Earth to keep: "
-          + ("without --compose there is no composed Earth (its 2 x 2 rays a pixel and its "
-             "whole-Earth patch do nothing): the frames are iterate's render, though with "
-             f"--globe the Earth server still starts with --server-vram {args.server_vram:g}"
+          + ("without --compose there is no composed Earth (its rays reused, its 2 x 2 rays "
+             "and its whole-Earth patch do nothing): the frames are iterate's render, though "
+             f"with --globe the Earth server still starts with --server-vram {args.server_vram:g}"
              if not args.compose else
              "without --tiles there is no tiled patch (--server-tiled-px "
              f"{args.server_tiled_px} and --server-handover {args.server_handover} do "
@@ -1366,7 +1386,9 @@ if args.globe:
                                tiles=args.tiles if args.compose else None,
                                quality=args.earth_quality,
                                tiled_px=args.server_tiled_px,
-                               handover=args.server_handover)  # fmt: skip
+                               handover=args.server_handover,
+                               reuse=args.server_reuse,
+                               reanchor=args.server_reanchor)  # fmt: skip
     maps = MapsAhead(server.environment_async)
     earth_light = EarthLightLoop(server.environment, args.output / "earthshine",
                                  args.environment_every, args.environment_width,
