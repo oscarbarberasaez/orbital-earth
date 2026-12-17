@@ -172,19 +172,27 @@ the engine rather than across WSL2:
 4. **Drop raw `.npy` when keeping only composed images.** Pass `--compose --drop-raw --tiles ...`
    (already default for Isaac Sim with `--compose`). Keep `--environment-raw` at its default (`True`)
    so environment maps travel as raw floats without synchronous `.hdr` round-trips.
+5. **Fused Warp camera look, air-table caching, and EEVEE half-float offscreen.** On CUDA with
+   `warp-lang`, `camera_look` and `meter` run fused Warp kernels (`orbital_earth.fast.look`)
+   instead of eager PyTorch passes (eliminating ~600 MB/frame of intermediate VRAM traffic on
+   Windows where Triton is unavailable), `FastRenderer` caches `air_table`/`glow_table` across
+   close orbital frames for 1× `realtime` renders (`iterate`) while keeping `WorldReuse`
+   (`production`) bit-exact, `Session.compose` composites in place without cloning the 25 MB
+   Earth buffer, and Blender EEVEE uses an `RGBA16F` offscreen target with SIMD alpha cropping
+   and 8-sample world-probe refreshes under `--drop-raw`.
 
-**Measured (native Windows server + SharedMemory + pipelining).** NVIDIA GeForce RTX 5080
-(16 GB), Windows 11, PyTorch 2.11+cu128, Warp 1.20.1, 1920 × 1080, 40° FOV, `--compose --drop-raw
---tiles` on the 15360 × 7680 global product and full tiled product (63 steady steps of `demo_steps`
-after 3 warm-up steps):
+**Measured (native Windows server + SharedMemory + pipelining + fused Warp look).** NVIDIA GeForce
+RTX 5080 (16 GB), Windows 11, PyTorch 2.11+cu128, Warp 1.20.1, 1920 × 1080, 40° FOV, `--compose
+--drop-raw --tiles` on the 15360 × 7680 global product and full tiled product (63 steady steps of
+`demo_steps` after 3 warm-up steps):
 
 | engine | `iterate` median / sustained | `iterate` p95 | `production` median / sustained | `production` p95 | vs WSL2 baseline (med / sust) |
 |---|---|---|---|---|---|
-| **MuJoCo** | **57.3 / 51.7 fps** (17.5 ms) | 25.9 ms | **32.1 / 30.0 fps** (31.2 ms) | 47.2 ms | +30% / +47% (`iterate`) · +26% / +36% (`production`) |
-| **Isaac Sim (RTX)** | **42.0 / 37.1 fps** (23.8 ms) | 47.6 ms | **24.3 / 21.2 fps** (41.1 ms) | 70.8 ms | +62% / +67% (`iterate`) · +16% / +20% (`production`) |
-| **Blender (EEVEE)** | **41.2 / 34.2 fps** (24.3 ms) | 53.3 ms | **28.9 / 22.8 fps** (34.6 ms) | 76.5 ms | +24% / +16% (`iterate`) · +31% / +11% (`production`) |
+| **MuJoCo** | **69.0 / 60.9 fps** (14.5 ms) | 23.1 ms | **35.7 / 33.5 fps** (28.0 ms) | 40.7 ms | +56% / +73% (`iterate`) · +41% / +52% (`production`) |
+| **Blender (EEVEE)** | **48.0 / 37.3 fps** (20.8 ms) | 44.9 ms | **31.3 / 27.8 fps** (31.9 ms) | 58.4 ms | +44% / +26% (`iterate`) · +42% / +35% (`production`) |
+| **Isaac Sim (RTX)** | **44.4 / 39.4 fps** (22.5 ms) | 43.7 ms | **27.1 / 23.1 fps** (36.9 ms) | 52.9 ms | +71% / +77% (`iterate`) · +29% / +30% (`production`) |
 
-*(In Isaac Sim `iterate`, passing `--subframes 1` reaches **50.3 / 42.9 fps**; in Blender `iterate`,
+*(In Isaac Sim `iterate`, passing `--subframes 1` pushes past 50 fps; in Blender `iterate`,
 keeping `--render-scale 1.0` is faster than `0.5` on an RTX 5080 because CPU bicubic upscaling
 adds more time than EEVEE saves on the cropped target box.)*
 
