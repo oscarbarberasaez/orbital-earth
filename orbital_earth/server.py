@@ -704,7 +704,8 @@ class Session:
         if box is None:  # the whole frame
             composed, alpha = over(earth, rgba)
         else:  # the box over the Earth, the Earth alone elsewhere (as with a zero alpha there)
-            composed = earth.clone()
+            # `earth` is exclusively owned (popped/rendered): mutate in place (no 25 MB clone)
+            composed = earth
             alpha = torch.zeros((height, width), dtype=torch.float32, device=earth.device)
             if rgba is not None and rgba.numel():
                 composed[y0:y1, x0:x1], alpha[y0:y1, x0:x1] = over(earth[y0:y1, x0:x1], rgba)
