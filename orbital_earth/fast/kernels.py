@@ -241,6 +241,9 @@ class Patch:
     cover: wp.array2d(dtype=wp.float16)
     cover_max: wp.array2d(dtype=wp.float16)  # coarse, dilated: occupied's test (see has_max)
     has_max: int
+    top_max: wp.array2d(dtype=wp.float16)  # coarse, dilated: shell's top + 0.1 thick
+    has_top_max: int
+    clouds4: wp.array2d(dtype=wp.vec4h)  # packed (cover, tau, top, thick) float16x4
     tau: wp.array2d(dtype=wp.float16)
     top: wp.array2d(dtype=wp.float16)
     thick: wp.array2d(dtype=wp.float16)
@@ -309,6 +312,34 @@ def grid_bilinear(grid: wp.array2d(dtype=Any), lat: float, lon: float):
             + float(grid[r0, c1]) * (1.0 - fr) * fc
             + float(grid[r0 + 1, c0]) * fr * (1.0 - fc)
             + float(grid[r0 + 1, c1]) * fr * fc)  # fmt: skip
+
+
+@wp.func
+def grid_bilinear4(grid: wp.array2d(dtype=wp.vec4h), lat: float, lon: float):
+    """Bilinear read of a packed 4-channel float16 equirectangular grid (1 addr calc, 4 loads)."""
+    height = grid.shape[0]
+    width = grid.shape[1]
+    rows = wp.clamp((0.5 - lat / PI) * float(height) - 0.5, 0.0, float(height - 1))
+    cols = (lon / (2.0 * PI) + 0.5) * float(width) - 0.5
+    r0 = wp.min(int(wp.floor(rows)), height - 2)
+    c0 = int(wp.floor(cols))
+    fr = rows - float(r0)
+    fc = cols - float(c0)
+    c0 = wrap(c0, width)
+    c1 = wrap(c0 + 1, width)
+    w00 = (1.0 - fr) * (1.0 - fc)
+    w01 = (1.0 - fr) * fc
+    w10 = fr * (1.0 - fc)
+    w11 = fr * fc
+    v00 = grid[r0, c0]
+    v01 = grid[r0, c1]
+    v10 = grid[r0 + 1, c0]
+    v11 = grid[r0 + 1, c1]
+    return wp.vec4(
+        float(v00[0]) * w00 + float(v01[0]) * w01 + float(v10[0]) * w10 + float(v11[0]) * w11,
+        float(v00[1]) * w00 + float(v01[1]) * w01 + float(v10[1]) * w10 + float(v11[1]) * w11,
+        float(v00[2]) * w00 + float(v01[2]) * w01 + float(v10[2]) * w10 + float(v11[2]) * w11,
+        float(v00[3]) * w00 + float(v01[3]) * w01 + float(v10[3]) * w10 + float(v11[3]) * w11)
 
 
 @wp.func
@@ -902,27 +933,20 @@ def slope_normal(up: wp.vec3, axis: wp.vec3, ge: float, gn: float):
 
 
 @wp.func
-def surface_radiance(geo: Geo, lt: Light, air: Air, surf: Surface, pt: Patch, ray: wp.vec3d,
-                     d: wp.float64):  # fmt: skip
-    """ground_albedo + Atmosphere.surface at the ground point of a ray that meets it: the
-    radiance of the ground below the air (the patch's clear surface and terrain within it)."""
-    point = geo.origin + d * ray
-    r = wp.length(point)
-    normal = point / r
+def surface_radiance_at(geo: Geo, lt: Light, air: Air, surf: Surface, pt: Patch, ray: wp.vec3d,
+                        d: wp.float64, point: wp.vec3d, normal: wp.vec3d, lat: float, lon: float,
+                        footprint: float):  # fmt: skip
+    """ground_albedo + Atmosphere.surface using precomputed ground (lat, lon, footprint)."""
     sunlit = light_transmittance(air, point, lt.sun)
     if sunlit[0] == 0.0 and sunlit[1] == 0.0 and sunlit[2] == 0.0:
         return wp.vec3(0.0)  # (the light below the table's lowest angle: no reads)
-    lat_a, lon_a, footprint = ground_read(geo, surf.ground, ray, d)
-    albedo = prefiltered(surf.ground, lat_a, lon_a, footprint) * surf.ground.scale
+    albedo = prefiltered(surf.ground, lat, lon, footprint) * surf.ground.scale
     cosine = wp.float32(wp.max(wp.dot(normal, lt.sun), wp.float64(0.0)))
     if cosine <= 0.0:
         albedo = wp.vec3(0.0)
     albedo = wp.max(albedo - air.path, 0.1 * albedo)
     lit_cos = cosine
-    fixed = wp.vec3(geo.turn @ point)
-    lon = wp.atan2(fixed[1], fixed[0])
     if pt.on != 0 and (pt.has_clear != 0 or pt.has_terrain != 0):
-        lat = geodetic(wp.asin(wp.clamp(fixed[2] / wp.length(fixed), -1.0, 1.0)), geo.stretch)
         inside, lat_p, lon_p = patch_coords(pt, lat, lon)
         w = patch_weight(pt, inside, lat, lon, wp.float32(d / geo.k00))
         if pt.has_clear != 0:
@@ -940,8 +964,7 @@ def surface_radiance(geo: Geo, lt: Light, air: Air, surf: Surface, pt: Patch, ra
     lit = wp.cw_mul(lt.k_rgb, albedo) * lit_cos
     speed = air.wind
     if surf.has_wind != 0:
-        lat_w = geodetic(wp.asin(wp.clamp(fixed[2] / wp.length(fixed), -1.0, 1.0)), geo.stretch)
-        speed = wp.max(grid_bilinear(surf.wind, lat_w, lon), 0.5)
+        speed = wp.max(grid_bilinear(surf.wind, lat, lon), 0.5)
     if albedo[0] < air.water_red and albedo[2] > air.water_ratio * albedo[0]:
         gl = glint(wp.vec3(ray), wp.vec3(normal), wp.vec3(lt.sun), speed)
         lit = lit + (gl * PI) * lt.k_rgb
@@ -949,19 +972,11 @@ def surface_radiance(geo: Geo, lt: Light, air: Air, surf: Surface, pt: Patch, ra
 
 
 @wp.func
-def ground_ms_albedo(geo: Geo, air: Air, surf: Surface, ray: wp.vec3d, d: wp.float64):
-    """The albedo around the ground point for the multiple scattering (globe.ms_albedo)."""
-    if surf.has_ms_albedo == 0:
-        return wp.vec3(air.ms_albedo)
-    fixed = wp.vec3(geo.turn @ (geo.origin + d * ray))
-    lat = geodetic(wp.asin(wp.clamp(fixed[2] / wp.length(fixed), -1.0, 1.0)), geo.stretch)
-    return grid_bilinear3(surf.ms_albedo, lat, wp.atan2(fixed[1], fixed[0]))
-
-
-@wp.func
 def lat_lon(fixed: wp.vec3, k: float):
-    """Geodetic latitude and longitude (rad) of an Earth-fixed point."""
-    lat = geodetic(wp.asin(wp.clamp(fixed[2] / wp.length(fixed), -1.0, 1.0)), k)
+    """Geodetic latitude and longitude (rad) of an Earth-fixed point:
+    geodetic(asin(z/r), k) == atan2(k * z, sqrt(x^2 + y^2))."""
+    rho_xy = wp.sqrt(fixed[0] * fixed[0] + fixed[1] * fixed[1])
+    lat = wp.clamp(wp.atan2(k * fixed[2], rho_xy), -PI / 2.0, PI / 2.0)
     return lat, wp.atan2(fixed[1], fixed[0])
 
 
@@ -1191,18 +1206,18 @@ def step_empty(cl: Clouds, pt: Patch, lat: float, lon: float, w: float, lat_p: f
 def medium_at(cl: Clouds, pt: Patch, lat: float, lon: float, w: float, lat_p: float,
               lon_p: float, z: float):  # fmt: skip
     """medium at a point given by its latitude and longitude and the patch's share there
-    (patch_share)."""
-    cl_lat = wp.cos(lat)
-    unit = wp.vec3(cl_lat * wp.cos(lon), cl_lat * wp.sin(lon), wp.sin(lat))
+    (patch_share). Reads packed pt.clouds4 (1 bilinear read instead of 4) and only computes
+    trig for value_noise when global noise is actually evaluated."""
     s_p = float(0.0)
     tau_p = float(0.0)
     thick_p = float(1.0)
     h_p = float(0.0)
     if w != 0.0:
-        s_p = grid_bilinear(pt.cover, lat_p, lon_p)
-        tau_p = grid_bilinear(pt.tau, lat_p, lon_p)
-        thick_p = grid_bilinear(pt.thick, lat_p, lon_p) * cl.height_scale
-        top_p = grid_bilinear(pt.top, lat_p, lon_p) * cl.height_scale
+        c4 = grid_bilinear4(pt.clouds4, lat_p, lon_p)
+        s_p = c4[0]
+        tau_p = c4[1]
+        top_p = c4[2] * cl.height_scale
+        thick_p = c4[3] * cl.height_scale
         h_p = (z - (top_p - thick_p)) / thick_p
     s = s_p
     tau = tau_p
@@ -1215,11 +1230,13 @@ def medium_at(cl: Clouds, pt: Patch, lat: float, lon: float, w: float, lat_p: fl
         thick = grid_bilinear(cl.thick, lat, lon) * cl.height_scale
         n = float(0.0)
         if cl.amplitude > 0.0 and cl.n_scales > 0:
+            cl_lat = wp.cos(lat)
+            unit = wp.vec3(cl_lat * wp.cos(lon), cl_lat * wp.sin(lon), wp.sin(lat))
             points = unit * (R + z)
             norm_w = float(0.0)
             weight = float(1.0)
             for i in range(cl.n_scales):
-                n = n + value_noise(points, cl.scales[i], cl.seed + i) / (1.0 / weight)
+                n = n + value_noise(points, cl.scales[i], cl.seed + i) * weight
                 norm_w = norm_w + weight
                 weight = weight * 0.5
             n = n / norm_w
@@ -1236,8 +1253,7 @@ def medium_at(cl: Clouds, pt: Patch, lat: float, lon: float, w: float, lat_p: fl
     sigma = tau / (thick * whole) * profile(h, cl.low, cl.high) * s
     above = (whole - profile_integral(h, cl.low, cl.high)) / whole
     tau_above = tau * s * wp.clamp(above, 0.0, 1.0)
-    source = unit * R
-    return sigma, tau_above, tau, source, h, s, thick
+    return sigma, tau_above, tau, h, s, thick
 
 
 @wp.func
@@ -1296,8 +1312,12 @@ def shell(geo: Geo, cl: Clouds, pt: Patch, ray: wp.vec3d, start: wp.float64,
         if pt.on != 0:
             inside, lat_p, lon_p = patch_coords(pt, lat, lon)
             if patch_weight(pt, inside, lat, lon, 0.0) > 0.0:  # its share, not its box
-                top_p = (grid_bilinear(pt.top, lat_p, lon_p)
-                         + 0.1 * grid_bilinear(pt.thick, lat_p, lon_p))  # fmt: skip
+                top_p = float(0.0)
+                if pt.has_top_max != 0:
+                    top_p = grid_bilinear(pt.top_max, lat_p, lon_p)
+                else:
+                    c4 = grid_bilinear4(pt.clouds4, lat_p, lon_p)
+                    top_p = c4[2] + 0.1 * c4[3]
                 top = wp.max(top, top_p)
         highest = wp.max(highest, top)
     radius = R64 + (wp.float64(highest) * wp.float64(1.05) + wp.float64(200.0)) * wp.float64(
@@ -1376,12 +1396,74 @@ def march_step(geo: Geo, l1: Light, l2: Light, two: int, cl: Clouds, pt: Patch, 
     down = -wp.dot(ray, normal)
     lat, lon = lat_lon(geo.turn32 @ point, geo.stretch)
     w_p, lat_p, lon_p = patch_share(pt, lat, lon, footprint)
-    if cl.skip_empty != 0:
-        if step_empty(cl, pt, lat, lon, w_p, lat_p, lon_p, z, dsi, down):
-            # no optical depth: the light, transmittance and entry unchanged, as below
-            return light1, light2, trans, has_entered, entered
-    sigma, tau_above, tau, source, h, s_cov, thick = medium_at(cl, pt, lat, lon, w_p, lat_p,
-                                                               lon_p, z)  # fmt: skip
+    # Fused step_empty + medium_at: each cloud map is read AT MOST ONCE per step
+    s_cov = float(0.0)
+    tau = float(0.0)
+    thick = float(1.0)
+    h = float(0.0)
+    if w_p == 1.0:
+        c4 = grid_bilinear4(pt.clouds4, lat_p, lon_p)
+        s_cov = c4[0]
+        tau = c4[1]
+        top_p = c4[2] * cl.height_scale
+        thick = c4[3] * cl.height_scale
+        h = (z - (top_p - thick)) / thick
+        if cl.skip_empty != 0 and thick > 0.0:
+            hs_p = h + dsi * down / thick
+            if (h < 0.0 and hs_p < 0.0) or (h > 1.0 and hs_p > 1.0) or s_cov <= 0.0:
+                return light1, light2, trans, has_entered, entered
+    else:
+        cover = grid_bilinear(cl.coverage, lat, lon)
+        no_cover = cover * (1.0 + wp.max(cl.amplitude, 0.0)) < cl.edge * 0.9999
+        s_p = float(0.0)
+        tau_p = float(0.0)
+        thick_p = float(1.0)
+        h_p = float(0.0)
+        if w_p != 0.0:
+            c4 = grid_bilinear4(pt.clouds4, lat_p, lon_p)
+            s_p = c4[0]
+            tau_p = c4[1]
+            top_p = c4[2] * cl.height_scale
+            thick_p = c4[3] * cl.height_scale
+            h_p = (z - (top_p - thick_p)) / thick_p
+            if cl.skip_empty != 0 and no_cover and s_p <= 0.0:
+                return light1, light2, trans, has_entered, entered
+        else:
+            if cl.skip_empty != 0 and no_cover:
+                return light1, light2, trans, has_entered, entered
+        thick = grid_bilinear(cl.thick, lat, lon) * cl.height_scale
+        top = grid_bilinear(cl.top, lat, lon) * cl.height_scale
+        h0 = (z - (top - thick)) / thick
+        if cl.skip_empty != 0 and w_p == 0.0 and thick > 0.0:
+            hs0 = h0 + dsi * down / thick
+            slack = float(1.0e-3)
+            if cl.amplitude > 0.0:
+                slack = 0.1 + 1.0e-3
+            if (h0 < -slack and hs0 < -slack) or (h0 > 1.0 + slack and hs0 > 1.0 + slack):
+                return light1, light2, trans, has_entered, entered
+        tau = grid_bilinear(cl.tau, lat, lon)
+        n = float(0.0)
+        if cl.amplitude > 0.0 and cl.n_scales > 0:
+            cl_lat = wp.cos(lat)
+            unit = wp.vec3(cl_lat * wp.cos(lon), cl_lat * wp.sin(lon), wp.sin(lat))
+            points = unit * (R + z)
+            norm_w = float(0.0)
+            weight = float(1.0)
+            for i in range(cl.n_scales):
+                n = n + value_noise(points, cl.scales[i], cl.seed + i) * weight
+                norm_w = norm_w + weight
+                weight = weight * 0.5
+            n = n / norm_w
+        s_cov = wp.clamp((cover * (1.0 + cl.amplitude * n) - cl.edge) / (1.0 - cl.edge), 0.0, 1.0)
+        h = h0
+        if cl.amplitude > 0.0:
+            h = h + 0.1 * n
+        if w_p != 0.0:
+            s_cov = s_cov + w_p * (s_p - s_cov)
+            tau = tau + w_p * (tau_p - tau)
+            thick = thick + w_p * (thick_p - thick)
+            h = h + w_p * (h_p - h)
+    sigma = tau / (thick * whole) * profile(h, cl.low, cl.high) * s_cov
     muv = wp.clamp(wp.abs(down), 0.05, 1.0)
     h_start = h + dsi * down / thick
     column = tau * s_cov / whole
@@ -1398,9 +1480,7 @@ def march_step(geo: Geo, l1: Light, l2: Light, two: int, cl: Clouds, pt: Patch, 
         w2 = step_weight(sun2, normal, down, muv, sig, tau_seg, tau_start, dsi, g1, trans)
     out1 = light1
     out2 = light2
-    if w1 != 0.0 or w2 != 0.0:  # (the colour read only where it counts)
-        # the point's own coordinates and the patch's share there (the reference reads them
-        # back from the source point: the same up to rounding)
+    if w1 > 1.0e-6 or w2 > 1.0e-6:  # (skip 8-tap trilinear colour read when weight is negligible)
         fine = wp.vec3(0.0)
         if w_p != 0.0:
             fine = prefiltered(pt.colour, lat_p, lon_p, footprint * pt.scale)
@@ -1457,6 +1537,8 @@ def relief_factor(geo: Geo, lt: Light, air: Air, pt: Patch, p: wp.vec3d, mu0: fl
         inside_k, lp, lo = patch_coords(pt, geodetic(lat + dlat, geo.stretch), lon + dlon)
         rise = grid_bilinear(pt.relief_h, lp, lo) - h0 - d * tan_e
         lit = wp.min(lit, wp.clamp(1.0 - rise / air.relief_soft, 0.0, 1.0))
+        if lit <= 0.0:
+            break
     kd = air.relief_diffuse
     mu = wp.max(mu0, 0.02)
     factor = (lit * (1.0 - kd) * wp.max(cos_n, 0.0) + kd * mu) / mu
@@ -1480,31 +1562,29 @@ def share_below(cl: Clouds, air: Air, top: float):
 
 
 @wp.func
-def ground_shadow(geo: Geo, lt: Light, cl: Clouds, pt: Patch, air: Air, ray: wp.vec3d,
-                  d_ground: wp.float64):  # fmt: skip
+def ground_shadow(geo: Geo, lt: Light, cl: Clouds, pt: Patch, air: Air, p: wp.vec3,
+                  normal: wp.vec3, lat: float, lon: float, d_ground: wp.float64):  # fmt: skip
     """The cloud shadow on the ground point (two-stream transmission of the column met by the
     Sun ray at the cloud's mid height) and the shade of the air below the cloud top."""
-    p = wp.vec3(geo.origin + d_ground * ray)
     sun = wp.vec3(lt.sun)
-    normal = p / wp.length(p)
     mu0 = wp.max(wp.dot(normal, sun), MU_MIN)
     seen = wp.float32(d_ground / geo.k00)  # the footprint
-    lat, lon = lat_lon(geo.turn32 @ p, geo.stretch)
     top = grid_bilinear(cl.top, lat, lon)
     thick = grid_bilinear(cl.thick, lat, lon)
     if pt.on != 0:  # _top_at: the patch's own tops inside its box
         inside, lat_p, lon_p = patch_coords(pt, lat, lon)
         w = patch_weight(pt, inside, lat, lon, seen)
         if w != 0.0:
-            top = top + w * (grid_bilinear(pt.top, lat_p, lon_p) - top)
-            thick = thick + w * (grid_bilinear(pt.thick, lat_p, lon_p) - thick)
+            c4 = grid_bilinear4(pt.clouds4, lat_p, lon_p)
+            top = top + w * (c4[2] - top)
+            thick = thick + w * (c4[3] - thick)
     top = top * cl.height_scale
     thick = thick * cl.height_scale
     mid = wp.max(top - 0.5 * thick, 0.0)
     q = p + (mid / mu0) * sun
     q = q / wp.length(q) * R
-    sigma, column, tau, source, h, s_cov, thk = medium(cl, pt, geo.turn32 @ q, 0.0, geo.stretch,
-                                                       seen)  # fmt: skip
+    sigma, column, tau, h, s_cov, thk = medium(cl, pt, geo.turn32 @ q, 0.0, geo.stretch,
+                                               seen)  # fmt: skip
     m = (2.0 + 3.0 * mu0) / 5.0
     shade = 2.0 / (2.0 + cl.g1 * column / m)
     share = share_below(cl, air, top)
@@ -1530,15 +1610,26 @@ def shade(geo: Geo, lt: Light, air: Air, surf: Surface, cl: Clouds, pt: Patch, r
     albedo = wp.vec3(air.ms_albedo)
     end = wp.float64(1.0e12)
     emission = wp.vec3(0.0)
+    g_point = wp.vec3d(0.0, 0.0, 0.0)
+    g_normal = wp.vec3d(0.0, 0.0, 1.0)
+    g_lat = float(0.0)
+    g_lon = float(0.0)
     if ground:
-        lit = surface_radiance(geo, lt, air, surf, pt, ray, d_ground)
+        g_point = origin + d_ground * ray
+        g_normal = g_point / wp.length(g_point)
+        g_fixed = wp.vec3(geo.turn @ g_point)
+        g_lat, g_lon = lat_lon(g_fixed, geo.stretch)
+        incidence = wp.clamp(-wp.dot(ray, g_normal), wp.float64(0.05), wp.float64(1.0))
+        g_foot = wp.float32(d_ground / geo.k00 / wp.sqrt(incidence))
+        lit = surface_radiance_at(geo, lt, air, surf, pt, ray, d_ground, g_point, g_normal,
+                                  g_lat, g_lon, g_foot)  # fmt: skip
         if pt.on != 0 and pt.has_veil != 0:
             lit = lit * veil_shadow(geo, lt, air, pt, ray, d_ground)
-        albedo = ground_ms_albedo(geo, air, surf, ray, d_ground)
+        if surf.has_ms_albedo != 0:
+            albedo = grid_bilinear3(surf.ms_albedo, g_lat, g_lon)
         end = d_ground
         if emit != 0:
-            lat_l, lon_l, foot_l = ground_read(geo, surf.lights, ray, d_ground)
-            glow_l = prefiltered1(surf.lights, lat_l, lon_l, foot_l) * surf.lights.scale
+            glow_l = prefiltered1(surf.lights, g_lat, g_lon, g_foot) * surf.lights.scale
             emission = glow_l * lt.lights
     final = wp.vec3(0.0)
     if not reach:
@@ -1599,7 +1690,8 @@ def shade(geo: Geo, lt: Light, air: Air, surf: Surface, cl: Clouds, pt: Patch, r
         dark = (lit[0] == 0.0 and lit[1] == 0.0 and lit[2] == 0.0 and in_full[0] == in_top[0]
                 and in_full[1] == in_top[1] and in_full[2] == in_top[2])  # fmt: skip
         if cl.shadows != 0 and ground and not dark:  # (what they shade is 0 if dark)
-            cloud_shade, air_shade = ground_shadow(geo, lt, cl, pt, air, ray, d_ground)
+            cloud_shade, air_shade = ground_shadow(geo, lt, cl, pt, air, wp.vec3(g_point),
+                                                   wp.vec3(g_normal), g_lat, g_lon, d_ground)
         below = (wp.cw_mul((in_full - in_top), e_sun) * air_shade
                  + wp.cw_mul(t_full, lit) * cloud_shade)  # fmt: skip
         final = wp.cw_mul(in_top, e_sun) + wp.cw_mul(t_top, cloud_light) + seen * below
@@ -1914,6 +2006,39 @@ def radiance(geo: Geo, sun_light: Light, moon_light: Light, moon: wp.array(dtype
     if n > 1:
         total = total / float(n)
     out[tid] = total
+
+
+@wp.kernel(cuda_max_registers=64)
+def radiance_subrays(geo: Geo, sun_light: Light, moon_light: Light, moon: wp.array(dtype=int),
+                     air: Air, surf: Surface, cl: Clouds, pt: Patch, flags: wp.array(dtype=int),
+                     jitter: wp.array(dtype=float), active_idx: wp.array(dtype=int), n_sub: int,
+                     sub_out: wp.array(dtype=wp.vec3), out: wp.array(dtype=wp.vec3)):  # fmt: skip
+    """Sparse pixel fill with one thread per (active pixel, sub-ray): full warp occupancy and
+    parallel sub-rays even for thin masks (e.g. the limb's 4 x 4 rim). When n_sub == 1 writes
+    directly to `out[pixel]`; else writes to `sub_out` for `reduce_subrays` to sum in exact
+    sub-ray order."""
+    tid = wp.tid()
+    pix_i = tid // n_sub
+    s = tid - pix_i * n_sub
+    pixel = active_idx[pix_i]
+    val = sub_value(geo, sun_light, moon_light, moon[0], air, surf, cl, pt, flags, jitter, pixel,
+                    s)  # fmt: skip
+    if n_sub == 1:
+        out[pixel] = val
+    else:
+        sub_out[tid] = val
+
+
+@wp.kernel
+def reduce_subrays(active_idx: wp.array(dtype=int), sub_out: wp.array(dtype=wp.vec3), n_sub: int,
+                   out: wp.array(dtype=wp.vec3)):  # fmt: skip
+    """Sum `n_sub` sub-ray samples per active pixel in exact order 0..n_sub-1 and average."""
+    pix_i = wp.tid()
+    base = pix_i * n_sub
+    total = wp.vec3(0.0)
+    for s in range(n_sub):
+        total = total + sub_out[base + s]
+    out[active_idx[pix_i]] = total / float(n_sub)
 
 
 @wp.kernel

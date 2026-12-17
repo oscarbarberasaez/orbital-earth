@@ -12,3 +12,4 @@ __pycache__/
 *.npy
 *.npz
 *.elf
+LOCAL_SETUP.md

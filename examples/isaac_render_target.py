@@ -55,6 +55,7 @@ import argparse
 import itertools
 import math
 import sys
+from collections import deque
 from pathlib import Path
 
 import numpy as np
@@ -164,7 +165,8 @@ parser.add_argument("--globe", help="orbital-earth's global product, as the serv
                     "the Earth's light made in the loop (without it, no earthshine)")
 parser.add_argument("--tiles", help="a tiled product, as the server sees it (for --compose)")
 parser.add_argument("--server-python", default="python3",
-                    help="the Python that runs `orbital-earth serve` (in WSL on Windows)")
+                    help="the Python that runs `orbital-earth serve` (Windows path runs natively "
+                    "with SharedMemory; POSIX path runs through WSL on Windows)")
 parser.add_argument("--server-vram", type=float, default=8.0,
                     help="the GPU memory the server may take (GB): the rest stays the engine's "
                     "(without a bound it takes what is free and the engine falls back slowly)")
@@ -222,6 +224,9 @@ parser.add_argument("--compose-png", action="store_true",
                     "~20 ms at 1080p, then on every step's time); by default the server writes "
                     "it behind the answer (complete when it appears; all of them before the "
                     "run ends)")
+parser.add_argument("--pipeline", action=argparse.BooleanOptionalAction, default=None,
+                    help="overlap the server's compose of step N with Isaac Sim's render of "
+                    "step N+1 (1-frame pipeline; default: on in batch mode, off with --steps -)")
 parser.add_argument("--drop-raw", action=argparse.BooleanOptionalAction, default=None,
                     help="with --compose: no raw RGBA (.npy), run.json's entries alone and the "
                     "composed images (a video's frames); each step is answered without waiting "
@@ -676,15 +681,16 @@ def brightest_face(radiance):
     Earth or the horizon: (1 / pi) max over FACES of the integral of L max(0, n.d) dOmega (the
     weights of a map's size kept: one product a map)."""
     h, w = radiance.shape[:2]
-    weights = _face_weights.get((h, w))
-    if weights is None:
+    wt = _face_weights.get((h, w))
+    if wt is None:
         dirs = latlong_directions(w)
         el = np.arcsin(np.clip(dirs[..., 2], -1, 1))
         d_omega = (np.pi / h) * (2 * np.pi / w) * np.cos(el)
         weights = np.clip(dirs.reshape(-1, 3) @ FACES.T, 0, None) * (d_omega.reshape(-1, 1)
                                                                      / np.pi)  # fmt: skip
-        _face_weights[(h, w)] = weights
-    return float((weights.T @ radiance.reshape(-1, 3).astype(np.float64)).max())
+        wt = np.ascontiguousarray(weights.T, dtype=np.float32)
+        _face_weights[(h, w)] = wt
+    return float((wt @ np.ascontiguousarray(radiance.reshape(-1, 3), dtype=np.float32)).max())
 
 
 server, earth_light, dome_rgb = None, None, None
@@ -705,18 +711,37 @@ if args.globe:
     def dome_light(path, radiance):
         """A map as the dome's texture (its path) and the light of the brightest face it
         gives in this light's units; made in a thread as the map arrives (EarthLightLoop)."""
+        path = Path(path)
         if radiance is None:  # OpenCV's reader: read_hdr's floats in 1/5 of the time
             radiance = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)[..., ::-1]
-        else:  # the floats came in the answer, the file (the texture) is written behind it
-            deadline = time.perf_counter() + 30.0
-            while not Path(path).exists():  # written under another name, then renamed
-                if time.perf_counter() > deadline:
-                    raise RuntimeError(f"the server did not write {path}")
-                time.sleep(0.002)
-        return str(Path(path).resolve()), brightest_face(radiance * dome_rgb.astype(np.float32))
+        elif not path.exists():
+            # Write directly on local NTFS instead of waiting for WSL /mnt/c behind PNG backlog
+            path.parent.mkdir(parents=True, exist_ok=True)
+            part = path.with_name(path.name + ".part" + path.suffix)
+            cv2.imwrite(str(part), np.ascontiguousarray(radiance[..., ::-1], np.float32))
+            os.replace(part, path)
+        return str(path.resolve()), brightest_face(radiance * dome_rgb.astype(np.float32))
+
+    def env_start(frame, utc, width, out, raw=False):
+        """Ask the server for raw floats without waiting for WSL /mnt/c .hdr writes; dome_light
+        writes the .hdr locally on NTFS in ~2-3 ms."""
+        if raw and server.protocol >= 2:
+            pending = server.environment_async(frame, utc, width, None, raw=True)
+            out_str = str(out)
+
+            class LocalPending:
+                def result(self):
+                    pending.result()
+                    return out_str
+
+                def on_ready(self, fn):
+                    pending.on_ready(lambda _p, rad: fn(out_str, rad))
+
+            return LocalPending()
+        return server.environment_async(frame, utc, width, out, raw=raw)
 
     earth_light = EarthLightLoop(server.environment, textures, args.environment_every,
-                                 args.environment_width, start=server.environment_async,
+                                 args.environment_width, start=env_start,
                                  prepare=dome_light, raw=args.environment_raw)  # fmt: skip
     errors.closers.append(earth_light.close)
 
@@ -937,6 +962,130 @@ errors.closers.append(files.shutdown)
 # the first step's map is the check's, already on the dome
 earth_peak, map_path, last = (peak0, first_map, None) if earth_light else (0.0, None, None)
 shown = None  # the last frame taken: its alpha box, camera and poses
+pipeline = (args.steps != "-") if args.pipeline is None else args.pipeline
+pipeline = bool(pipeline and args.compose and server)
+kit_pipe = bool(pipeline and args.capture == "direct" and latency > 0)
+in_flight = None
+last_done = None
+
+
+def finish_in_flight():
+    global in_flight, last_done
+    if in_flight is None:
+        return
+    (pending, ans, tms, writ, sname, log_line, st0, st1, st2, st3, st_send,
+     box_p, new_p, ret_p) = in_flight
+    in_flight = None
+    tw0 = time.perf_counter()
+    composed = pending.result()
+    tw1 = time.perf_counter()
+    ans["composed"] = composed["out"]
+    if args.timing:
+        tms["server"] = composed.get("profile")
+    if not args.drop_raw:
+        writ.result()
+        writer.wait(sname)
+    tw2 = time.perf_counter()
+    if args.timing:
+        ref = last_done if last_done is not None else st0
+        tms.update(lights=1e3 * (st1 - st0), frame=1e3 * (st2 - st1), files=1e3 * (st3 - st2),
+                   compose=1e3 * ((st_send - st3) + (tw1 - tw0)),
+                   files_wait=1e3 * (tw2 - tw1), step=1e3 * (tw2 - ref),
+                   bbox=list(box_p), new_map=bool(new_p), retakes=ret_p)  # fmt: skip
+        ans["timing"] = {k: round(v, 2) if isinstance(v, float) else v
+                         for k, v in tms.items()}  # fmt: skip
+    last_done = tw2
+    reply(stream=_replies, **ans)
+    print(log_line, flush=True)
+
+
+def _request_earth(st, stg):
+    return server.earth(st.world_from_camera, K, args.width, args.height, stg,
+                        st.utc, scale=args.compose_scale,
+                        supersample=args.compose_supersample,
+                        supersample_where=args.compose_supersample_where)  # fmt: skip
+
+
+rtx_queue = deque()
+kit_u = 0
+kit_app = omni.kit.app.get_app() if kit_pipe else None
+
+
+def emit_rtx_frame(rec, rgba):
+    """Consume a settled HdrColor buffer from Kit's latency ring and submit compose_async."""
+    global in_flight, last
+    t_got = time.perf_counter()
+    st, stg, whn, pos, shn, gn, ep, mp, nw, st0, st1, frame_ms = (
+        rec["step"], rec["stage"], rec["when"], rec["poses"], rec["shine"], rec["gain"],
+        rec["earth_peak"], rec["map_path"], rec["new"], rec["t0"], rec["t1"], rec["frame_ms"],
+    )
+    prev_err_name = errors.name
+    errors.name = st.name
+    try:
+        box = frame_box(rgba)
+        x0, y0, x1, y1 = box
+        part = on_cpu(rgba[y0:y1, x0:x1])
+        whole = None if args.drop_raw else rgba if isinstance(rgba, np.ndarray) else rgba.clone()
+        writ = files.submit(
+            lambda frame_rgba, **entry: writer.add(
+                rgba=on_cpu(frame_rgba) if frame_rgba is not None else None, **entry),
+            whole, name=st.name, utc=st.utc, world_from_camera=st.world_from_camera,
+            frame=stg, target_quaternion_wxyz=st.raw["target"].get("quaternion_wxyz"),
+            sunlight_rgb=shn.round(6).tolist(), gain=gn, earthshine_peak=ep,
+            earthshine=str(mp) if mp else None,
+            updates=args.subframes, **frame_objects(roster.ids, pos))  # fmt: skip
+        ans = {"name": st.name,
+               "rgba": None if args.drop_raw else str(args.output / f"{st.name}.npy"),
+               "k_rgb": k_rgb.tolist(), "gain": gn, "sunlight_rgb": shn.round(6).tolist()}
+        if len(roster):
+            ans["objects"] = active_ids(roster.ids, pos)
+        t3 = time.perf_counter()
+        log_line = (f"{st.name} {st.utc} sunlight {shn.round(3)} earthshine {ep:.3g} "
+                    f"gain {gn:.3g} box {box}")
+        finish_in_flight()
+        dt = (whn - last).total_seconds() if last else 0.0
+        t_s0 = time.perf_counter()
+        pending = server.compose_async(
+            st.world_from_camera, K, args.width, args.height, stg, st.utc, part,
+            k_rgb, args.output / "composed" / f"{st.name}.png", gain=gn, dt=dt,
+            scale=args.compose_scale, supersample=args.compose_supersample, earth=rec["earth"],
+            supersample_where=args.compose_supersample_where, bbox=box,
+            reply="png" if args.compose_png else "none", profile=args.timing)  # fmt: skip
+        t_send = time.perf_counter()
+        last = whn
+        # Immediately queue Earth for the next frame already rendering in Kit's pipeline
+        if rtx_queue and rtx_queue[0]["earth"] is None:
+            rtx_queue[0]["earth"] = _request_earth(rtx_queue[0]["step"], rtx_queue[0]["stage"])
+        # Store pseudo-timestamps so finish_in_flight computes exact lights/frame/files/compose ms
+        in_flight = (pending, ans, {}, writ, st.name, log_line, st0, st1,
+                     st1 + 1e-3 * frame_ms, st1 + 1e-3 * frame_ms + (t3 - t_got),
+                     st1 + 1e-3 * frame_ms + (t3 - t_got) + (t_send - t_s0), box, nw, 0)
+    finally:
+        errors.name = prev_err_name
+
+
+def step_kit(n, rec_for_time=None):
+    global kit_u
+    for _ in range(n):
+        tu0 = time.perf_counter()
+        kit_app.update()
+        tu1 = time.perf_counter()
+        if rec_for_time is not None:
+            rec_for_time["frame_ms"] += 1e3 * (tu1 - tu0)
+        kit_u += 1
+        if rtx_queue and rtx_queue[0]["ready_at"] == kit_u:
+            rec = rtx_queue.popleft()
+            data = read(hdr)
+            if data is None:
+                data = capture(hdr)
+            emit_rtx_frame(rec, data)
+
+
+def drain_rtx():
+    while rtx_queue:
+        step_kit(1)
+
+
 errors.install()  # (again: in case Kit set a hook of its own during the calibrations)
 for step in steps:
     t0 = time.perf_counter()
@@ -945,22 +1094,21 @@ for step in steps:
     poses = roster.poses(step)  # the other vehicles' (None: hidden); a new id is an error
     stage, when = step.stage, step.when
     earth = None
-    if args.compose and server:  # rendered by the server while RTX renders
-        earth = server.earth(step.world_from_camera, K, args.width, args.height, stage,
-                             step.utc, scale=args.compose_scale,
-                             supersample=args.compose_supersample,
-                             supersample_where=args.compose_supersample_where)  # fmt: skip
+    if args.compose and server and not kit_pipe:  # rendered by the server while RTX renders
+        earth = _request_earth(step, stage)
     # the Sun along the ephemeris, dimmed and reddened by the Earth's shadow
     sun = stage.sun(when)
-    set_transform(light.GetPrim(), facing(sun))
     shine = sunlight_approx(stage.origin, stage.axes @ sun)
     peak = float(shine.max())
     new = False
     if earth_light:  # the Earth's light for this step's state
         map_path, new = earth_light.at(step)
         if new:  # its texture and brightest face, made as it arrived
+            if kit_pipe and rtx_queue:
+                drain_rtx()  # flush frames still lit by the previous dome texture
             texture, earth_peak = earth_light.prepared
             dome.GetTextureFileAttr().Set(texture)
+    set_transform(light.GetPrim(), facing(sun))
     gain = exposure_gain(peak * float(k_rgb.max()), earth_peak)
     light.GetIntensityAttr().Set(args.sun_intensity * peak * gain)
     light.GetColorAttr().Set(Gf.Vec3f(*(float(c) for c in (shine / peak if peak > 0 else
@@ -973,6 +1121,18 @@ for step in steps:
     set_transform(main_cam.GetPrim(), step.world_from_camera)
     pose_vehicles(vehicles, poses)
     t1 = time.perf_counter()
+    if kit_pipe:
+        rec = {
+            "step": step, "stage": stage, "when": when, "poses": poses, "shine": shine,
+            "gain": gain, "earth_peak": earth_peak, "map_path": map_path, "new": new,
+            "t0": t0, "t1": t1, "frame_ms": 0.0,
+            "earth": _request_earth(step, stage) if not rtx_queue else None,
+            "ready_at": kit_u + args.subframes + latency,
+        }
+        rtx_queue.append(rec)
+        step_kit(args.subframes, rec)
+        errors.name = None
+        continue
     rgba = take(hdr)
     box = frame_box(rgba)
     retakes = 0
@@ -1005,6 +1165,23 @@ for step in steps:
     if len(roster):  # the vehicles drawn besides the target
         answer["objects"] = active_ids(roster.ids, poses)
     t3 = time.perf_counter()
+    log_line = (f"{step.name} {step.utc} sunlight {shine.round(3)} earthshine {earth_peak:.3g} "
+                f"gain {gain:.3g} box {box}")
+    if pipeline:
+        finish_in_flight()
+        dt = (when - last).total_seconds() if last else 0.0
+        pending = server.compose_async(
+            step.world_from_camera, K, args.width, args.height, stage, step.utc, part,
+            k_rgb, args.output / "composed" / f"{step.name}.png", gain=gain, dt=dt,
+            scale=args.compose_scale, supersample=args.compose_supersample, earth=earth,
+            supersample_where=args.compose_supersample_where, bbox=box,
+            reply="png" if args.compose_png else "none", profile=args.timing)  # fmt: skip
+        t_send = time.perf_counter()
+        last = when
+        in_flight = (pending, answer, times, written, step.name, log_line, t0, t1, t2, t3,
+                     t_send, box, new, retakes)
+        errors.name = None
+        continue
     if args.compose and server:
         dt = (when - last).total_seconds() if last else 0.0
         composed = server.compose(
@@ -1031,8 +1208,9 @@ for step in steps:
                             for k, v in times.items()}  # fmt: skip
     reply(stream=_replies, **answer)
     errors.name = None
-    print(f"{step.name} {step.utc} sunlight {shine.round(3)} earthshine {earth_peak:.3g} gain "
-          f"{gain:.3g} box {box}", flush=True)  # fmt: skip
+    print(log_line, flush=True)
+drain_rtx()
+finish_in_flight()
 files.shutdown()  # the frames' entries all handed to the writer, then written
 writer.close()
 if server:

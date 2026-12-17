@@ -22,10 +22,12 @@ Its parts:
 
 The renderer works in absolute radiometric units tied to the light of your scene, so the Earth
 and the rendered object share one exposure. On an RTX 5080 it renders a 1080p view in
-~0.25 s with PyTorch, and in ~20 ms with its optional NVIDIA Warp kernel, within a GPU memory
-budget you choose. Behind an engine's satellite, the configuration to start from and its
-measured rate (a reference taken at commit 95bf87b, not a measurement of later versions):
-[Choosing a preset](docs/assets.md#choosing-a-preset).
+~0.25 s with PyTorch, and in ~9–15 ms with its optional NVIDIA Warp kernel, within a GPU memory
+budget you choose. Behind an engine's satellite at 1080p with the native server, SharedMemory
+and 1-frame pipelining, it sustains ~34–52 fps (`41–57 fps` median) in `--preset iterate` and
+~21–30 fps (`24–32 fps` median) in `--preset production` across MuJoCo, Blender and Isaac Sim:
+[Choosing a preset](docs/assets.md#choosing-a-preset) and
+[Fastest setup](docs/assets.md#fastest-setup-native-server-sharedmemory-and-pipelining).
 
 [![A whole low orbit in one minute](docs/images/orbit_poster.jpg)](docs/media/orbit_1min_1080p60.mp4)
 
@@ -78,6 +80,11 @@ a budget (see GPU memory and speed): ~6 GB at full quality for the global produc
 
     # a ready-made product on an NVIDIA GPU: the renderer and its warp kernel
     uv venv && uv pip install -e ".[fast]"
+    # Windows native CUDA server (recommended on Windows: avoids WSL2 TCP and /mnt/c overhead;
+    # uses cu128 for RTX 50-series / CUDA 12.8+ GPUs, or match your CUDA version on pytorch.org)
+    uv venv server-venv --python 3.12
+    uv pip install --python server-venv/Scripts/python.exe torch --index-url https://download.pytorch.org/whl/cu128
+    uv pip install --python server-venv/Scripts/python.exe -e ".[fast]"
     # without an NVIDIA GPU: the package alone (PyTorch; on the CPU much slower, the exact Earth)
     uv venv && uv pip install -e .
     # to build the products yourself (Data, below): add the data extra
@@ -91,10 +98,13 @@ global product alone, with no tiled product. The `data` extra (scipy, sgp4, ecco
 needed only to build the products. The `fast` extra (NVIDIA Warp, `warp-lang`; or
 `python -m pip install warp-lang`) adds the warp backend, a single GPU kernel per frame on an
 NVIDIA GPU (see Backends and quality tiers); install it in the Python that runs
-`orbital-earth serve` for the engines. PyTorch's wheels on PyPI for Windows have no CUDA:
-there, install PyTorch's CUDA build first (pytorch.org). With Triton installed (Linux) the
-PyTorch backend's long elementwise chains are compiled into fused kernels; otherwise they run
-eagerly (`ORBITAL_EARTH_COMPILE=0|1` forces it).
+`orbital-earth serve` for the engines. On Windows, running the server natively in a Windows
+CUDA venv (instead of WSL2) automatically uses same-host SharedMemory and local NTFS writes,
+giving the highest frame rates across MuJoCo, Blender and Isaac Sim (see
+[Fastest setup](docs/assets.md#fastest-setup-native-server-sharedmemory-and-pipelining)). PyTorch's
+wheels on PyPI for Windows have no CUDA: install PyTorch's CUDA build first (as above). With Triton
+installed (Linux) the PyTorch backend's long elementwise chains are compiled into fused kernels;
+otherwise they run eagerly (`ORBITAL_EARTH_COMPILE=0|1` forces it).
 
 ## Quick start with a ready-made product
 
@@ -342,13 +352,19 @@ and answers each with the paths of what it rendered, so the simulation can run i
 (`orbital_earth.client.EngineSession`; `examples/closed_loop.py` corrects a camera's pointing
 from each image it gets back). Every step lights the scene from its own state: the Sun along the
 ephemeris, eclipsed by the Earth through the air, and the Earth's light made for that place and
-instant by `orbital-earth serve`, a server the engine starts (through WSL on Windows) and
-which works while the engine renders; with `--compose` it also renders the Earth behind every
-frame, sent to it through the pipe, and exposes the sequence as a camera would: metered
-continuously through the day, the dusk, the night and the dawn, the white following it with a
-lag (`--compose-scale 0.5` traces a quarter of the Earth's rays: faster, with a limb in steps
-in a video). Without `--steps`, a scripted
-orbit with a tumbling target and an approaching camera stands in for a simulation:
+instant by `orbital-earth serve`, a server the engine starts (natively when `--server-python` is a
+local executable, using SharedMemory on the same host, or through WSL on Windows when given a POSIX
+path) and which works while the engine renders; with `--compose` it also renders the Earth behind
+every frame and exposes the sequence as a camera would: metered continuously through the day, the
+dusk, the night and the dawn, the white following it with a lag (`--compose-scale 0.5` traces a
+quarter of the Earth's rays: faster, with a limb in steps in a video). In batch runs (anything
+other than `--steps -`), 1-frame pipelining (`--pipeline`, on by default; `--no-pipeline` disables
+it) overlaps frame *N*'s composition on the server with frame *N+1*'s render in the engine — and
+in Isaac Sim (`--capture direct`) also pipelines Kit's internal annotator latency so each step
+runs only `--subframes` updates instead of `--subframes + latency` — giving bit-identical (or
+within 0.16/255 DLSS MAE in Isaac) images at significantly higher throughput; closed-loop
+`--steps -` stays synchronous. Without `--steps`, a scripted orbit with a tumbling target and an
+approaching camera stands in for a simulation:
 
 ```
 python examples/mujoco_render_target.py --output runs/mujoco --globe ~/earth/globe-2026-09-22 \

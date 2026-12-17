@@ -194,7 +194,7 @@ class Files:
     the GIL), at most `backlog` waiting (a new one waits for the oldest); the errors kept for
     the next answer."""
 
-    def __init__(self, workers=3, backlog=8):
+    def __init__(self, workers=6, backlog=16):
         self.pool = ThreadPoolExecutor(workers, thread_name_prefix="orbital-earth-files")
         self.pending, self.backlog = deque(), backlog
         self.errors, self.lock = [], threading.Lock()
@@ -235,7 +235,10 @@ def _read_into(stream, view):
 
 
 def _addresses():
-    """This machine's IPv4 addresses, the loopback's last (through WSL: the VM's address)."""
+    """This machine's IPv4 addresses, the loopback's last (through WSL: the VM's address;
+    on native Windows loopback alone avoids LAN/firewall stalls)."""
+    if sys.platform == "win32":
+        return ["127.0.0.1"]
     found = []
     try:
         out = subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=5)
@@ -323,7 +326,11 @@ class Session:
         self.whites = {}
         self.earths, self.keep_earths = OrderedDict(), keep_earths  # id -> (key, tensor)
         self.files = Files()
+        self.env_files = Files(workers=1, backlog=4)  # never blocked behind PNG backlog
+        self._out_ring = None  # pinned host buffers for async D2H of composed sRGB
+        self._out_idx = 0
         self.pinned = self.pinned_np = self.pinned_free = None
+        self._shm = None
         self.rx = self.tx = None
         self.read_ms = 0.0  # the last request's bytes read (ms)
         self._pixels = None  # (the camera's size and K, its pixels' rays): _grazing's
@@ -331,7 +338,7 @@ class Session:
     # --- the channel ---------------------------------------------------------------------------
 
     def reply(self, message, payload=None):
-        errors = self.files.take_errors()
+        errors = self.files.take_errors() + self.env_files.take_errors()
         if errors:
             message = {**message, "write_errors": errors}
         if payload is not None:
@@ -372,6 +379,21 @@ class Session:
             t = payload.view(types[dtype]).reshape(shape).to(self.device, non_blocking=True)
             self.pinned_free = torch.cuda.Event()
             self.pinned_free.record()
+        elif isinstance(payload, memoryview) and self.device.type == "cuda":
+            # Zero-copy view of local SharedMemory -> copy into pinned staging -> async H2D
+            types = {np.dtype("float16"): torch.float16, np.dtype("float32"): torch.float32}
+            if dtype not in types:
+                raise ValueError(f"unsupported dtype {dtype}")
+            n = len(payload)
+            if self.pinned is None or self.pinned.numel() < n:
+                self.pinned = torch.empty(n + (1 << 20), dtype=torch.uint8, pin_memory=True)
+                self.pinned_np, self.pinned_free = self.pinned.numpy(), None
+            if self.pinned_free is not None:
+                self.pinned_free.synchronize()
+            self.pinned_np[:n] = np.frombuffer(payload, dtype=np.uint8)
+            t = self.pinned[:n].view(types[dtype]).reshape(shape).to(self.device, non_blocking=True)
+            self.pinned_free = torch.cuda.Event()
+            self.pinned_free.record()
         else:
             t = torch.as_tensor(np.frombuffer(payload, dtype).reshape(shape), device=self.device)
         return t.float()
@@ -380,7 +402,8 @@ class Session:
 
     def run(self, requests, reply_to):
         self.rx, self.tx = requests, reply_to
-        self.reply({"ready": True, "k_rgb": self.k_default.tolist(), "protocol": PROTOCOL})
+        self.reply({"ready": True, "k_rgb": self.k_default.tolist(), "protocol": PROTOCOL,
+                    "platform": sys.platform})  # fmt: skip
         try:
             while True:
                 line = self.rx.readline()
@@ -394,17 +417,29 @@ class Session:
             traceback.print_exc()
         finally:
             self.files.flush()
+            self.env_files.flush()
+            if self._shm is not None:
+                with contextlib.suppress(Exception):
+                    self._shm.close()
+                self._shm = None
 
     def handle(self, line):
         """One request; False after "quit"."""
         try:
             req = json.loads(line)
             t = time.perf_counter()
-            payload = self.read_payload(int(req["payload"])) if req.get("payload") else None
+            if req.get("payload"):
+                payload = self.read_payload(int(req["payload"]))
+            elif req.get("shm") and self._shm is not None:
+                off, n = int(req["shm"][0]), int(req["shm"][1])
+                payload = memoryview(self._shm.buf)[off : off + n]
+            else:
+                payload = None
             self.read_ms = round(1e3 * (time.perf_counter() - t), 3)
             op = req.get("op")
             if op == "quit":
                 self.files.flush()
+                self.env_files.flush()
                 self.reply({"ok": True})
                 return False
             if op == "environment":
@@ -415,9 +450,12 @@ class Session:
                 self.reply(self.earth(req))
             elif op == "flush":
                 self.files.flush()
+                self.env_files.flush()
                 self.reply({"ok": True})
             elif op == "tcp":
                 self.tcp(req)
+            elif op == "shm":
+                self.reply(self.shm(req))
             else:
                 self.reply({"error": f"unknown op {op!r}"})
         except EOFError:
@@ -448,7 +486,7 @@ class Session:
                     "layout": "orbital_earth.frames.latlong_directions"}  # fmt: skip
             out = local_path(req["out"])
             if mode == "raw":  # (the map is not changed after: the thread reads it as it is)
-                self.files.submit(write_environment, out, env, meta)
+                self.env_files.submit(write_environment, out, env, meta)
             else:
                 write_environment(out, env, meta)
         if mode == "raw":
@@ -699,11 +737,43 @@ class Session:
         srgb = r.to_srgb(composed, camera, req["utc"], alpha=alpha,
                          white=2.0 ** self.whites[key])  # fmt: skip
         stages("look")
-        srgb = srgb.cpu().numpy() if torch.is_tensor(srgb) else np.asarray(srgb)
-        stages("download")
         answer = {"out": req.get("out"), "white": 2.0 ** self.whites[key], "earth_reused": reused}
         mode = req.get("reply", "png")
         out = Path(local_path(req["out"])) if req.get("out") else None
+        if mode == "none" and out is not None and torch.is_tensor(srgb) and srgb.is_cuda:
+            # Async D2H into a pinned ring buffer so the answer goes out without stalling on D2H
+            ring_n = self.files.backlog + 2
+            shape = tuple(srgb.shape)
+            if self._out_ring is None or tuple(self._out_ring[0][0].shape) != shape:
+                self.files.flush()
+                self._out_ring = [
+                    [torch.empty(shape, dtype=srgb.dtype, pin_memory=True), None]
+                    for _ in range(ring_n)
+                ]
+                self._out_idx = 0
+            slot = self._out_ring[self._out_idx]
+            self._out_idx = (self._out_idx + 1) % ring_n
+            if slot[1] is not None:
+                slot[1].result()  # wait only if this ring slot is still being written
+            host = slot[0]
+            host.copy_(srgb, non_blocking=True)
+            done = torch.cuda.Event()
+            done.record()
+            stages("download")
+
+            def _write_async(p, buf, ev):
+                ev.synchronize()
+                write_png(p, buf.numpy())
+
+            self.files.submit(_write_async, out, host, done)
+            slot[1] = self.files.pending[-1]
+            payload = None
+            stages("encode")
+            if stages.on:
+                answer["profile"] = {"read": self.read_ms, **stages.times, **stages.extra}
+            return answer, payload
+        srgb = srgb.cpu().numpy() if torch.is_tensor(srgb) else np.asarray(srgb)
+        stages("download")
         if mode == "png":
             import cv2
 
@@ -841,7 +911,21 @@ class Session:
             return
         conn.settimeout(None)
         conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        for opt in (socket.SO_RCVBUF, socket.SO_SNDBUF):
+            with contextlib.suppress(OSError):
+                conn.setsockopt(socket.SOL_SOCKET, opt, 8 << 20)
         self.reply({"tcp": True})  # the last answer where the request came from
         self.rx = conn.makefile("rb", buffering=1 << 20)
         self.tx = conn.makefile("wb", buffering=1 << 20)
         self.conn = conn
+
+    def shm(self, req):
+        """Attach to a local SharedMemory ring created by a same-host client."""
+        from multiprocessing import shared_memory
+
+        old, self._shm = self._shm, None
+        if old is not None:
+            with contextlib.suppress(Exception):
+                old.close()
+        self._shm = shared_memory.SharedMemory(name=str(req["name"]), create=False)
+        return {"shm": True}

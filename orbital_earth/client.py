@@ -52,6 +52,20 @@ def _check_reanchor(reanchor):
         raise ValueError(f"reanchor: spread or whole, not {reanchor!r}")
 
 
+def _is_windows_python(python):
+    """True when `python` points to a Windows executable rather than a WSL path."""
+    s = str(python)
+    if s.startswith("/") or s.startswith("~"):
+        return False
+    if (len(s) >= 2 and s[1] == ":") or "\\" in s:
+        return True
+    return s.lower().endswith((".exe", ".bat", ".cmd"))
+
+
+_SHM_SLOTS = 4
+_SHM_MIN_SLOT = 18 << 20  # 18 MiB: holds a full 1920x1080x4 float16 frame (16.59 MiB)
+
+
 class EarthServer:
     """`orbital-earth serve` started as a subprocess (`command`: a list, or a command line).
     Requests go out in order and their answers come back in order; a request can be sent ahead
@@ -69,7 +83,21 @@ class EarthServer:
     def __init__(self, command, transport="pipe"):
         if isinstance(command, str):
             command = command if os.name == "nt" else shlex.split(command)
-        self.proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        is_wsl = (isinstance(command, (list, tuple)) and bool(command)
+                  and os.path.basename(str(command[0])).lower() in ("wsl", "wsl.exe"))  # fmt: skip
+        is_local_serve = (not is_wsl and isinstance(command, (list, tuple))
+                          and len(command) >= 3 and list(command[1:3]) == ["-m", "orbital_earth"])
+        if is_local_serve:
+            repo = str(Path(__file__).resolve().parents[1])
+            env = os.environ.copy()
+            prev = env.get("PYTHONPATH", "")
+            parts = prev.split(os.pathsep) if prev else []
+            if repo not in parts:
+                env["PYTHONPATH"] = os.pathsep.join([repo, *parts]) if parts else repo
+            self.proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         env=env)  # fmt: skip
+        else:
+            self.proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self._rx, self._tx, self._sock = self.proc.stdout, self.proc.stdin, None
         self._next, self._pending, self._done, self._arrived = 0, [], {}, {}
         self._earths, self._earth_count = {}, 0
@@ -86,6 +114,12 @@ class EarthServer:
         ready = self._read_one()
         self.k_rgb = ready["k_rgb"]  # the units of its maps
         self.protocol = int(ready.get("protocol", 1))
+        self._same_host = (not is_wsl and ready.get("platform") == sys.platform
+                           and self.protocol >= 2)  # fmt: skip
+        self._shm = None
+        self._shm_slot_bytes = 0
+        self._shm_slot = 0
+        self._shm_owners = [None] * _SHM_SLOTS
         self.transport = "pipe"
         if transport in ("tcp", "auto") and self.protocol >= 2:
             self._connect_tcp()
@@ -109,8 +143,9 @@ class EarthServer:
         _check_handover(handover)
         _check_reuse(reuse)
         _check_reanchor(reanchor)
-        wsl = os.name == "nt" if wsl is None else wsl
-        transport = transport or ("auto" if wsl else "pipe")
+        if wsl is None:
+            wsl = os.name == "nt" and not _is_windows_python(python)
+        transport = transport or ("auto" if (wsl or os.name == "nt") else "pipe")
         if wsl:
             return cls(cls.wsl_command(python, globe, tiles=tiles, vram=vram, quality=quality,
                                        tiled_px=tiled_px, handover=handover, reuse=reuse,
@@ -153,6 +188,9 @@ class EarthServer:
         if sock is not None and verdict.get("tcp"):
             sock.settimeout(None)
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            for opt in (socket.SO_RCVBUF, socket.SO_SNDBUF):
+                with contextlib.suppress(OSError):
+                    sock.setsockopt(socket.SOL_SOCKET, opt, 8 << 20)
             self._sock = sock
             self._rx = sock.makefile("rb", buffering=1 << 20)
             self._tx = sock.makefile("wb", buffering=1 << 20)
@@ -242,7 +280,12 @@ class EarthServer:
         stage, before, token, start = "nothing", self._reader, object(), False
         try:
             self._sending = True
-            if unread:  # read aside while this one is written (see the class)
+            # Tiny JSON-only writes over local SHM TCP (<=4 KiB, <=4 unread) cannot fill the
+            # 1 MiB socket buffer; skipping the per-send reader thread avoids ~4 ms/call OS
+            # thread-spawn stalls under heavy host runtimes (e.g. Isaac Sim Kit).
+            need_aside = unread and not (self._shm is not None and payload is None
+                                         and len(line) < 4096 and unread <= 4)  # fmt: skip
+            if need_aside:  # read aside while this one is written (see the class)
                 stage = "counting"  # (from here, before each step: a step perhaps done)
                 with self._lock:  # (a thread reading reads these too before it ends)
                     self._owed += unread
@@ -412,8 +455,9 @@ class EarthServer:
 
     def _environment_request(self, frame, utc, width, out, raw=False):
         req = {"op": "environment", "position_ecef": np.asarray(frame.origin).tolist(),
-               "axes": np.asarray(frame.axes).tolist(), "utc": str(utc), "width": int(width),
-               "out": str(out)}  # fmt: skip
+               "axes": np.asarray(frame.axes).tolist(), "utc": str(utc), "width": int(width)}
+        if out is not None:
+            req["out"] = str(out)
         if raw:  # the map's floats in the answer too (a server that cannot ignores it)
             req["reply"] = "raw"
         return req
@@ -480,6 +524,158 @@ class EarthServer:
         self._earths[name] = self.send(**req)
         return name
 
+    def _ensure_shm(self, nbytes):
+        """Lazily allocate or grow the local SharedMemory ring for same-host payloads."""
+        if not self._same_host:
+            return False
+        if self._shm is not None and self._shm_slot_bytes >= nbytes:
+            return True
+        from multiprocessing import shared_memory
+
+        # Drain any in-flight tickets that still reference the old ring before replacing it
+        for owner in list(self._shm_owners):
+            if owner is not None:
+                self._collect(owner)
+        self._shm_owners = [None] * _SHM_SLOTS
+        slot_bytes = max(int(nbytes), _SHM_MIN_SLOT)
+        # Align each slot to 64 bytes
+        slot_bytes = (slot_bytes + 63) & ~63
+        old = self._shm
+        sm = None
+        try:
+            sm = shared_memory.SharedMemory(create=True, size=slot_bytes * _SHM_SLOTS)
+            ans = self.request(op="shm", name=sm.name, size=sm.size)
+            if not ans.get("shm"):
+                raise RuntimeError("server declined shm")
+            self._shm = sm
+            self._shm_slot_bytes = slot_bytes
+            self._shm_slot = 0
+            if old is not None:
+                with contextlib.suppress(Exception):
+                    old.close()
+                with contextlib.suppress(Exception):
+                    old.unlink()
+            return True
+        except Exception:
+            self._same_host = False
+            if sm is not None:
+                with contextlib.suppress(Exception):
+                    sm.close()
+                with contextlib.suppress(Exception):
+                    sm.unlink()
+            return False
+
+    def _close_shm(self):
+        sm, self._shm = self._shm, None
+        if sm is not None:
+            with contextlib.suppress(Exception):
+                sm.close()
+            with contextlib.suppress(Exception):
+                sm.unlink()
+
+    def compose_async(self, world_from_camera, K, width, height, frame, utc, rgba, k_rgb, out=None,
+                      gain=1.0, sequence="", dt=0.0, lag=0.3, scale=0.5, supersample=1, earth=None,
+                      bbox="auto", premultiplied=False, reply="png", profile=False,
+                      supersample_where="all", exposure=None):  # fmt: skip
+        """Send a `compose` request without waiting for its answer; call `.result()` on the
+        returned handle to collect the composed result (same dict as `compose`). Allows 1-frame
+        pipelining where the engine renders the next frame while the server finishes composing."""
+        t_in = time.perf_counter()
+        if self.protocol < 2:  # a server of the first protocol: the whole frame, a PNG
+            earth, bbox, reply, premultiplied = None, None, "png", False
+        earth_ticket = self._earths.pop(earth, None) if earth is not None else None
+        if rgba is not None:
+            rgba = np.asarray(rgba)
+            if bbox is not None and rgba.shape[:2] == (int(height), int(width)):
+                if isinstance(bbox, str):
+                    bbox = covered_box(rgba, premultiplied)
+                x0, y0, x1, y1 = bbox
+                rgba = rgba[y0:y1, x0:x1]
+            elif isinstance(bbox, str):
+                raise ValueError(f"rgba {rgba.shape[:2]} is not the frame's ({height}, {width}): "
+                                 "give the bbox it is cut to")  # fmt: skip
+            if bbox is not None and tuple(bbox) == (0, 0, int(width), int(height)):
+                bbox = None  # the whole frame: the first protocol's request
+        elif bbox is None or isinstance(bbox, str):
+            bbox = (0, 0, 0, 0)
+        req = {"op": "compose", "camera": self._camera(world_from_camera, K, width, height,
+                                                      frame),
+               "utc": str(utc), "k_rgb": [float(k) for k in k_rgb], "gain": float(gain),
+               "sequence": sequence, "dt": float(dt), "lag": float(lag), "scale": float(scale),
+               "supersample": int(supersample)}  # fmt: skip
+        if supersample_where != "all":
+            req["supersample_where"] = supersample_where
+        if exposure:
+            req.update(exposure)
+        shm_slot = None
+        payload = None
+        if rgba is not None and rgba.size:
+            req.update(shape=list(rgba.shape), dtype="float16")
+            nbytes = int(rgba.size) * 2
+            if self._ensure_shm(nbytes):
+                slot = self._shm_slot
+                self._shm_slot = (slot + 1) % _SHM_SLOTS
+                owner = self._shm_owners[slot]
+                if owner is not None:
+                    self._collect(owner)
+                    self._shm_owners[slot] = None
+                offset = slot * self._shm_slot_bytes
+                dst = np.frombuffer(self._shm.buf, dtype=np.float16, count=rgba.size,
+                                    offset=offset).reshape(rgba.shape)  # fmt: skip
+                np.copyto(dst, rgba, casting="unsafe")
+                req["shm"] = [offset, nbytes]
+                shm_slot = slot
+            else:
+                payload = np.ascontiguousarray(rgba, np.float16)
+        if bbox is not None:
+            req["bbox"] = [int(v) for v in bbox]
+        if premultiplied:
+            req["premultiplied"] = True
+        if earth_ticket is not None:
+            req["earth"] = earth
+        if reply != "png":
+            req["reply"] = reply
+            if out is not None:  # absolute: the server's working directory is not ours
+                req["out"] = str(Path(out).resolve())
+        if profile:
+            req["profile"] = True
+        t0 = time.perf_counter()
+        ticket = self.send(payload, **req)
+        t1 = time.perf_counter()
+        if shm_slot is not None:
+            self._shm_owners[shm_slot] = ticket
+        server = self
+
+        class PendingCompose:
+            def result(self):
+                t_w0 = time.perf_counter()
+                if earth_ticket is not None:
+                    server._collect(earth_ticket)
+                answer = server.wait(ticket)
+                if shm_slot is not None and server._shm_owners[shm_slot] == ticket:
+                    server._shm_owners[shm_slot] = None
+                if profile:
+                    answer["profile"] = {
+                        **answer.get("profile", {}),
+                        "client_prep": 1e3 * (t0 - t_in),
+                        "client_send": 1e3 * (t1 - t0),
+                        "client_wait": 1e3 * (time.perf_counter() - t_w0),
+                    }
+                data = answer.pop("_payload", None)
+                png = rgb = None
+                out_p = out
+                if reply == "png":
+                    png = bytes(data)
+                    if out_p is not None:
+                        out_p = Path(out_p)
+                        out_p.parent.mkdir(parents=True, exist_ok=True)
+                        out_p.write_bytes(png)
+                elif reply == "raw":
+                    rgb = np.frombuffer(data, np.uint8).reshape(answer["shape"])
+                return {**answer, "png": png, "rgb": rgb, "out": str(out_p) if out_p else None}
+
+        return PendingCompose()
+
     def compose(self, world_from_camera, K, width, height, frame, utc, rgba, k_rgb, out=None,
                 gain=1.0, sequence="", dt=0.0, lag=0.3, scale=0.5, supersample=1, earth=None,
                 bbox="auto", premultiplied=False, reply="png", profile=False,
@@ -509,72 +705,12 @@ class EarthServer:
           {"metering": {"open_ev": 0.5}}; None: the server's defaults.
 
         Returns {"png": bytes or None, "rgb": array or None, "white", "out", ...}."""
-        t_in = time.perf_counter()
-        if self.protocol < 2:  # a server of the first protocol: the whole frame, a PNG
-            earth, bbox, reply, premultiplied = None, None, "png", False
-        earth_ticket = self._earths.pop(earth, None) if earth is not None else None
-        if rgba is not None:
-            rgba = np.asarray(rgba)
-            if bbox is not None and rgba.shape[:2] == (int(height), int(width)):
-                if isinstance(bbox, str):
-                    bbox = covered_box(rgba, premultiplied)
-                x0, y0, x1, y1 = bbox
-                rgba = rgba[y0:y1, x0:x1]
-            elif isinstance(bbox, str):
-                raise ValueError(f"rgba {rgba.shape[:2]} is not the frame's ({height}, {width}): "
-                                 "give the bbox it is cut to")  # fmt: skip
-            if bbox is not None and tuple(bbox) == (0, 0, int(width), int(height)):
-                bbox = None  # the whole frame: the first protocol's request
-        elif bbox is None or isinstance(bbox, str):
-            bbox = (0, 0, 0, 0)
-        req = {"op": "compose", "camera": self._camera(world_from_camera, K, width, height,
-                                                      frame),
-               "utc": str(utc), "k_rgb": [float(k) for k in k_rgb], "gain": float(gain),
-               "sequence": sequence, "dt": float(dt), "lag": float(lag), "scale": float(scale),
-               "supersample": int(supersample)}  # fmt: skip
-        if supersample_where != "all":
-            req["supersample_where"] = supersample_where
-        if exposure:
-            req.update(exposure)
-        if rgba is not None and rgba.size:
-            rgba = np.ascontiguousarray(rgba, np.float16)
-            req.update(shape=list(rgba.shape), dtype="float16")
-        else:
-            rgba = None
-        if bbox is not None:
-            req["bbox"] = [int(v) for v in bbox]
-        if premultiplied:
-            req["premultiplied"] = True
-        if earth_ticket is not None:
-            req["earth"] = earth
-        if reply != "png":
-            req["reply"] = reply
-            if out is not None:  # absolute: the server's working directory is not ours
-                req["out"] = str(Path(out).resolve())
-        if profile:
-            req["profile"] = True
-        t0 = time.perf_counter()
-        ticket = self.send(rgba, **req)
-        t1 = time.perf_counter()
-        if earth_ticket is not None:
-            self._collect(earth_ticket)  # its answer (an error there: rendered by compose)
-        answer = self.wait(ticket)
-        if profile:  # and the client's: the request made (its box cut, half floats), sent, the
-            # answer back
-            answer["profile"] = {**answer.get("profile", {}), "client_prep": 1e3 * (t0 - t_in),
-                                 "client_send": 1e3 * (t1 - t0),
-                                 "client_wait": 1e3 * (time.perf_counter() - t1)}  # fmt: skip
-        data = answer.pop("_payload", None)
-        png = rgb = None
-        if reply == "png":
-            png = bytes(data)
-            if out is not None:
-                out = Path(out)
-                out.parent.mkdir(parents=True, exist_ok=True)
-                out.write_bytes(png)
-        elif reply == "raw":
-            rgb = np.frombuffer(data, np.uint8).reshape(answer["shape"])
-        return {**answer, "png": png, "rgb": rgb, "out": str(out) if out else None}
+        return self.compose_async(
+            world_from_camera, K, width, height, frame, utc, rgba, k_rgb, out=out, gain=gain,
+            sequence=sequence, dt=dt, lag=lag, scale=scale, supersample=supersample, earth=earth,
+            bbox=bbox, premultiplied=premultiplied, reply=reply, profile=profile,
+            supersample_where=supersample_where, exposure=exposure,
+        ).result()
 
     def flush(self):
         """Wait for the files the server still writes (`compose` with `reply` "raw" or
@@ -652,6 +788,7 @@ class EarthServer:
         with contextlib.suppress(Exception):
             self.proc.stdin.close()
         self.proc.wait(timeout=30)
+        self._close_shm()
         if self.write_errors:
             raise RuntimeError(f"orbital-earth serve could not write: {self.write_errors}")
 

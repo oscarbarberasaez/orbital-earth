@@ -171,7 +171,8 @@ parser.add_argument("--globe", help="orbital-earth's global product, as the serv
                     "the Earth's light made in the loop (without it, no earthshine)")
 parser.add_argument("--tiles", help="a tiled product, as the server sees it (for --compose)")
 parser.add_argument("--server-python", default="python3",
-                    help="the Python that runs `orbital-earth serve` (in WSL on Windows)")
+                    help="the Python that runs `orbital-earth serve` (Windows path runs natively "
+                    "with SharedMemory; POSIX path runs through WSL on Windows)")
 parser.add_argument("--server-vram", type=float, default=8.0,
                     help="the GPU memory the server may take (GB): the rest stays the engine's "
                     "(without a bound it takes what is free and the engine falls back slowly)")
@@ -233,6 +234,9 @@ parser.add_argument("--compose-png", action="store_true",
                     "~35 ms at 1080p, then on every step's time); by default the server writes "
                     "it behind the answer (complete when it appears; all of them before the "
                     "run ends)")
+parser.add_argument("--pipeline", action=argparse.BooleanOptionalAction, default=None,
+                    help="overlap the server's compose of step N with Blender's render of "
+                    "step N+1 (1-frame pipeline; default: on in batch mode, off with --steps -)")
 parser.add_argument("--timing", action="store_true",
                     help="each step's answer carries the time of its stages (ms), the server's "
                     "too")
@@ -910,7 +914,7 @@ world.use_nodes = True
 background = world.node_tree.nodes["Background"]
 background.inputs["Color"].default_value = (0.0, 0.0, 0.0, 1.0)
 if args.engine == "eevee" and hasattr(world, "probe_resolution"):
-    world.probe_resolution = "1024"  # the Earth in the metal's reflections
+    world.probe_resolution = "512"  # matches 1024-wide equirectangular map (4x less bake work)
 if args.engine == "cycles":
     # the map Cycles samples the world's light by (its importance, rebuilt after each new map of
     # the Earth's light): 256 x 128 instead of AUTOMATIC's, which for an image made in Blender
@@ -998,9 +1002,10 @@ def match_viewport(objects):
             obj.hide_viewport = obj.hide_render
 
 
-def draw_pixels():
+def draw_pixels(read=True, update=True):
     """The frame (its border, with use_border) as EEVEE draws it off screen: RGBA (float32,
-    H x W x 4, rows bottom first, the colour premultiplied, linear)."""
+    H x W x 4, rows bottom first, the colour premultiplied, linear). With `read=False` draws
+    without GPU->CPU readback (used to refresh the world probe)."""
     gpu, r = VIEW["gpu"], scene.render
     lw = r.resolution_x * r.resolution_percentage // 100
     lh = r.resolution_y * r.resolution_percentage // 100
@@ -1019,8 +1024,9 @@ def draw_pixels():
         off = VIEW["offscreen"] = gpu.types.GPUOffScreen(dw, dh, format="RGBA32F")
     dx = min(max(0, x0 - (dw - x1 + x0) // 2), lw - dw)
     dy = min(max(0, y0 - (dh - y1 + y0) // 2), lh - dh)
-    match_viewport(scene.objects)  # the viewport shows what is not hidden in it
-    bpy.context.view_layer.update()
+    if update:
+        match_viewport(scene.objects)  # the viewport shows what is not hidden in it
+        bpy.context.view_layer.update()
     projection = camera.calc_matrix_camera(bpy.context.evaluated_depsgraph_get(), x=lw, y=lh)
     sx, sy = lw / dw, lh / dh  # the drawn part's NDC to [-1, 1]
     cx, cy = (2 * dx + dw) / lw - 1, (2 * dy + dh) / lh - 1
@@ -1029,6 +1035,8 @@ def draw_pixels():
     off.draw_view3d(scene, bpy.context.view_layer, VIEW["space"], VIEW["region"],
                     camera.matrix_world.inverted(), narrowed, do_color_management=False,
                     draw_background=False)  # fmt: skip
+    if not read:
+        return None
     w, h = x1 - x0, y1 - y0
     with off.bind():
         drawn = gpu.state.active_framebuffer_get().read_color(x0 - dx, y0 - dy, w, h, 4, 0,
@@ -1037,12 +1045,12 @@ def draw_pixels():
     return np.asarray(drawn, np.float32).reshape(h, w, 4)
 
 
-def render_pixels(path):
+def render_pixels(path, update=True):
     """Render the scene: its RGBA (float32, H x W x 4, rows bottom first; the colour
     premultiplied, linear), Cycles' kept in memory, EEVEE's drawn off screen, else (a Cycles
     that keeps none, --eevee-render) written to `path` (a 32-bit EXR) and read back."""
     if args.engine == "eevee":
-        rgba = draw_pixels() if VIEW["on"] else render_file(path)
+        rgba = draw_pixels(update=update) if VIEW["on"] else render_file(path)
         f = LEVEL["scale"]
         return rgba if f == 1.0 else rgba * np.float32((1 / f, 1 / f, 1 / f, 1.0))
     if KEPT["on"]:
@@ -1192,7 +1200,8 @@ def render_frame(path, box=None, times=None):
         lw, lh = width // k, height // k
         r.border_min_x, r.border_max_x = (x0 // k + 0.5) / lw, (x1 // k + 0.5) / lw
         r.border_min_y, r.border_max_y = (lh - y1 // k + 0.5) / lh, (lh - y0 // k + 0.5) / lh
-    rgba = render_pixels(path)  # rows bottom first
+    # rows bottom first (target_box already updated the view layer when box is set)
+    rgba = render_pixels(path, update=(box is None))
     t1 = time.perf_counter()
     h, w = rgba.shape[:2]
     if (w * k, h * k) != (x1 - x0, y1 - y0):
@@ -1330,17 +1339,16 @@ def light_scale(peak):
 
 def refresh_world():
     """EEVEE's viewport after a change of the world: its world probe redone in a draw of 16
-    samples or more (the first draw after a new world is wrong, measured: bright specks over the
-    box; the second too after a draw of 4 samples)."""
+    samples or more without GPU->CPU readback."""
     if VIEW["on"]:
         world.update_tag()
         samples = scene.eevee.taa_samples
         scene.eevee.taa_samples = max(16, samples)
-        draw_pixels()
+        draw_pixels(read=False)
         scene.eevee.taa_samples = samples
 
 
-def set_map(path):
+def set_map(path, refresh=True):
     """The world's image of the Earth's light holds the map at `path`: its floats as the server
     sent them (MapsAhead's raw maps), else read by Blender's own loader, and copied into the
     image in place (the world's shader untouched; the pixels, and the lighting, those of loading
@@ -1376,7 +1384,8 @@ def set_map(path):
     image.update()
     image.update_tag()
     LEVEL["map"] = float(pixels.reshape(-1, 4)[:, :3].max())
-    refresh_world()
+    if refresh:
+        refresh_world()
     shown_map = str(path)
 
 
@@ -1562,6 +1571,41 @@ def write_frame(path, crop, covered):
 
 
 last, after = None, {}
+pipeline = (args.steps != "-") if args.pipeline is None else args.pipeline
+pipeline = bool(pipeline and args.compose and server)
+in_flight = None
+last_done = None
+
+
+def finish_in_flight():
+    global in_flight, last_done
+    if in_flight is None:
+        return
+    (pending, ans, tms, raw_f, sname, shine_p, st0, st1, st2, st3, st_send, cov_p,
+     box_p) = in_flight
+    in_flight = None
+    tw0 = time.perf_counter()
+    composed = pending.result()
+    tw1 = time.perf_counter()
+    ans["composed"], ans["white"] = composed["out"], composed.get("white")
+    if args.timing:
+        tms["server"] = composed.get("profile")
+    if raw_f is not None:
+        raw_f.result()
+    tw2 = time.perf_counter()
+    if args.timing:
+        ref = last_done if last_done is not None else st0
+        tms.update(lights=1e3 * (st1 - st0), frame=1e3 * (st2 - st1), files=1e3 * (st3 - st2),
+                   compose=1e3 * ((st_send - st3) + (tw1 - tw0)),
+                   files_wait=1e3 * (tw2 - tw1), step=1e3 * (tw2 - ref),
+                   bbox=list(cov_p), render_box=list(box_p) if box_p else None)  # fmt: skip
+        ans["timing"] = {k: round(v, 2) if isinstance(v, float) else v
+                         for k, v in tms.items()}  # fmt: skip
+    last_done = tw2
+    reply(**ans)
+    print(sname, "done, sunlight", shine_p.round(4), flush=True)
+
+
 for step in each(steps):
     t0 = time.perf_counter()
     times, after = after, {}
@@ -1579,19 +1623,25 @@ for step in each(steps):
     peak = float(shine.max())
     sun_data.color = tuple(float(c) for c in shine / peak) if peak > 0 else (1.0, 1.0, 1.0)
     map_path = None
+    need_world_refresh = False
     if earth_light:  # the Earth's light for this step's state
         map_path, new = earth_light.at(step)
         if new and str(map_path) != shown_map:  # (else in the world since the last answer)
             tm = time.perf_counter()
-            set_map(map_path)
+            set_map(map_path, refresh=False)
+            need_world_refresh = True
             times["new_map"] = 1e3 * (time.perf_counter() - tm)
     scale = light_scale(peak)
     if scale != LEVEL["scale"]:  # (EEVEE: entering or leaving the umbra, a new map's level)
         tm = time.perf_counter()
         LEVEL["scale"] = scale
         background.inputs["Strength"].default_value = scale
-        refresh_world()
+        need_world_refresh = True
         times["new_scale"] = 1e3 * (time.perf_counter() - tm)
+    if need_world_refresh:
+        tm = time.perf_counter()
+        refresh_world()
+        times["world_refresh"] = 1e3 * (time.perf_counter() - tm)
     sun_data.energy = args.sun_strength * peak * scale
     root.matrix_world = Matrix(step.target_pose.tolist()) @ Matrix.Scale(root.scale[0], 4)
     camera.matrix_world = Matrix(step.world_from_camera.tolist())
@@ -1623,6 +1673,24 @@ for step in each(steps):
         answer["objects"] = [oid for oid, p in zip(roster.ids, poses, strict=True)
                              if p is not None]  # fmt: skip
     t3 = time.perf_counter()
+    if args.drop_raw:  # the composed image is the frame
+        exr.unlink(missing_ok=True)
+        answer["rgba"] = None
+    if pipeline:
+        finish_in_flight()
+        dt = (when - last).total_seconds() if last else 0.0
+        pending = server.compose_async(
+            step.world_from_camera, K, args.width, args.height, stage, step.utc, rgba,
+            k_rgb, args.output / "composed" / f"{step.name}.png", dt=dt,
+            scale=args.compose_scale, supersample=args.compose_supersample, earth=earth,
+            supersample_where=args.compose_supersample_where, exposure=args.compose_exposure,
+            bbox=covered, premultiplied=True, reply="png" if args.compose_png else "none",
+            profile=args.timing)  # fmt: skip
+        t_send = time.perf_counter()
+        last = when
+        in_flight = (pending, answer, times, raw, step.name, shine, t0, t1, t2, t3, t_send,
+                     covered, box)
+        continue
     if args.compose and server:
         dt = (when - last).total_seconds() if last else 0.0
         composed = server.compose(
@@ -1639,9 +1707,6 @@ for step in each(steps):
     if raw is not None:
         raw.result()  # the frame's file on disk before it is answered
     last = when
-    if args.drop_raw:  # the composed image is the frame
-        exr.unlink(missing_ok=True)
-        answer["rgba"] = None
     if args.timing:
         t5 = time.perf_counter()
         times.update(lights=1e3 * (t1 - t0), frame=1e3 * (t2 - t1), files=1e3 * (t3 - t2),
@@ -1658,6 +1723,7 @@ for step in each(steps):
             tm = time.perf_counter()
             set_map(path)
             after["new_map_after_answer"] = 1e3 * (time.perf_counter() - tm)
+finish_in_flight()
 raw_files.shutdown()
 if server:
     earth_light.close()
