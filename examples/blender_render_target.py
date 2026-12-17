@@ -1021,7 +1021,11 @@ def draw_pixels(read=True, update=True):
             off.free()
         dw = min(lw, max(dw if dw <= lw else 0, -(-(x1 - x0) // 64) * 64))
         dh = min(lh, max(dh if dh <= lh else 0, -(-(y1 - y0) // 64) * 64))
-        off = VIEW["offscreen"] = gpu.types.GPUOffScreen(dw, dh, format="RGBA32F")
+        fmt = "RGBA16F" if args.drop_raw else "RGBA32F"
+        try:
+            off = VIEW["offscreen"] = gpu.types.GPUOffScreen(dw, dh, format=fmt)
+        except (ValueError, TypeError):
+            off = VIEW["offscreen"] = gpu.types.GPUOffScreen(dw, dh, format="RGBA32F")
     dx = min(max(0, x0 - (dw - x1 + x0) // 2), lw - dw)
     dy = min(max(0, y0 - (dh - y1 + y0) // 2), lh - dh)
     if update:
@@ -1207,25 +1211,30 @@ def render_frame(path, box=None, times=None):
     if (w * k, h * k) != (x1 - x0, y1 - y0):
         raise RuntimeError(f"Blender rendered {w} x {h} for the box {box} at 1/{k}")
     t2 = time.perf_counter()
-    covered = rgba[..., 3] > 0
-    rows, cols = np.flatnonzero(covered.any(axis=1)), np.flatnonzero(covered.any(axis=0))
+    alpha = rgba[..., 3]
+    rows = np.flatnonzero(alpha.max(axis=1) > 0)
     if not len(rows):
         if times is not None:
             times.update(render=1e3 * (t1 - t0), read=1e3 * (t2 - t1), crop=0.0)
         return None, (0, 0, 0, 0)
-    r0, r1, c0, c1 = int(rows[0]), int(rows[-1]) + 1, int(cols[0]), int(cols[-1]) + 1
+    r0, r1 = int(rows[0]), int(rows[-1]) + 1
+    cols = np.flatnonzero(alpha[r0:r1].max(axis=0) > 0)
+    c0, c1 = int(cols[0]), int(cols[-1]) + 1
     if k > 1:  # the covered part and two pixels around it (the cubic's reach), upscaled
         r0, r1, c0, c1 = max(0, r0 - 2), min(h, r1 + 2), max(0, c0 - 2), min(w, c1 + 2)
         rgba = upscale(rgba[r0:r1, c0:c1], k)
         h, oy, ox = h * k, r0 * k, c0 * k  # the upscaled part's place in the box (bottom first)
-        covered = rgba[..., 3] > 0
-        rows, cols = np.flatnonzero(covered.any(axis=1)), np.flatnonzero(covered.any(axis=0))
-        r0, r1, c0, c1 = int(rows[0]), int(rows[-1]) + 1, int(cols[0]), int(cols[-1]) + 1
-        crop = rgba[r0:r1, c0:c1][::-1].copy()
+        alpha = rgba[..., 3]
+        rows = np.flatnonzero(alpha.max(axis=1) > 0)
+        r0, r1 = int(rows[0]), int(rows[-1]) + 1
+        cols = np.flatnonzero(alpha[r0:r1].max(axis=0) > 0)
+        c0, c1 = int(cols[0]), int(cols[-1]) + 1
+        crop = rgba[r0:r1, c0:c1].astype(np.float16)[::-1] if args.drop_raw else (
+            rgba[r0:r1, c0:c1][::-1].copy())
         r0, r1, c0, c1 = r0 + oy, r1 + oy, c0 + ox, c1 + ox
-    else:  # (half floats as the server takes them, in the same pass, when no .npy is made)
-        crop = rgba[r0:r1, c0:c1][::-1]
-        crop = crop.astype(np.float16) if args.drop_raw else crop.copy()
+    else:  # (contiguous SIMD float32->float16 cast before row flip when no .npy is made)
+        crop = rgba[r0:r1, c0:c1].astype(np.float16)[::-1] if args.drop_raw else (
+            rgba[r0:r1, c0:c1][::-1].copy())
     if times is not None:
         times.update(render=1e3 * (t1 - t0), read=1e3 * (t2 - t1),
                      crop=1e3 * (time.perf_counter() - t2))  # fmt: skip
@@ -1338,12 +1347,12 @@ def light_scale(peak):
 
 
 def refresh_world():
-    """EEVEE's viewport after a change of the world: its world probe redone in a draw of 16
-    samples or more without GPU->CPU readback."""
+    """EEVEE's viewport after a change of the world: its world probe redone in a draw without
+    GPU->CPU readback (8 samples for low-sample iterate runs, 16+ otherwise)."""
     if VIEW["on"]:
         world.update_tag()
         samples = scene.eevee.taa_samples
-        scene.eevee.taa_samples = max(16, samples)
+        scene.eevee.taa_samples = max(8 if samples <= 4 else 16, samples)
         draw_pixels(read=False)
         scene.eevee.taa_samples = samples
 
