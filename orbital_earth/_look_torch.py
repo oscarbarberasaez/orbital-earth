@@ -15,6 +15,25 @@ from . import look as L
 from ._core import fused
 
 _LUMA = None
+_FAST_LOOK_CACHE = {}
+
+
+def _fast_look(device):
+    """orbital_earth.fast.look on CUDA when warp-lang is installed, else None."""
+    if device.type != "cuda":
+        return None
+    cached = _FAST_LOOK_CACHE.get(device.type)
+    if cached is not None:
+        return cached or None
+    import importlib.util
+
+    if importlib.util.find_spec("warp") is None:
+        _FAST_LOOK_CACHE[device.type] = False
+        return None
+    from .fast import look as fl
+
+    _FAST_LOOK_CACHE[device.type] = fl
+    return fl
 
 
 def _luma(device):
@@ -291,15 +310,24 @@ def _camera_look(radiance, white, exposure, toe, balance, blur):
     pad, hp, wp = _padded_size(h, w, _BLOOM + _WINGS)
     iy, ix = _reflect_index(h, -pad, hp, device), _reflect_index(w, -pad, wp, device)
     toe = bool(toe)
-    normal, peak = _bloom_source(rad, iy, ix, p, toe)
+    fl = _fast_look(device)
+    if fl is not None:
+        normal, peak = fl.bloom_source(rad, iy, ix, p, toe, L.GLARE_KNEE)
+    else:
+        normal, peak = _bloom_source(rad, iy, ix, p, toe)
     spectrum = torch.fft.rfft2(normal)
     torch.view_as_real(spectrum).mul_(_spectrum(hp, wp, _BLOOM, device)[..., None])
     vignette = _vignette(h, w, device)
     peak = float(peak)
     if not peak > L.GLARE_KNEE:  # no solar disc in the frame: no wings
-        glare = torch.fft.irfft2(spectrum, s=(hp, wp))[:, pad : pad + h, pad : pad + w]
-        return _finish(rad, glare, vignette, p, toe)
-    extra = _wing_source(rad, iy, ix, p, toe)
+        glare_full = torch.fft.irfft2(spectrum, s=(hp, wp))
+        if fl is not None:
+            return fl.finish(rad, glare_full, vignette, p, toe, pad)
+        return _finish(rad, glare_full[:, pad : pad + h, pad : pad + w], vignette, p, toe)
+    if fl is not None:
+        extra = fl.wing_source(rad, iy, ix, p, toe, L.GLARE_KNEE)
+    else:
+        extra = _wing_source(rad, iy, ix, p, toe)
     # the wings' source up to _FFT_RANGE times the white by FFT; above it (a solar disc's
     # core under a dark exposure) on its bounding box as direct sums: the rounding of an FFT,
     # ~1e-7 of the largest value, is spread over the whole image
@@ -309,7 +337,7 @@ def _camera_look(radiance, white, exposure, toe, balance, blur):
         extra = torch.clamp(extra, max=_FFT_RANGE)
     torch.view_as_real(spectrum).addcmul_(torch.view_as_real(torch.fft.rfft2(extra)),
                                           _spectrum(hp, wp, _WINGS, device)[..., None])
-    glare = torch.fft.irfft2(spectrum, s=(hp, wp))[:, pad : pad + h, pad : pad + w]
+    glare_full = torch.fft.irfft2(spectrum, s=(hp, wp))
     wide = _blur_sum(_quarter(extra[None, :, pad : pad + h, pad : pad + w]), _WIDE_WINGS)
     if core is not None:
         small = _quarter(core[None])
@@ -317,7 +345,9 @@ def _camera_look(radiance, white, exposure, toe, balance, blur):
     wide = F.interpolate(wide, size=(h, w), mode="bilinear", align_corners=False)[0]
     if core is not None:
         wide = wide + _compact_blur(core, _WINGS, _box(core))
-    return _finish_wide(rad, glare, wide, vignette, p, toe)
+    if fl is not None:
+        return fl.finish_wide(rad, glare_full, wide, vignette, p, toe, pad)
+    return _finish_wide(rad, glare_full[:, pad : pad + h, pad : pad + w], wide, vignette, p, toe)
 
 
 def _quarter(x):
@@ -378,9 +408,14 @@ def meter(radiance, alpha=None, mode="average", balance=L.WHITE_BALANCE):
     if lit < L.MIN_LIT_FRACTION * nb:
         return peak / L.TARGET_LEVEL if peak > 0 else None
     white = _sorted_at(s[nb - lit :], lit, 0.5) / L.MID_GREY
-    gains = torch.tensor(np.float32(balance) / np.float32(white), device=rgb.device)
-    coloured = int(_coloured(rgb, gains, background if background is not None else
-                             torch.ones((), dtype=torch.bool, device=rgb.device)))  # fmt: skip
+    fl = _fast_look(rgb.device)
+    if fl is not None:
+        gains_np = np.float32(balance) / np.float32(white)
+        coloured = fl.coloured_count(rgb, gains_np, background, L.GLARE_KNEE, L.COLOUR_RATIO)
+    else:
+        gains = torch.tensor(np.float32(balance) / np.float32(white), device=rgb.device)
+        coloured = int(_coloured(rgb, gains, background if background is not None else
+                                 torch.ones((), dtype=torch.bool, device=rgb.device)))  # fmt: skip
     if np.float32(coloured) / np.float32(nb) < L.COLOUR_AREA:
         return white
     return _spare_colour(rgb if background is None else rgb[background], white, balance)
