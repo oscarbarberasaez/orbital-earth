@@ -1,0 +1,269 @@
+"""Fused NVIDIA Warp CUDA kernels for orbital_earth._look_torch: replaces the @fused PyTorch
+passes (_bloom_source, _wing_source, _finish, _finish_wide, _coloured) so native Windows
+(without Triton) runs camera_look in a single pass per stage instead of ~20 eager intermediate
+tensors (~600 MB VRAM traffic per 1080p frame)."""
+
+import torch
+import warp as wp
+
+from .renderer import _warp
+
+
+@wp.func
+def _exposed_rgb(v: wp.vec3, p: wp.array(dtype=wp.float32), use_toe: int) -> wp.vec3:
+    inv_w = p[0]
+    exp = p[1]
+    x = (v[0] / inv_w) * exp * p[2]
+    y = (v[1] / inv_w) * exp * p[3]
+    z = (v[2] / inv_w) * exp * p[4]
+    if use_toe != 0:
+        t = p[5]
+        t1 = p[6]
+        x = (x * x) / (x + t) * t1
+        y = (y * y) / (y + t) * t1
+        z = (z * z) / (z + t) * t1
+    return wp.vec3(x, y, z)
+
+
+@wp.func
+def _aces_u8(v: float) -> wp.uint8:
+    y = wp.clamp(v * (2.51 * v + 0.03) / (v * (2.43 * v + 0.59) + 0.14), 0.0, 1.0)
+    if y <= 0.0031308:
+        srgb = 12.92 * y
+    else:
+        srgb = 1.055 * wp.pow(y, 1.0 / 2.4) - 0.055
+    srgb = wp.clamp(srgb, 0.0, 1.0)
+    return wp.uint8(int(srgb * 255.0 + 0.5))
+
+
+@wp.kernel
+def _bloom_source_k(rad: wp.array2d(dtype=wp.vec3), iy: wp.array(dtype=wp.int64),
+                    ix: wp.array(dtype=wp.int64), p: wp.array(dtype=wp.float32), use_toe: int,
+                    glare_knee: float, out_normal: wp.array3d(dtype=wp.float32),
+                    out_peak: wp.array(dtype=wp.float32)):  # fmt: skip
+    """Fused reflect-101 gather + expose + toe + clamp -> CHW normal & peak above glare_knee."""
+    r, c = wp.tid()
+    e = _exposed_rgb(rad[int(iy[r]), int(ix[c])], p, use_toe)
+    bx = wp.max(e[0] - 1.0, 0.0)
+    by = wp.max(e[1] - 1.0, 0.0)
+    bz = wp.max(e[2] - 1.0, 0.0)
+    out_normal[0, r, c] = wp.min(bx, glare_knee)
+    out_normal[1, r, c] = wp.min(by, glare_knee)
+    out_normal[2, r, c] = wp.min(bz, glare_knee)
+    m = wp.max(wp.max(bx, by), bz)
+    if m > glare_knee:
+        wp.atomic_max(out_peak, 0, m)
+
+
+@wp.kernel
+def _wing_source_k(rad: wp.array2d(dtype=wp.vec3), iy: wp.array(dtype=wp.int64),
+                   ix: wp.array(dtype=wp.int64), p: wp.array(dtype=wp.float32), use_toe: int,
+                   glare_knee: float, out_extra: wp.array3d(dtype=wp.float32)):  # fmt: skip
+    """Fused reflect-101 gather + expose + toe -> CHW excess above glare_knee."""
+    r, c = wp.tid()
+    e = _exposed_rgb(rad[int(iy[r]), int(ix[c])], p, use_toe)
+    bx = wp.max(e[0] - 1.0, 0.0)
+    by = wp.max(e[1] - 1.0, 0.0)
+    bz = wp.max(e[2] - 1.0, 0.0)
+    out_extra[0, r, c] = bx - wp.min(bx, glare_knee)
+    out_extra[1, r, c] = by - wp.min(by, glare_knee)
+    out_extra[2, r, c] = bz - wp.min(bz, glare_knee)
+
+
+@wp.kernel
+def _finish_k(rad: wp.array2d(dtype=wp.vec3), glare: wp.array3d(dtype=wp.float32),
+              vignette: wp.array2d(dtype=wp.float32), p: wp.array(dtype=wp.float32), use_toe: int,
+              pad: int, out_srgb: wp.array3d(dtype=wp.uint8)):  # fmt: skip
+    """Fused expose + add padded CHW glare + vignette + ACES + sRGB uint8."""
+    r, c = wp.tid()
+    e = _exposed_rgb(rad[r, c], p, use_toe)
+    v = vignette[r, c]
+    pr = pad + r
+    pc = pad + c
+    out_srgb[r, c, 0] = _aces_u8((e[0] + glare[0, pr, pc]) * v)
+    out_srgb[r, c, 1] = _aces_u8((e[1] + glare[1, pr, pc]) * v)
+    out_srgb[r, c, 2] = _aces_u8((e[2] + glare[2, pr, pc]) * v)
+
+
+@wp.kernel
+def _finish_wide_k(rad: wp.array2d(dtype=wp.vec3), glare: wp.array3d(dtype=wp.float32),
+                   wide: wp.array3d(dtype=wp.float32), vignette: wp.array2d(dtype=wp.float32),
+                   p: wp.array(dtype=wp.float32), use_toe: int, pad: int,
+                   out_srgb: wp.array3d(dtype=wp.uint8)):  # fmt: skip
+    """Fused expose + add padded CHW glare + wide wings + vignette + ACES + sRGB uint8."""
+    r, c = wp.tid()
+    e = _exposed_rgb(rad[r, c], p, use_toe)
+    v = vignette[r, c]
+    pr = pad + r
+    pc = pad + c
+    out_srgb[r, c, 0] = _aces_u8((e[0] + glare[0, pr, pc] + wide[0, r, c]) * v)
+    out_srgb[r, c, 1] = _aces_u8((e[1] + glare[1, pr, pc] + wide[1, r, c]) * v)
+    out_srgb[r, c, 2] = _aces_u8((e[2] + glare[2, pr, pc] + wide[2, r, c]) * v)
+
+
+@wp.kernel
+def _coloured_k(rgb: wp.array(dtype=wp.vec3), g0: float, g1: float, g2: float, glare_knee: float,
+                ratio: float, has_bg: int, bg: wp.array(dtype=wp.uint8),
+                count: wp.array(dtype=wp.int32)):  # fmt: skip
+    """Count saturated background pixels above white (for meter)."""
+    i = wp.tid()
+    if has_bg != 0 and bg[i] == wp.uint8(0):
+        return
+    v = rgb[i]
+    r = v[0] * g0
+    g = v[1] * g1
+    b = v[2] * g2
+    hi = wp.max(wp.max(r, g), b)
+    lo = wp.min(wp.min(r, g), b)
+    if hi > 1.0 and hi < glare_knee and hi > ratio * lo:
+        wp.atomic_add(count, 0, 1)
+
+
+_SCRATCH = {}
+_STREAMS = {}
+
+
+def _stream(device):
+    if device.type != "cuda":
+        return None
+    s = torch.cuda.current_stream(device)
+    stream = _STREAMS.get(s.cuda_stream)
+    if stream is None:
+        stream = _STREAMS[s.cuda_stream] = wp.stream_from_torch(s)
+    return stream
+
+
+def bloom_source(rad, iy, ix, p, toe, glare_knee):
+    _warp()
+    dev = rad.device
+    rad32 = rad.to(torch.float32).contiguous()
+    hp, wp_ = int(iy.numel()), int(ix.numel())
+    key = ("norm", dev, hp, wp_)
+    out = _SCRATCH.get(key)
+    if out is None:
+        out = _SCRATCH[key] = torch.empty((3, hp, wp_), dtype=torch.float32, device=dev)
+    pk_key = ("peak", dev)
+    peak = _SCRATCH.get(pk_key)
+    if peak is None:
+        peak = _SCRATCH[pk_key] = torch.zeros(1, dtype=torch.float32, device=dev)
+    else:
+        peak.zero_()
+    wp.launch(
+        _bloom_source_k,
+        dim=(hp, wp_),
+        inputs=[
+            wp.from_torch(rad32, dtype=wp.vec3),
+            wp.from_torch(iy.contiguous()),
+            wp.from_torch(ix.contiguous()),
+            wp.from_torch(p.contiguous()),
+            1 if toe else 0,
+            float(glare_knee),
+            wp.from_torch(out),
+            wp.from_torch(peak),
+        ],
+        device=wp.device_from_torch(dev),
+        stream=_stream(dev),
+    )
+    return out, peak[0]
+
+
+def wing_source(rad, iy, ix, p, toe, glare_knee):
+    _warp()
+    dev = rad.device
+    rad32 = rad.to(torch.float32).contiguous()
+    hp, wp_ = int(iy.numel()), int(ix.numel())
+    out = torch.empty((3, hp, wp_), dtype=torch.float32, device=dev)
+    wp.launch(
+        _wing_source_k,
+        dim=(hp, wp_),
+        inputs=[
+            wp.from_torch(rad32, dtype=wp.vec3),
+            wp.from_torch(iy.contiguous()),
+            wp.from_torch(ix.contiguous()),
+            wp.from_torch(p.contiguous()),
+            1 if toe else 0,
+            float(glare_knee),
+            wp.from_torch(out),
+        ],
+        device=wp.device_from_torch(dev),
+        stream=_stream(dev),
+    )
+    return out
+
+
+def finish(rad, glare_padded, vignette, p, toe, pad):
+    _warp()
+    dev = rad.device
+    rad32 = rad.to(torch.float32).contiguous()
+    h, w = rad32.shape[:2]
+    out = torch.empty((h, w, 3), dtype=torch.uint8, device=dev)
+    wp.launch(
+        _finish_k,
+        dim=(h, w),
+        inputs=[
+            wp.from_torch(rad32, dtype=wp.vec3),
+            wp.from_torch(glare_padded.contiguous()),
+            wp.from_torch(vignette.contiguous()),
+            wp.from_torch(p.contiguous()),
+            1 if toe else 0,
+            int(pad),
+            wp.from_torch(out),
+        ],
+        device=wp.device_from_torch(dev),
+        stream=_stream(dev),
+    )
+    return out
+
+
+def finish_wide(rad, glare_padded, wide, vignette, p, toe, pad):
+    _warp()
+    dev = rad.device
+    rad32 = rad.to(torch.float32).contiguous()
+    h, w = rad32.shape[:2]
+    out = torch.empty((h, w, 3), dtype=torch.uint8, device=dev)
+    wp.launch(
+        _finish_wide_k,
+        dim=(h, w),
+        inputs=[
+            wp.from_torch(rad32, dtype=wp.vec3),
+            wp.from_torch(glare_padded.contiguous()),
+            wp.from_torch(wide.contiguous()),
+            wp.from_torch(vignette.contiguous()),
+            wp.from_torch(p.contiguous()),
+            1 if toe else 0,
+            int(pad),
+            wp.from_torch(out),
+        ],
+        device=wp.device_from_torch(dev),
+        stream=_stream(dev),
+    )
+    return out
+
+
+def coloured_count(rgb, gains, background, glare_knee, ratio):
+    _warp()
+    dev = rgb.device
+    rgb32 = rgb.to(torch.float32).contiguous()
+    n = rgb32.shape[0]
+    cnt_key = ("cnt", dev)
+    cnt = _SCRATCH.get(cnt_key)
+    if cnt is None:
+        cnt = _SCRATCH[cnt_key] = torch.zeros(1, dtype=torch.int32, device=dev)
+    else:
+        cnt.zero_()
+    has_bg = 1 if (background is not None and background.ndim > 0) else 0
+    bg_u8 = (background.contiguous().view(torch.uint8) if has_bg
+             else torch.empty(1, dtype=torch.uint8, device=dev))
+    g0, g1, g2 = (float(gains[0]), float(gains[1]), float(gains[2]))
+    wp.launch(
+        _coloured_k,
+        dim=n,
+        inputs=[
+            wp.from_torch(rgb32, dtype=wp.vec3),
+            g0, g1, g2, float(glare_knee), float(ratio),
+            has_bg, wp.from_torch(bg_u8), wp.from_torch(cnt),
+        ],
+        device=wp.device_from_torch(dev),
+        stream=_stream(dev),
+    )
+    return int(cnt[0].item())

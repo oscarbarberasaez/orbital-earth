@@ -19,6 +19,10 @@ AIR_PARTS = 6
 COVER_MAX_BLOCK = 16  # the patch's cover_max: its blocks' side (texels)
 WHITE_GRID = 8  # the adaptive supersampling's white: one pixel in 8 x 8
 BORDER = 128  # rays per side of the image whose impact parameters bound the tables'
+_BORDER_T = np.linspace(0.0, 1.0, BORDER)
+_BORDER_Z = np.zeros(BORDER)
+_BORDER_1 = np.ones(BORDER)
+_BORDER_ONES = np.ones(4 * BORDER)
 
 
 @dataclass
@@ -192,6 +196,8 @@ class FastRenderer:
         self.jitter_mode = jitter
         self.options = RealtimeOptions.of(realtime)
         self._tables = {}  # (light slot, kind) -> the table's tensor
+        self._air_cache = {}  # slot -> cached (rho, cos_s, top_r, ax, phi_lo, phi_hi, n_phi, tab)
+        self._glow_cache = {}  # slot -> cached (rho, glow_away, n_glow, ax, tab)
         self.early_exit = float(early_exit)
         # wrapping a renderer (not its warp backend): render prefetches its tiled patches
         # by itself (EarthRenderer.prefetch), as the warp backend does
@@ -625,12 +631,11 @@ class FastRenderer:
         if rho <= top + 1.0:
             return None
         n = -position / rho
-        t = np.linspace(0.0, 1.0, BORDER)
         w, h = float(width), float(height)
-        x = np.concatenate([t * w, t * w, np.zeros(BORDER), np.full(BORDER, w)])
-        y = np.concatenate([np.zeros(BORDER), np.full(BORDER, h), t * h, t * h])
+        x = np.concatenate([_BORDER_T * w, _BORDER_T * w, _BORDER_Z, _BORDER_1 * w])
+        y = np.concatenate([_BORDER_Z, _BORDER_1 * h, _BORDER_T * h, _BORDER_T * h])
         m = rotation @ np.linalg.inv(k)
-        rays = (m @ np.stack([x, y, np.ones_like(x)])).T
+        rays = (m @ np.vstack([x, y, _BORDER_ONES])).T
         rays /= np.linalg.norm(rays, axis=1, keepdims=True)
         local = np.linalg.solve(m, n)  # the nadir in the pixel grid
         nadir = local[2] > 0 and 0 <= local[0] / local[2] <= w and 0 <= local[1] / local[2] <= h
@@ -655,7 +660,7 @@ class FastRenderer:
             self._tables[key] = t
         return t
 
-    def _air_tables(self, slot, lt, position, ranges):
+    def _air_tables(self, slot, lt, position, ranges, allow_approx=False):
         """The light's air table and (with its airglow) its airglow table, made on the
         device now (kernels.air_table, glow_table)."""
         from ..render import AIRGLOW_LAYERS
@@ -673,6 +678,8 @@ class FastRenderer:
         stream = self._stream()
         span = ranges["air_hi"] - ranges["lo"]
         margin = 0.01 * span + 1.0
+        rho = ranges["rho"]
+        cos_s = float(sun @ n)
         if o.air_table:
             rays = ranges["rays"]
             if ranges["nadir"]:
@@ -681,29 +688,78 @@ class FastRenderer:
                 phi = np.arctan2(np.abs(rays @ e2), rays @ e1)
                 pad = 2.0 * (phi.max() - phi.min()) / max(o.air_phi - 1, 1) + 0.01
                 phi_lo, phi_hi = max(phi.min() - pad, 0.0), min(phi.max() + pad, math.pi)
-            lt.axis = _axis(k.Axis(), ranges["lo"] - margin, ranges["air_hi"] + margin,
-                            o.air_u, ranges["cap_air"])  # fmt: skip
-            lt.n_phi, lt.phi_lo, lt.phi_hi = int(o.air_phi), float(phi_lo), float(phi_hi)
-            nodes = AIR_ENDS * o.air_u * o.air_phi
-            table = self._table((slot, "air"), nodes * AIR_PARTS)
-            lt.tab = wp.from_torch(table, dtype=wp.vec3)
-            wp.launch(k.air_table, dim=nodes,
-                      inputs=[origin, lt, self.air, float(self.clouds.top_r), lt.tab],
-                      device=self.device, stream=stream)  # fmt: skip
+            req_lo = max(ranges["lo"] - margin, -EARTH_RADIUS)
+            req_hi = min(ranges["air_hi"] + margin, ranges["cap_air"])
+            top_r = float(self.clouds.top_r)
+            k_rgb = (float(lt.k_rgb[0]), float(lt.k_rgb[1]), float(lt.k_rgb[2]))
+            cached = self._air_cache.get(slot)
+            hit = False
+            if cached is not None:
+                c_rho, c_cos, c_top, c_krgb, c_ax, c_plo, c_phi, c_np, c_tab = cached
+                if (c_top == top_r and c_krgb == k_rgb
+                        and c_np == int(o.air_phi) and c_ax.n == int(o.air_u)
+                        and req_lo >= c_ax.lo and req_hi <= c_ax.hi
+                        and phi_lo >= c_plo and phi_hi <= c_phi
+                        and (c_ax.hi - c_ax.lo) <= 1.5 * span + 500.0
+                        and (c_phi - c_plo) <= 1.5 * (phi_hi - phi_lo) + 0.1
+                        and ((c_rho == rho and c_cos == cos_s)
+                             or (allow_approx and abs(c_rho - rho) <= 50.0
+                                 and abs(c_cos - cos_s) <= 1e-4))):
+                    hit = True
+            if hit:
+                lt.axis = c_ax
+                lt.n_phi, lt.phi_lo, lt.phi_hi = c_np, c_plo, c_phi
+                lt.tab = c_tab
+            else:
+                extra = (0.025 * span + 100.0) if allow_approx else 0.0
+                phi_ex = 0.03 if allow_approx else 0.0
+                ax_lo = req_lo - extra
+                ax_hi = req_hi + extra
+                p_lo = max(phi_lo - phi_ex, 0.0)
+                p_hi = min(phi_hi + phi_ex, math.pi)
+                lt.axis = _axis(k.Axis(), ax_lo, ax_hi, o.air_u, ranges["cap_air"])
+                lt.n_phi, lt.phi_lo, lt.phi_hi = int(o.air_phi), float(p_lo), float(p_hi)
+                nodes = AIR_ENDS * o.air_u * o.air_phi
+                table = self._table((slot, "air"), nodes * AIR_PARTS)
+                lt.tab = wp.from_torch(table, dtype=wp.vec3)
+                wp.launch(k.air_table, dim=nodes,
+                          inputs=[origin, lt, self.air, top_r, lt.tab],
+                          device=self.device, stream=stream)  # fmt: skip
+                self._air_cache[slot] = (rho, cos_s, top_r, k_rgb, lt.axis, lt.phi_lo, lt.phi_hi,
+                                         lt.n_phi, lt.tab)  # fmt: skip
             lt.has_tab = 1
         if o.glow_table and lt.n_glow > 0:
-            rho = ranges["rho"]
             lt.glow_away = int(any(rho - EARTH_RADIUS <= h + 4.0 * w + 1.0
                                    for _, _, h, w in AIRGLOW_LAYERS))  # fmt: skip
-            span = ranges["glow_hi"] - ranges["lo"]
-            margin = 0.01 * span + 1.0
-            lt.glow_axis = _axis(k.Axis(), ranges["lo"] - margin, ranges["glow_hi"] + margin,
-                                 o.glow_u, ranges["cap_glow"])  # fmt: skip
-            nodes = 2 * 2 * o.glow_u
-            table = self._table((slot, "glow"), nodes)
-            lt.glow_tab = wp.from_torch(table, dtype=wp.vec3)
-            wp.launch(k.glow_table, dim=nodes, inputs=[origin, lt, self.air, lt.glow_tab],
-                      device=self.device, stream=stream)  # fmt: skip
+            g_span = ranges["glow_hi"] - ranges["lo"]
+            g_margin = 0.01 * g_span + 1.0
+            g_lo = max(ranges["lo"] - g_margin, -EARTH_RADIUS)
+            g_hi = min(ranges["glow_hi"] + g_margin, ranges["cap_glow"])
+            g_lum = float(self.renderer.camera_model.k_luminance)
+            gc = self._glow_cache.get(slot)
+            ghit = False
+            if gc is not None:
+                c_rho, c_away, c_ng, c_lum, c_ax, c_tab = gc
+                if (c_away == lt.glow_away and c_ng == lt.n_glow and c_lum == g_lum
+                        and c_ax.n == int(o.glow_u)
+                        and g_lo >= c_ax.lo and g_hi <= c_ax.hi
+                        and (c_ax.hi - c_ax.lo) <= 1.5 * g_span + 500.0
+                        and (c_rho == rho or (allow_approx and abs(c_rho - rho) <= 50.0))):
+                    ghit = True
+            if ghit:
+                lt.glow_axis = c_ax
+                lt.glow_tab = c_tab
+            else:
+                g_ex = (0.025 * g_span + 100.0) if allow_approx else 0.0
+                lt.glow_axis = _axis(k.Axis(), g_lo - g_ex, g_hi + g_ex, o.glow_u,
+                                     ranges["cap_glow"])  # fmt: skip
+                nodes = 2 * 2 * o.glow_u
+                table = self._table((slot, "glow"), nodes)
+                lt.glow_tab = wp.from_torch(table, dtype=wp.vec3)
+                wp.launch(k.glow_table, dim=nodes, inputs=[origin, lt, self.air, lt.glow_tab],
+                          device=self.device, stream=stream)  # fmt: skip
+                self._glow_cache[slot] = (rho, lt.glow_away, lt.n_glow, g_lum, lt.glow_axis,
+                                          lt.glow_tab)  # fmt: skip
             lt.has_glow_tab = 1
 
     def _stream(self):
@@ -989,9 +1045,13 @@ class FastRenderer:
             ranges = self._ray_ranges(position, rotation, np.asarray(camera.K, np.float64),
                                       camera.width, camera.height)  # fmt: skip
             if ranges is not None:
-                self._air_tables(0, sun_light, position, ranges)
+                # Multi-frame air/glow table reuse for 1x realtime (iterate); keep exact
+                # per-frame tables for supersampled / WorldReuse (production) bit-exactness.
+                approx_air = (ss == 1 and self.lattice is None
+                              and getattr(self.renderer, "reuse", None) is None)  # fmt: skip
+                self._air_tables(0, sun_light, position, ranges, allow_approx=approx_air)
                 if moon:
-                    self._air_tables(1, moon_light, position, ranges)
+                    self._air_tables(1, moon_light, position, ranges, allow_approx=approx_air)
         self._views += 1
         # (a whole frame: the white it chooses by is the frame's)
         adaptive = (self._quality == "realtime" and self.options.adaptive and ss > 1
