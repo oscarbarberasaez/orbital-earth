@@ -325,10 +325,11 @@ class TiledLayer:
         dlat, dlon = self._offsets(lat, lon, device)
         h, w = arrays.shape if isinstance(arrays, _Joined) else arrays["own"].shape[:2]
         # source texel coordinates in `arrays`, normalised for grid_sample (texel centres)
-        src_r = torch.as_tensor(rows, dtype=torch.float32)[:, None] - dlat / self.deg
-        src_c = torch.as_tensor(cols, dtype=torch.float32)[None, :] + dlon / self.deg
-        grid = torch.stack([(src_c / w) * 2 - 1, (src_r / h) * 2 - 1], dim=-1)[None]
-        lut = torch.tensor(srgb_decode_table(), device=device)
+        src_r = (rows.to(torch.float32)[:, None] - dlat / self.deg).contiguous()
+        src_c = (cols.to(torch.float32)[None, :] + dlon / self.deg).contiguous()
+        fast_adv = _fast_advect(device)
+        grid = None
+        lut = torch.tensor(srgb_decode_table(), dtype=torch.float32, device=device)
         out = {}
         for name in list(arrays.keys()):
             if name in ("surface", "terrain"):  # the ground does not move
@@ -340,6 +341,20 @@ class TiledLayer:
             value = arrays[name]
             t = torch.as_tensor(np.ascontiguousarray(value) if isinstance(value, np.ndarray)
                                 else value, device=device)  # fmt: skip
+            if fast_adv is not None and name == "own" and t.dtype == torch.uint8 and t.ndim == 3:
+                out[name] = fast_adv.warp_own_u8(t, lut, src_r, src_c)
+                del t
+                continue
+            if fast_adv is not None and name == "cirrus" and t.dtype == torch.bool and t.ndim == 2:
+                out[name] = fast_adv.warp_bool(t, src_r, src_c)
+                del t
+                continue
+            if fast_adv is not None and t.dtype == torch.float16 and t.ndim == 2:
+                out[name] = fast_adv.warp_scalar_f16(t, src_r, src_c)
+                del t
+                continue
+            if grid is None:
+                grid = torch.stack([(src_c / w) * 2 - 1, (src_r / h) * 2 - 1], dim=-1)[None]
             channels = []
             # one channel at a time (a source of ~60 Mpx: its RGB at once as int64 indices and
             # float32 took ~2.5 GB while the current patch was held)
@@ -413,6 +428,19 @@ class TiledLayer:
                                    feather=scalar(math.radians(self.feather_deg)),
                                    focus=torch.zeros(4, dtype=torch.float64, device=device))
         return patch
+
+
+def _fast_advect(device):
+    """orbital_earth.fast.advect on CUDA when warp-lang is installed, else None."""
+    if torch.device(device).type != "cuda":
+        return None
+    import importlib.util
+
+    if importlib.util.find_spec("warp") is None:
+        return None
+    from .fast import advect
+
+    return advect
 
 
 class _Joined:

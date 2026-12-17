@@ -140,9 +140,80 @@ the reuse left 2.1-2.4 GB of the card's 15.9 GB free at its peak; with the reuse
 card's peak 15.2 GB with 1.9 GB of other programs before the run: [Reuse](#reuse)). With
 a heavier Isaac Sim scene, `--server-handover single`.
 
-**At 1080p.** The commands of the starting configuration (your asset as in §4: `--asset`,
-`--target-usd`); the paths are examples:
+### Fastest setup (native server, SharedMemory and pipelining)
 
+For maximum throughput on Windows (or Linux), run `orbital-earth serve` natively in the same OS as
+the engine rather than across WSL2:
+
+1. **Native CUDA server environment (Windows).** Create a dedicated Python 3.12 venv with CUDA
+   PyTorch and Warp (`warp-lang>=1.19`) — once per machine:
+
+       uv venv C:\path\to\server-venv --python 3.12
+       uv pip install --python C:\path\to\server-venv\Scripts\python.exe torch --index-url https://download.pytorch.org/whl/cu128
+       uv pip install --python C:\path\to\server-venv\Scripts\python.exe -e ".[fast]"
+
+2. **Automatic native detection and SharedMemory.** When `--server-python` points to a Windows
+   executable (e.g. `C:\...\python.exe`), `EarthServer.start` automatically runs the server
+   natively (`wsl=False`) over `127.0.0.1` loopback and negotiates a 4-slot
+   `multiprocessing.shared_memory` ring (`op="shm"`). Target RGBA crops transfer directly through
+   shared RAM (~0.34 ms vs ~4.5–5.9 ms over WSL2 TCP) and composed PNGs / `.hdr` maps write
+   directly to local NTFS instead of WSL's `/mnt/c` bridge. Passing a POSIX path (e.g.
+   `/home/.../python`) still launches through WSL as before.
+3. **1-frame batch pipelining (`--pipeline`) and Isaac Sim Kit latency pipelining.** Enabled
+   automatically in batch runs (everything except `--steps -`) when `--compose` is set: step *N*'s
+   `compose` overlaps with step *N+1*'s engine render (`EarthServer.compose_async`). Because the
+   server processes requests in strict FIFO order (`earth(N)`, `compose(N)`, `earth(N+1)`,
+   `compose(N+1)`), composed PNGs are bit-for-bit identical to `--no-pipeline`. In Isaac Sim with
+   `--capture direct`, batch `--pipeline` also pipelines Kit's internal `latency`-update annotator
+   queue so each step runs only `--subframes` `kit.update()` calls instead of `--subframes +
+   latency` (halving RTX work at identical quality; verified against synchronous capture at
+   0.16/255 mean MAE and zero frame lag). Closed-loop `--steps -` (`EngineSession`) keeps
+   pipelining off automatically so every step is answered before the next arrives.
+4. **Drop raw `.npy` when keeping only composed images.** Pass `--compose --drop-raw --tiles ...`
+   (already default for Isaac Sim with `--compose`). Keep `--environment-raw` at its default (`True`)
+   so environment maps travel as raw floats without synchronous `.hdr` round-trips.
+
+**Measured (native Windows server + SharedMemory + pipelining).** NVIDIA GeForce RTX 5080
+(16 GB), Windows 11, PyTorch 2.11+cu128, Warp 1.20.1, 1920 × 1080, 40° FOV, `--compose --drop-raw
+--tiles` on the 15360 × 7680 global product and full tiled product (63 steady steps of `demo_steps`
+after 3 warm-up steps):
+
+| engine | `iterate` median / sustained | `iterate` p95 | `production` median / sustained | `production` p95 | vs WSL2 baseline (med / sust) |
+|---|---|---|---|---|---|
+| **MuJoCo** | **57.3 / 51.7 fps** (17.5 ms) | 25.9 ms | **32.1 / 30.0 fps** (31.2 ms) | 47.2 ms | +30% / +47% (`iterate`) · +26% / +36% (`production`) |
+| **Isaac Sim (RTX)** | **42.0 / 37.1 fps** (23.8 ms) | 47.6 ms | **24.3 / 21.2 fps** (41.1 ms) | 70.8 ms | +62% / +67% (`iterate`) · +16% / +20% (`production`) |
+| **Blender (EEVEE)** | **41.2 / 34.2 fps** (24.3 ms) | 53.3 ms | **28.9 / 22.8 fps** (34.6 ms) | 76.5 ms | +24% / +16% (`iterate`) · +31% / +11% (`production`) |
+
+*(In Isaac Sim `iterate`, passing `--subframes 1` reaches **50.3 / 42.9 fps**; in Blender `iterate`,
+keeping `--render-scale 1.0` is faster than `0.5` on an RTX 5080 because CPU bicubic upscaling
+adds more time than EEVEE saves on the cropped target box.)*
+
+**At 1080p.** The commands of the starting configuration (your asset as in §4: `--asset`,
+`--target-usd`); native Windows server first (fastest), then Linux / WSL:
+
+    # Windows native server (fastest: SharedMemory + 1-frame pipeline on by default)
+    # Products on NTFS or exposed from WSL via \\wsl.localhost\<distro>\...
+
+    # MuJoCo
+    C:\path\to\mujoco-venv\Scripts\python.exe examples\mujoco_render_target.py ^
+        --output runs\mujoco-1080p --preset iterate --width 1920 --height 1080 ^
+        --globe D:\earth\globe-2026-09-22 --tiles D:\earth\tiles-2026-09-22 ^
+        --server-python C:\path\to\server-venv\Scripts\python.exe --compose --compose-scale 1 --drop-raw
+
+    # Blender
+    "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" -b --factory-startup ^
+        --python examples\blender_render_target.py -- --output runs\blender-1080p ^
+        --preset iterate --width 1920 --height 1080 ^
+        --globe D:\earth\globe-2026-09-22 --tiles D:\earth\tiles-2026-09-22 ^
+        --server-python C:\path\to\server-venv\Scripts\python.exe --compose --compose-scale 1 --drop-raw
+
+    # Isaac Sim (iterate and production turn --drop-raw on with --compose)
+    C:\isaacsim\python.bat examples\isaac_render_target.py ^
+        --output runs\isaac-1080p --preset iterate --width 1920 --height 1080 ^
+        --globe D:\earth\globe-2026-09-22 --tiles D:\earth\tiles-2026-09-22 ^
+        --server-python C:\path\to\server-venv\Scripts\python.exe --compose --compose-scale 1
+
+    # Linux native (or Windows with a WSL server; examples):
     # Blender
     blender -b --python examples/blender_render_target.py -- --output runs/blender-1080p \
         --preset iterate --width 1920 --height 1080 \
