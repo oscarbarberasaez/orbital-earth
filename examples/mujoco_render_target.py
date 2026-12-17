@@ -129,7 +129,8 @@ parser.add_argument("--globe", help="orbital-earth's global product, as the serv
                     "the Earth's light made in the loop (without it, no earthshine)")
 parser.add_argument("--tiles", help="a tiled product, as the server sees it (for --compose)")
 parser.add_argument("--server-python", default="python3",
-                    help="the Python that runs `orbital-earth serve` (in WSL on Windows)")
+                    help="the Python that runs `orbital-earth serve` (Windows path runs natively "
+                    "with SharedMemory; POSIX path runs through WSL on Windows)")
 parser.add_argument("--server-vram", type=float, default=8.0,
                     help="the GPU memory the server may take (GB): the rest stays the engine's "
                     "(without a bound it takes what is free and the engine falls back slowly)")
@@ -191,9 +192,10 @@ parser.add_argument("--environment-every", type=float, default=1.0,
                     "every step)")
 parser.add_argument("--environment-width", type=int, default=256,
                     help="the maps' width (pixels; the lights are fitted to them)")
-parser.add_argument("--environment-raw", action="store_true",
-                    help="ask the server for each map's floats in its answer (no .hdr read "
-                    "back; a server that cannot sends none and the file is read)")
+parser.add_argument("--environment-raw", action=argparse.BooleanOptionalAction, default=True,
+                    help="ask the server for each map's floats in its answer (default; no .hdr "
+                    "read back; a server that cannot sends none and the file is read): "
+                    "--no-environment-raw reads every map's file")
 parser.add_argument("--environment-no-wait", action="store_true",
                     help="do not wait for a map's lights to be fitted at the step after its "
                     "request (~35 ms at 1080p): keep the lights before until the fit is done, "
@@ -215,6 +217,9 @@ parser.add_argument("--compose-png", action="store_true",
                     "~35 ms at 1080p, then on every step's time); by default the server writes "
                     "it behind the answer (complete when it appears; all of them before the "
                     "run ends)")
+parser.add_argument("--pipeline", action=argparse.BooleanOptionalAction, default=None,
+                    help="overlap the server's compose of step N with MuJoCo's render of "
+                    "step N+1 (1-frame pipeline; default: on in batch mode, off with --steps -)")
 parser.add_argument("--drop-raw", action="store_true",
                     help="with --compose: no frame nor depth (.npy) written, the composed "
                     "images kept (a video's frames); only the box the target covers is "
@@ -237,6 +242,7 @@ parser.add_argument("--check-earthshine", action="store_true",
 # --- the Earth's light as MuJoCo lights ------------------------------------------------------
 
 _WEIGHTS = {}  # (width, normals) -> irradiance_weights
+_WEIGHTS_T = {}  # (width, normals) -> C-contiguous weights.T for fast DGEMM
 
 
 def irradiance_weights(width, normals, keep=True):
@@ -267,8 +273,15 @@ def irradiance(radiance, normals, keep=False):
     MuJoCo directional light needs to light a face square to it as the map does. One product
     with irradiance_weights (`keep`: kept for the next maps)."""
     h, w = radiance.shape[:2]
-    weights = irradiance_weights(w, normals, keep)
-    return (np.asarray(radiance, np.float64).reshape(h * w, -1).T @ weights).T
+    normals_arr = np.ascontiguousarray(np.atleast_2d(normals), np.float64)
+    key = (int(w), normals_arr.tobytes())
+    wt = _WEIGHTS_T.get(key)
+    if wt is None:
+        weights = irradiance_weights(w, normals_arr, keep=False)
+        wt = np.ascontiguousarray(weights.T)
+        if keep and wt.nbytes <= 512 << 20:
+            _WEIGHTS_T[key] = wt
+    return wt @ np.asarray(radiance, np.float64).reshape(h * w, -1)
 
 
 def fibonacci(count):
@@ -290,29 +303,29 @@ def irradiance_target(radiance, to_map):
     return irradiance(radiance, NORMALS @ to_map.T, keep=True)
 
 
-_GRAMS = {}  # design's bytes -> (its Gram matrix, the step)
+_GRAMS = {}  # design's bytes -> (I - step * D^T D, step)
 
 
 def _nnls(design, target, iterations):
     """min |design x - target| with x >= 0, per column of target, by projected gradient:
-    x <- max(0, x - step (D^T D x - D^T t)), the Gram matrix D^T D (and the step, 1 / its
-    largest eigenvalue) kept per design (the same iterates as with D itself, to the rounding)."""
+    x <- max(0, (I - step D^T D) x + step D^T t), the iteration matrix kept per design."""
     key = (design.shape, design.tobytes())
     if key not in _GRAMS:
         if len(_GRAMS) > 16:
             _GRAMS.clear()
         gram = design.T @ design
-        _GRAMS[key] = gram, 1.0 / np.linalg.eigvalsh(gram).max()
-    gram, step = _GRAMS[key]
-    rhs = design.T @ target
+        step = 1.0 / np.linalg.eigvalsh(gram).max()
+        mat = np.ascontiguousarray(np.eye(design.shape[1]) - step * gram)
+        _GRAMS[key] = mat, step
+    mat, step = _GRAMS[key]
+    step_rhs = step * (design.T @ target)
     x = np.zeros((design.shape[1], target.shape[1]))
     g = np.empty_like(x)
+    matmul, maximum = np.matmul, np.maximum
     for _ in range(iterations):
-        np.matmul(gram, x, out=g)
-        g -= rhs
-        g *= step
-        x -= g
-        np.maximum(x, 0, out=x)
+        matmul(mat, x, out=g)
+        g += step_rhs
+        maximum(g, 0.0, out=x)
     return x
 
 
@@ -496,7 +509,7 @@ class FastRender:
     MARGIN = 2  # pixels around the geoms' projected boxes
     _CORNERS = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], float)
 
-    def __init__(self, model, renderer, bands=32, threads=None, crop=True, ring=2):
+    def __init__(self, model, renderer, bands=16, threads=None, crop=True, ring=2):
         self.model, self.renderer, self.bands, self.crop = model, renderer, bands, crop
         self.pool = ThreadPoolExecutor(threads or min(16, os.cpu_count() or 4))
         H, W = renderer.height, renderer.width
@@ -628,30 +641,77 @@ class FastRender:
         covers = np.zeros((rh, rw), bool)
         c_coef, d_coef = self.depth_coefficients()
         bands = min(self.bands, rh // 16) or min(rh, 1)  # bands of 16 rows at least
+        flipped = bool(r._gl_context)
+        z_contig = (self._zbuf[:rh * s * rw * s].reshape(rh * s, rw * s)
+                    if zbuf is not None else None)
+        c_contig = (self._rgb8[:rh * s * rw * s * 3].reshape(rh * s, rw * s, 3)
+                    if rgb8 is not None else None)
+        inv255 = np.float32(255.0)
 
         def band(k):
             r0, r1 = k * rh // bands, (k + 1) * rh // bands
-            z, c8 = zbuf[r0 * s:r1 * s], rgb8[r0 * s:r1 * s]
+            bh = r1 - r0
+            b0, b1 = (rh - r1, rh - r0) if flipped else (r0, r1)
+            zf = z_contig[b0 * s:b1 * s]
+            row_any = zf.reshape(bh, -1).max(axis=1) > 0
+            if not row_any.any():
+                return
+            nz_r = np.flatnonzero(row_any)
+            r_lo, r_hi = int(nz_r[0]), int(nz_r[-1]) + 1
+            col_any = zf[r_lo * s:r_hi * s].max(axis=0).reshape(rw, s).max(axis=1) > 0
+            nz_c = np.flatnonzero(col_any)
+            c_lo, c_hi = int(nz_c[0]), int(nz_c[-1]) + 1
+            dr, dc = r_hi - r_lo, c_hi - c_lo
+            tr0, tr1 = (r0 + (bh - r_hi), r0 + (bh - r_lo)) if flipped else (r0 + r_lo, r0 + r_hi)
+            # Single contiguous SIMD cast+divide+mask on the tight covered sub-box
+            z = z_contig[(b0 + r_lo) * s:(b0 + r_hi) * s, c_lo * s:c_hi * s]
+            c8 = c_contig[(b0 + r_lo) * s:(b0 + r_hi) * s, c_lo * s:c_hi * s]
             hit = z > 0
-            rgb = cover = nearest = None
-            for i in range(s):  # the sub-pixels in the order NumPy's sum over them takes
-                for j in range(s):
-                    covered = hit[i::s, j::s]
-                    colour = self.LEVELS[c8[i::s, j::s]]  # astype(float32) / 255
-                    colour *= covered[..., None]
-                    if rgb is None:
-                        rgb, cover = colour, covered.astype(np.float32)
-                        nearest = z[i::s, j::s].copy()
-                    else:
-                        rgb += colour
-                        cover += covered
-                        np.maximum(nearest, z[i::s, j::s], out=nearest)
-            rgba[r0:r1, :, :3] = rgb / np.maximum(cover, 1)[..., None]
-            rgba[r0:r1, :, 3] = cover / (s * s)
-            metres = (d_coef / (nearest.astype(np.float64) + c_coef)).astype(np.float32)
-            depth[r0:r1] = np.where(nearest > 0, metres, np.inf)
-            half[r0:r1] = rgba[r0:r1]
-            covers[r0:r1] = cover > 0
+            cf = c8.astype(np.float32)
+            cf /= inv255
+            cf *= hit[..., None]
+            if s == 1:
+                out_rgb = cf
+                out_a = hit.astype(np.float32)
+                cov_b = hit
+                nearest = z if frame else None
+            else:
+                cf = cf.reshape(dr, s, dc, s, 3)
+                hf = hit.reshape(dr, s, dc, s)
+                zf4 = z.reshape(dr, s, dc, s) if frame else None
+                rgb = cover = nearest = None
+                for i in range(s):  # exact sequential sub-pixel order matching render_reference
+                    bi = (s - 1 - i) if flipped else i
+                    for j in range(s):
+                        if rgb is None:
+                            rgb = cf[:, bi, :, j].copy()
+                            cover = hf[:, bi, :, j].astype(np.float32)
+                            if frame:
+                                nearest = zf4[:, bi, :, j].copy()
+                        else:
+                            rgb += cf[:, bi, :, j]
+                            cover += hf[:, bi, :, j]
+                            if frame:
+                                np.maximum(nearest, zf4[:, bi, :, j], out=nearest)
+                out_rgb = rgb / np.maximum(cover, 1)[..., None]
+                out_a = cover / (s * s)
+                cov_b = cover > 0
+            if flipped:
+                out_rgb = out_rgb[::-1]
+                out_a = out_a[::-1]
+                cov_b = cov_b[::-1]
+                if frame:
+                    nearest = nearest[::-1]
+            if frame:
+                rgba[tr0:tr1, c_lo:c_hi, :3] = out_rgb
+                rgba[tr0:tr1, c_lo:c_hi, 3] = out_a
+                metres = (d_coef / (nearest.astype(np.float64) + c_coef)).astype(np.float32)
+                depth[tr0:tr1, c_lo:c_hi] = np.where(nearest > 0, metres, np.inf)
+                half[tr0:tr1, c_lo:c_hi] = rgba[tr0:tr1, c_lo:c_hi]
+            else:
+                half[tr0:tr1, c_lo:c_hi, :3] = out_rgb
+                half[tr0:tr1, c_lo:c_hi, 3] = out_a
+            covers[tr0:tr1, c_lo:c_hi] = cov_b
 
         if bands:
             list(self.pool.map(band, range(bands)))
@@ -1021,7 +1081,43 @@ def main():
                        k_rgb=k_rgb, extra=extra, background=True,
                        arrays=not a.drop_raw)  # fmt: skip
     files = ThreadPoolExecutor(1)
+    pipeline = (a.steps != "-") if a.pipeline is None else a.pipeline
+    pipeline = bool(pipeline and a.compose and server)
+    in_flight = None
+    last_done = None
     last = None
+
+    def finish_in_flight():
+        nonlocal in_flight, last_done
+        if in_flight is None:
+            return
+        (pending, ans, tms, sname, dep_w, ids_w, log_line,
+         st0, st1, st2, st3, st_send, box_p) = in_flight
+        in_flight = None
+        tw0 = time.perf_counter()
+        composed = pending.result()
+        tw1 = time.perf_counter()
+        ans["composed"] = composed["out"]
+        if a.timing:
+            tms["server"] = composed.get("profile")
+        writer.wait(sname)  # the frame's files on disk before it is answered
+        if dep_w is not None:
+            dep_w.result()
+        if ids_w is not None:
+            ids_w.result()
+        tw2 = time.perf_counter()
+        if a.timing:
+            ref = last_done if last_done is not None else st0
+            tms.update(lights=1e3 * (st1 - st0), frame=1e3 * (st2 - st1), files=1e3 * (st3 - st2),
+                       compose=1e3 * ((st_send - st3) + (tw1 - tw0)),
+                       files_wait=1e3 * (tw2 - tw1), step=1e3 * (tw2 - ref),
+                       bbox=list(box_p))  # fmt: skip
+            ans["timing"] = {k: round(v, 2) if isinstance(v, float) else v
+                             for k, v in tms.items()}  # fmt: skip
+        last_done = tw2
+        reply(**ans)
+        print(log_line, file=sys.stderr, flush=True)
+
     for step in steps:
         t0 = time.perf_counter()
         times = {}
@@ -1079,6 +1175,22 @@ def main():
             answer["objects"] = [oid for oid, p in zip(roster.ids, poses, strict=True)
                                  if p is not None]  # fmt: skip
         t3 = time.perf_counter()
+        log_line = (f"{step.name} {step.utc} sunlight {shine.round(3)} "
+                    f"earthshine {earth_peak:.3g} gain {gain:.3g}")
+        if pipeline:
+            finish_in_flight()
+            dt = (when - last).total_seconds() if last else 0.0
+            pending = server.compose_async(
+                step.world_from_camera, K, a.width, a.height, stage, step.utc, half,
+                k_rgb, a.output / "composed" / f"{step.name}.png", gain=gain, dt=dt,
+                scale=a.compose_scale, supersample=a.compose_supersample, earth=earth,
+                supersample_where=a.compose_supersample_where, bbox=box,
+                reply="png" if a.compose_png else "none", profile=a.timing)  # fmt: skip
+            t_send = time.perf_counter()
+            last = when
+            in_flight = (pending, answer, times, step.name, depth_written, ids_written,
+                         log_line, t0, t1, t2, t3, t_send, box)
+            continue
         if a.compose and server:
             dt = (when - last).total_seconds() if last else 0.0
             composed = server.compose(
@@ -1105,8 +1217,8 @@ def main():
             answer["timing"] = {k: round(v, 2) if isinstance(v, float) else v
                                 for k, v in times.items()}  # fmt: skip
         reply(**answer)
-        print(f"{step.name} {step.utc} sunlight {shine.round(3)} earthshine {earth_peak:.3g} "
-              f"gain {gain:.3g}", file=sys.stderr, flush=True)  # fmt: skip
+        print(log_line, file=sys.stderr, flush=True)
+    finish_in_flight()
     writer.close()
     files.shutdown()
     if server:

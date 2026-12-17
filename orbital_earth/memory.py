@@ -99,10 +99,11 @@ def expandable_segments():
     end up reserved but unusable). Unless PYTORCH_CUDA_ALLOC_CONF already sets the allocator."""
     import contextlib
     import os
+    import sys
 
     import torch
 
-    if "PYTORCH_CUDA_ALLOC_CONF" in os.environ:
+    if sys.platform == "win32" or "PYTORCH_CUDA_ALLOC_CONF" in os.environ:
         return
     with contextlib.suppress(AttributeError, RuntimeError):  # older PyTorch, unsupported
         torch.cuda.memory._set_allocator_settings("expandable_segments:True")

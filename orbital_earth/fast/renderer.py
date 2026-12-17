@@ -126,6 +126,27 @@ def _cover_max(patch, globe):
     return out
 
 
+def _top_max(patch):
+    """Coarse upper bound of patch.top + 0.1 * patch.thick for kernels.shell (8x8 max-pool +
+    1-block dilation: ~1.6 MB for 7168^2, fits in L2 cache)."""
+    cached = getattr(patch, "_fast_top_max", None)
+    if cached is not None:
+        return cached
+    h, w = patch.top.shape
+    f = next(k for k in (8, 4, 2, 1) if h % k == 0 and w % k == 0)
+    if f == 1:
+        return None
+    t = (patch.top.float() + 0.1 * patch.thick.float())[None, None]
+    t = torch.nn.functional.max_pool2d(t, f, stride=f)
+    t = torch.cat([t[..., -1:], t, t[..., :1]], dim=-1)
+    t = torch.nn.functional.pad(t, (0, 0, 1, 1), mode="replicate")
+    t = torch.nn.functional.max_pool2d(t, 3, stride=1)
+    out = t[0, 0].half().contiguous()
+    with contextlib.suppress(AttributeError):
+        patch._fast_top_max = out
+    return out
+
+
 def _warp():
     import warp as wp
 
@@ -207,6 +228,7 @@ class FastRenderer:
         self._views = 0  # the views rendered (a fill is made before the next one)
         self.lattice = None  # see _geo
         self._streams = {}
+        self._sub_buf = None  # scratch (M * n_sub, 3) for compacted sub-ray fill
         self._vec_stub = self._array(torch.zeros((AIR_PARTS * 4, 3), dtype=torch.float32,
                                                  device=dev), dtype=wp.vec3)  # fmt: skip
         self._axis_stub = _axis(self.k.Axis(), 0.0, 1.0, 2, 1.0)
@@ -372,8 +394,11 @@ class FastRenderer:
         p = self.k.Patch()
         p.on = 0
         h = self._array(torch.zeros((2, 2), dtype=torch.float16, device=self.renderer.device))
-        p.cover = p.cover_max = p.tau = p.top = p.thick = h
-        p.has_max = 0
+        h4 = self._array(torch.zeros((2, 2, 4), dtype=torch.float16, device=self.renderer.device),
+                         dtype=self.wp.vec4h)  # fmt: skip
+        p.cover = p.cover_max = p.top_max = p.tau = p.top = p.thick = h
+        p.clouds4 = h4
+        p.has_max = p.has_top_max = 0
         p.clear_r = p.clear_g = p.clear_b = h
         p.relief_h = p.relief_e = p.relief_n = h
         p.terrain_e = p.terrain_n = h
@@ -428,6 +453,11 @@ class FastRenderer:
         cover_max = _cover_max(patch, globe)
         p.has_max = int(cover_max is not None)
         p.cover_max = self._array(cover_max if p.has_max else stub_h, keep=keep)
+        top_max = _top_max(patch)
+        p.has_top_max = int(top_max is not None)
+        p.top_max = self._array(top_max if p.has_top_max else stub_h, keep=keep)
+        clouds4 = torch.stack([patch.cover, patch.tau, patch.top, patch.thick], dim=-1)
+        p.clouds4 = self._array(clouds4, dtype=self.wp.vec4h, keep=keep)
         p.tau = self._array(patch.tau, keep=keep)
         p.top = self._array(patch.top, keep=keep)
         p.thick = self._array(patch.thick, keep=keep)
@@ -736,12 +766,39 @@ class FastRenderer:
         wp.launch(k.radiance, dim=n_out, inputs=[*inputs, pick, mode, 0, *none, flat],
                   device=self.device, stream=stream)  # fmt: skip
 
-        def fill(need):
-            need = need.reshape(-1).to(torch.uint8).contiguous()
-            wp.launch(k.radiance, dim=n_out,
-                      inputs=[*inputs, wp.from_torch(need, dtype=wp.uint8), 2, 0, *none, flat],
+        def fill(need, dst=None, idx=None):
+            if idx is None:
+                idx = torch.nonzero(need.reshape(-1)).reshape(-1).to(torch.int32)
+            m = int(idx.numel())
+            if m == 0:
+                return
+            st = self._stream()
+            target = flat if dst is None else wp.from_torch(dst.view(-1, 3), dtype=wp.vec3)
+            n_sub = int(geo.ss * geo.ss) if geo.mode == 0 else 1
+            w_idx = wp.from_torch(idx)
+            if n_sub == 1:
+                wp.launch(k.radiance_subrays, dim=m,
+                          inputs=[*inputs, w_idx, 1, self._vec_stub, target],
+                          device=self.device, stream=st)  # fmt: skip
+                return
+            total_rays = m * n_sub
+            buf = self._sub_buf
+            if buf is None or buf.shape[0] < total_rays:
+                buf = self._sub_buf = torch.empty((total_rays, 3), dtype=torch.float32,
+                                                  device=out.device)  # fmt: skip
+            w_sub = wp.from_torch(buf[:total_rays], dtype=wp.vec3)
+            wp.launch(k.radiance_subrays, dim=total_rays,
+                      inputs=[*inputs, w_idx, n_sub, w_sub, target],
+                      device=self.device, stream=st)  # fmt: skip
+            wp.launch(k.reduce_subrays, dim=m, inputs=[w_idx, w_sub, n_sub, target],
+                      device=self.device, stream=st)  # fmt: skip
+
+        def rerun(dst=None):
+            target = flat if dst is None else wp.from_torch(dst.view(-1, 3), dtype=wp.vec3)
+            wp.launch(k.radiance, dim=n_out, inputs=[*inputs, pick, mode, 0, *none, target],
                       device=self.device, stream=self._stream())  # fmt: skip
 
+        fill.rerun = rerun
         fill.keep = (out, table)  # the memory its inputs point to
         fill.geo = geo  # (its launches read it as it is then: reuse.WorldReuse changes it)
         return fill

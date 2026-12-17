@@ -58,6 +58,7 @@ select = ["E", "W", "F", "I", "B", "UP", "SIM"]
 "orbital_earth/fast/kernels.py" = ["SIM102", "SIM108", "UP018"]
 "orbital_earth/fast/veil.py" = ["SIM102", "SIM108", "UP018"]
 "orbital_earth/fast/reuse.py" = ["SIM102", "SIM108", "UP018"]
+"orbital_earth/fast/advect.py" = ["SIM102", "SIM108", "UP018"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
