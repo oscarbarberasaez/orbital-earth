@@ -93,8 +93,8 @@ The data of 2026-09-22 behind the figures of the docs:
 
 | Folder | Files | Size | Manifest |
 |---|---|---|---|
-| inputs (`--data`) | 99 169 | 5.9 GB | `SHA256SUMS` in the folder |
-| global product (`globe --at 2026-09-22T22:20:00Z`) | 9 | 286 MB | `SHA256SUMS` in the folder |
+| inputs (`--data`, with GEOS-FP's mean of 22:30 UTC, `geosfp/aer-20260922_2230.npz`, sha256 `07eb875c5639ec03968dae5bb59e7bd429d64fe8be86cbca32fa861ce7400096`) | 99 487 | 6 GB | `SHA256SUMS` in the folder |
+| global product (`globe --at 2026-09-22T22:20:00Z`, with aerosol.npy; built 2026-12-18) | 10 | 291 MB | `SHA256SUMS` in the folder (its sha256 `afa65110113f7fb9a0ea0fac7e45e11e90fcc8ed177e7aadb38942bef30d3095`) |
 | tiled product | 3 205 | 18 GB | `SHA256SUMS` in the folder |
 | [release v1.0.0](https://github.com/oscarbarberasaez/orbital-earth/releases/tag/v1.0.0) `globe-2026-09-22.zip` | 1 | 282 MB | sha256 `fef87a456a0041fbe6442e6184124d09b04d6626b9d077c41acc34f663a44b2a` |
 
