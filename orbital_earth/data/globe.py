@@ -10,7 +10,8 @@ VIIRS when their tiles and elements are present.
 
 Writes surface.png, own.png and globe.json in `output` (and, built for an instant with the
 day's winds, the cloud tops moved by the wind and wind10.npy, the surface wind of the sun
-glint). CPU only: ~10 min and ~40 GB of RAM for 15360 x 7680 texels.
+glint; with the aerosol of that instant downloaded, aerosol.npy, its optical depth:
+data.aerosol). CPU only: ~10 min and ~40 GB of RAM for 15360 x 7680 texels.
 """
 
 import json
@@ -89,6 +90,15 @@ def build_globe(inputs, output, tile_px=96, merge=True, at=None, advect=True, **
     shutil.rmtree(work)
     if at is not None and inputs.winds is not None:
         add_surface_wind(output, inputs.winds, at)  # the sea's roughness at `at`
+    if at is not None:  # the aerosol's optical depth at `at` (data.aerosol), when downloaded
+        from .aerosol import add_aerosol, downloaded
+
+        found = downloaded(inputs.root, at)
+        if found is None:
+            print("no GEOS-FP aerosol for", at, "(download --what aerosol --at): the renderer's "
+                  "profile everywhere")
+        else:
+            add_aerosol(output, found)
     if (at is not None and advect and inputs.winds is not None and tle is not None
             and (output / "tops.npy").exists()):  # fmt: skip
         # the clouds moved by the wind from their passes to `at` (data.advect)

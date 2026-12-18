@@ -15,7 +15,7 @@ from ..constants import EARTH_RADIUS
 
 MOON_GRID = 64  # EarthRenderer.needs_moon's step (pixels)
 AIR_ENDS = 4  # the ends of the air tables' marches (kernels.air_read)
-AIR_PARTS = 6
+AIR_PARTS = 11  # kernels.AIR_PARTS
 COVER_MAX_BLOCK = 16  # the patch's cover_max: its blocks' side (texels)
 WHITE_GRID = 8  # the adaptive supersampling's white: one pixel in 8 x 8
 BORDER = 128  # rays per side of the image whose impact parameters bound the tables'
@@ -314,6 +314,16 @@ class FastRenderer:
                                              vec(atm.sca_rgb), vec(atm.ozone))  # fmt: skip
         a.h_rayleigh, a.h_mie, a.h_bg = atm.h_rayleigh, atm.h_mie, atm.h_bg
         a.bg_ratio, a.g, a.top, a.top64 = atm.bg_ratio, atm.g, atm.top, atm.top
+        # the aerosol's phase: its table (per sr, theta 0 .. 180 deg) or Henyey-Greenstein
+        a.hg = int(atm.phase_table is None)
+        if a.hg:
+            a.phase = self._array(torch.zeros((2, 3), device=atm.device), dtype=wp.vec3)
+            a.phase_n, a.phase_inv_step = 2, 1.0
+        else:
+            table = (atm.phase_table.T / (4 * math.pi)).contiguous()
+            a.phase = self._array(table, dtype=wp.vec3)
+            a.phase_n, a.phase_inv_step = int(table.shape[0]), 1.0 / atm.phase_step
+        a.tau_inv = 1.0 / atm.tau550
         a.steps = atm.steps
         a.lut_low, a.lut_high = atm._lut_low, atm._lut_high
         a.ms_albedo = atm.ms_albedo
@@ -349,6 +359,9 @@ class FastRenderer:
         s.has_ms_albedo = int(globe.ms_albedo is not None)
         s.ms_albedo = self._array(globe.ms_albedo if s.has_ms_albedo
                                   else torch.zeros((3, 2, 2), device=dev))  # fmt: skip
+        aod = getattr(globe, "aod", None)  # the day's aerosol (clouds.aerosol_scale)
+        s.has_aod = int(aod is not None)
+        s.aod = self._array(aod if s.has_aod else torch.zeros((2, 2), device=dev))
         return s
 
     def _lights(self):

@@ -412,6 +412,19 @@ def _top_at(globe, patch, fixed, footprint=None):
     return top * globe.height_scale, thick * globe.height_scale
 
 
+def aerosol_scale(globe, atm, origin, rays, ground, d_ground, turn):
+    """Each ray's aerosol over the atmosphere's profile (N,, float32; atmosphere.march): the
+    day's optical depth at 550 nm (globe.aod) where the ray meets the ground, or at its closest
+    approach to it if it misses, over the profile's `tau550`; None without the day's map."""
+    if getattr(globe, "aod", None) is None:
+        return None
+    d = torch.where(ground, d_ground, torch.clamp(-dot(rays, origin), min=0.0))
+    fixed = times(origin + d[:, None] * rays, turn.T).to(torch.float32)
+    lat = geodetic(torch.arcsin(torch.clamp(fixed[:, 2] / norm(fixed), -1, 1)))
+    lon = torch.atan2(fixed[:, 1], fixed[:, 0])
+    return grid_bilinear(globe.aod, lat, lon) * (1.0 / atm.tau550)
+
+
 def radiance(view, k, u, v, globe, atm, patch, k_rgb, samples=1, chunk=8_000_000, rays=None,
              sun_disc=True, lights=None, airglow=None):  # fmt: skip
     """Radiance (N, 3, float32) seen through pixels (u, v) (N, float64) of a camera with
@@ -445,6 +458,7 @@ def radiance(view, k, u, v, globe, atm, patch, k_rgb, samples=1, chunk=8_000_000
         ms_albedo = torch.stack([grid_bilinear(m, lat, lon) for m in globe.ms_albedo], dim=1)
         ms_albedo = torch.where(ground[:, None], ms_albedo, atm.ms_albedo)
         del point, fixed, lat, lon
+    aerosol = aerosol_scale(globe, atm, origin, rays, ground, d_ground, turn)
     emission = None
     # the night lights where the Sun is (nearly) down at the ground: there the sunlit ground
     # is below ~1e-4 of their brightness (and a view of the day side never reads them)
@@ -497,7 +511,8 @@ def radiance(view, k, u, v, globe, atm, patch, k_rgb, samples=1, chunk=8_000_000
             t_sun = atm.light_transmittance(point[part], sun)
             light = kk[None, :] * (mu0[part][:, None] * t_sun)
             lin, t_above = atm.march(origin, rays[part], d[part], sun,
-                                     None if ms_albedo is None else ms_albedo[part])
+                                     None if ms_albedo is None else ms_albedo[part],
+                                     aerosol=None if aerosol is None else aerosol[part])
             above = lin * (math.pi * kk)[None, :]
             below = (final[part] - above) / torch.clamp(t_above, min=1e-3)
             rp = refl[part][:, None]
@@ -534,15 +549,18 @@ def radiance(view, k, u, v, globe, atm, patch, k_rgb, samples=1, chunk=8_000_000
         k = torch.tensor(k_rgb, dtype=torch.float32, device=device)
         e_sun = math.pi * k
         if d0 is None:  # no ray reaches the clouds
-            light, trans, straight = atm.march(origin, rays, end, sun, ms_albedo, beam=True)
+            light, trans, straight = atm.march(origin, rays, end, sun, ms_albedo, beam=True,
+                                               aerosol=aerosol)  # fmt: skip
             disc = atm.sun_disc(rays, sun, k_rgb, origin) * (end >= 1e11).to(torch.float32)[:, None]
             disc = disc * float(sun_disc)
             final = lit * trans + disc * straight + light * math.pi * k
             if emission is not None:
                 final = final + trans * emission
         else:
-            in_full, t_full, straight = atm.march(origin, rays, end, sun, ms_albedo, beam=True)
-            in_top, t_top = atm.march(origin, rays, torch.minimum(d0, end), sun, ms_albedo)
+            in_full, t_full, straight = atm.march(origin, rays, end, sun, ms_albedo, beam=True,
+                                                  aerosol=aerosol)  # fmt: skip
+            in_top, t_top = atm.march(origin, rays, torch.minimum(d0, end), sun, ms_albedo,
+                                      aerosol=aerosol)  # fmt: skip
             below = ((in_full - in_top) * e_sun * air_shade[:, None]
                      + t_full * cloud_shade[:, None] * lit)  # fmt: skip
             final = in_top * e_sun + t_top * cloud_light + seen[:, None] * below

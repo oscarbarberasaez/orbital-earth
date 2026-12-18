@@ -88,7 +88,8 @@ def cmd_download(a):
           + (" + ETOPO 2022 (~1.6 GB)" if "etopo" in what else "")
           + (" + TLE" if "tle" in what else "")
           + (" + OSI SAF sea ice (~17 MB)" if "sea-ice-conc" in what else "")
-          + (" + GFS winds (~15 MB)" if "winds" in what else ""))  # fmt: skip
+          + (" + GFS winds (~15 MB)" if "winds" in what else "")
+          + (" + GEOS-FP aerosol (~3 MB)" if "aerosol" in what and a.at else ""))  # fmt: skip
     if not a.yes and input("download? [y/N] ").strip().lower() != "y":
         return
     for layer, date, level, matrix, ext, b in jobs:
@@ -116,6 +117,13 @@ def cmd_download(a):
         except ImportError:
             print("decoding the GRIB2 files needs `eccodes` (pip install eccodes): then "
                   "orbital_earth.data.winds.prepare(root, date)")
+    if "aerosol" in what:
+        if a.at:
+            from .data import aerosol
+
+            print("GEOS-FP aerosol", aerosol.download(root, a.at))
+        else:
+            print("aerosol: the day's optical depth is that of the renders' instant (--at)")
     del Inputs
 
 
@@ -296,16 +304,17 @@ def main(argv=None):
     p.add_argument("--date", required=True)
     p.add_argument("--what",
                    default="viirs,bluemarble,cloudprops,sea-ice,sea-ice-conc,night-lights,"
-                   "clear-days,etopo,tle,winds",
+                   "clear-days,etopo,tle,winds,aerosol",
                    help="comma-separated: viirs,bluemarble,cloudprops,sea-ice,sea-ice-conc,"
-                   "night-lights,clear-days,etopo,tle,winds")  # fmt: skip
+                   "night-lights,clear-days,etopo,tle,winds,aerosol (with --at)")  # fmt: skip
     p.add_argument("--satellites", nargs="+", default=["NOAA21", "NOAA20", "SNPP"])
     p.add_argument("--clear-span", nargs=2, metavar=("FIRST", "LAST"))
     p.add_argument("--box", type=float, nargs=4, metavar=("LAT_MIN", "LAT_MAX", "LON_MIN",
                                                           "LON_MAX"), help="default: the globe")
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--at", help="UTC instant of the renders: with viirs, also the strip of the "
-                   "next or previous day that moves the mosaic's jump of a day to the night side")
+                   "next or previous day that moves the mosaic's jump of a day to the night side; "
+                   "with aerosol, the GEOS-FP mean nearest it")
     p.add_argument("--yes", action="store_true", help="do not ask")
     p.set_defaults(func=cmd_download)
 
@@ -328,7 +337,8 @@ def main(argv=None):
     p.add_argument("--tile-px", type=int, default=96, help="pixels per 512-px tile (96: ~2.6 km)")
     p.add_argument("--no-merge", action="store_true", help="do not merge the seams")
     p.add_argument("--at", help="UTC instant the product is meant for: the day's jump at the "
-                   "antimeridian moved to the night side (needs `download --at`)")
+                   "antimeridian moved to the night side (needs `download --at`), and the "
+                   "aerosol of that instant when downloaded (`download --what aerosol --at`)")
     p.add_argument("--output", type=Path, required=True)
     p.set_defaults(func=cmd_globe)
 

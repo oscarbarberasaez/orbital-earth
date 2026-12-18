@@ -48,9 +48,16 @@ def _globe(atm, height=90, width=180):
     return Globe(ground, own, alpha, 2000.0, atm, {"volume_steps": 16}, dtype=torch.float16)
 
 
-def _renderer(device, backend="torch", **kwargs):
+def _renderer(device, backend="torch", aod=False, **kwargs):
+    """A renderer of the synthetic globe; `aod`: with a day's aerosol map, optical depth 0.03 at
+    180 W to 0.33 at 180 E (the profile's times ~0.25 to ~2.6)."""
     atm = Atmosphere({"multiple_scattering": False, "steps": 8, "sun_steps": 8}, device)
-    return EarthRenderer.from_parts(_globe(atm), None, atm, CameraModel(), backend=backend,
+    globe = _globe(atm)
+    if aod:
+        lon = -180 + (np.arange(180) + 0.5) * 2
+        globe.aod = torch.tensor(np.tile(0.03 + 0.3 * (lon + 180) / 360, (90, 1)),
+                                 dtype=torch.float32, device=atm.device)  # fmt: skip
+    return EarthRenderer.from_parts(globe, None, atm, CameraModel(), backend=backend,
                                     **kwargs)  # fmt: skip
 
 
@@ -74,12 +81,13 @@ def test_the_backend_choice():
         assert _renderer("cpu", backend="auto", quality="realtime").quality == "exact"
 
 
+@pytest.mark.parametrize("aod", [False, True])
 @pytest.mark.parametrize("device", WARP_DEVICES)
-def test_warp_matches_torch_on_a_synthetic_globe(device):
+def test_warp_matches_torch_on_a_synthetic_globe(device, aod):
     # the same maths: with the reference's jitter ("exact"), the two backends agree to float
-    # rounding (the kernel's float32 sums in another order)
-    ref = _renderer(device, backend="torch")
-    fast = _renderer(device, backend="warp", jitter="exact")
+    # rounding (the kernel's float32 sums in another order); also with the day's aerosol
+    ref = _renderer(device, backend="torch", aod=aod)
+    fast = _renderer(device, backend="warp", jitter="exact", aod=aod)
     assert fast.backend == "warp"
     for name, cam in _views().items():
         for sun in (SUN, (-0.8, -0.6, 0.0)):  # day and night
@@ -179,6 +187,30 @@ def test_the_realtime_air_tables_converge_to_the_march(device):
     exact = r.render(low, WHEN, sun=SUN, as_tensor=True)
     fast.quality = "realtime"
     assert torch.equal(exact, r.render(low, WHEN, sun=SUN, as_tensor=True))
+
+
+@pytest.mark.parametrize("device", WARP_DEVICES)
+def test_the_realtime_air_tables_take_the_days_aerosol(device):
+    # with the day's aerosol (the profile times 0.25 to 2.6 across the globe) the tables give
+    # each ray its aerosol's transmittance exactly and its light linearly between the profile's
+    # and none: near the exact march, and the map changes the image
+    from orbital_earth.fast import RealtimeOptions
+
+    r = _renderer(device, backend="warp", aod=True)
+    plain = _renderer(device, backend="warp")
+    fast = r._fast
+    for name, cam in _views(64, 48).items():
+        fast.quality = "exact"
+        exact = r.render(cam, WHEN, sun=SUN, as_tensor=True).double()
+        scale = float(exact.max())
+        fast.options = RealtimeOptions(air_u=256, air_phi=64, glow_u=1024)
+        fast.quality = "realtime"
+        a = r.render(cam, WHEN, sun=SUN, as_tensor=True).double()
+        error = float((a - exact).abs().mean()) / scale
+        assert error < 2e-3, (name, error)
+        other = plain.render(cam, WHEN, sun=SUN, as_tensor=True).double()
+        assert float((other - exact).abs().mean()) / scale > 5 * error, name
+    fast.options = RealtimeOptions()
 
 
 @pytest.mark.parametrize("device", WARP_DEVICES)

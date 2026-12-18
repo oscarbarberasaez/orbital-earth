@@ -12,13 +12,24 @@ recorded, so the radiance for any albedo A is sum_k A^k c_k. Contributions are t
 the first event seen from the camera (atmosphere: path radiance; ground: the ground's light
 seen through the air).
 
-    python validation/_mc_shell.py out.json n_batch photons_per_batch [vza,vza,...]
+The aerosol's phase function is the atmosphere's: its table (aerosol_phase "mie", the default:
+per channel, read linearly in the angle as the renderer reads it; sampled by choosing a 0.25 deg
+interval by its share of the scattering, then the cosine uniformly within it, the photon's
+weight times the table over that piecewise-uniform density) or Henyey-Greenstein ("hg",
+sampled exactly). `--aerosol-scale k`: the aerosol's coefficients times k (the renderer's
+march(aerosol=k), the day's optical depth over the profile's).
 
-16 M photons per view and channel (n_batch 16, 1 M a batch): ~30-60 min on one GPU.
+    python validation/_mc_shell.py out.json n_batch photons_per_batch [vza,vza,...]
+        [--aerosol-scale k]
+
+16 M photons per view and channel (n_batch 16, 1 M a batch): ~30-60 min on one GPU
+(MC_DEVICE=cpu and MC_THREADS: on the CPU).
 """
 
+import hashlib
 import json
 import math
+import os
 import sys
 import time
 
@@ -28,17 +39,58 @@ import torch
 from orbital_earth._core import EARTH_RADIUS as R0
 from orbital_earth.atmosphere import Atmosphere  # only to read the coefficients
 
-dev = torch.device("cuda")
+dev = torch.device(os.environ.get("MC_DEVICE", "cuda" if torch.cuda.is_available() else "cpu"))
 if dev.type == "cuda":
     torch.cuda.set_per_process_memory_fraction(0.4)
+else:
+    torch.set_num_threads(int(os.environ.get("MC_THREADS", "8")))
 f64 = torch.float64
 
+
+def phase_digest(table):
+    """SHA-256 of a phase table (its float32 values), or None (Henyey-Greenstein)."""
+    if table is None:
+        return None
+    return hashlib.sha256(table.detach().cpu().float().numpy().tobytes()).hexdigest()
+
+
+def parameters(atm, scale=1.0):
+    """The coefficients the Monte Carlo reads (the aerosol's times `scale`)."""
+    return dict(
+        ray=atm.rayleigh.double().tolist(), Hr=atm.h_rayleigh,
+        ext=(atm.ext_rgb.double() * scale).tolist(), sca=(atm.sca_rgb.double() * scale).tolist(),
+        Hm=atm.h_mie, bg=atm.bg_ratio, Hb=atm.h_bg, oz=atm.ozone.double().tolist(), g=atm.g,
+        top=atm.top, phase=atm.aerosol_phase, phase_sha256=phase_digest(atm.phase_table),
+        aerosol_scale=scale,
+    )
+
+
+SCALE = 1.0
+if "--aerosol-scale" in sys.argv:
+    _k = sys.argv.index("--aerosol-scale")
+    SCALE = float(sys.argv[_k + 1])
+    del sys.argv[_k : _k + 2]
 A0 = Atmosphere()  # defaults: maritime aerosol
-P = dict(
-    ray=A0.rayleigh.double().tolist(), Hr=A0.h_rayleigh,
-    ext=A0.ext_rgb.double().tolist(), sca=A0.sca_rgb.double().tolist(), Hm=A0.h_mie,
-    bg=A0.bg_ratio, Hb=A0.h_bg, oz=A0.ozone.double().tolist(), g=A0.g, top=A0.top,
-)
+P = parameters(A0, SCALE)
+TAB = None  # the aerosol's phase table (3, n), mean 1 over the sphere, theta 0 .. 180 deg
+if A0.phase_table is not None:
+    TAB = A0.phase_table.double().to(dev)
+    NT = TAB.shape[1]
+    STEP = A0.phase_step
+    # each interval's share of the scattering: the integral of the table read linearly in the
+    # angle, times sin(theta), 32 points per interval
+    _t = torch.linspace(0, math.pi, 32 * (NT - 1) + 1, dtype=f64, device=dev)
+    _x = _t / STEP
+    _i = torch.clamp(torch.floor(_x).long(), 0, NT - 2)
+    _f = (_x - _i)[None, :] * TAB[:, _i + 1] + (1 - (_x - _i))[None, :] * TAB[:, _i]
+    _y = (_f * torch.sin(_t)[None, :]).reshape(3, -1)
+    _y = 0.5 * (_y[:, 1:] + _y[:, :-1]) * (_t[1] - _t[0])  # trapezoids
+    SHARE = _y.reshape(3, NT - 1, 32).sum(-1)
+    SHARE = SHARE / SHARE.sum(1, keepdim=True)
+    CDF = torch.cat([torch.zeros(3, 1, dtype=f64, device=dev), torch.cumsum(SHARE, 1)], 1)
+    _theta = torch.arange(NT, dtype=f64, device=dev) * STEP
+    COS = torch.cos(_theta)
+    COS[-1] = -1.0
 TOP = R0 + P["top"]
 CAM_ALT = 420e3
 KMAX = 6  # ground-reflection count 0..5 kept (A^6 <= 1e-5 for A <= 0.15)
@@ -85,6 +137,31 @@ def p_rayleigh(mu):
 
 def p_hg(mu, g):
     return (1 - g * g) / (4 * math.pi * (1 + g * g - 2 * g * mu) ** 1.5)
+
+
+def p_aer(mu, c, g):
+    """The aerosol's phase (per sr) of channel c: its table read linearly in the angle (or
+    Henyey-Greenstein)."""
+    if TAB is None:
+        return p_hg(mu, g)
+    x = torch.arccos(torch.clamp(mu, -1, 1)) / STEP
+    i = torch.clamp(torch.floor(x).long(), 0, NT - 2)
+    w = x - i
+    return (TAB[c][i] * (1 - w) + TAB[c][i + 1] * w) / (4 * math.pi)
+
+
+def sample_aer(xi, xj, c, g):
+    """(mu, weight): a scattering cosine and the factor of the photon's weight. The table: an
+    interval by its share (xi), the cosine uniform within it (xj), the weight the phase over
+    that density. Henyey-Greenstein: exact, weight 1."""
+    if TAB is None:
+        return sample_hg(xi, g), torch.ones_like(xi)
+    cdf = CDF[c]
+    i = torch.clamp(torch.searchsorted(cdf, xi.contiguous()) - 1, 0, NT - 2)
+    hi, lo = COS[i], COS[i + 1]
+    mu = lo + xj * (hi - lo)
+    density = SHARE[c][i] / (2 * math.pi * (hi - lo))  # per sr
+    return mu, p_aer(mu, c, g) / density
 
 
 def sample_rayleigh(xi):
@@ -158,7 +235,7 @@ def run_batch(cam, ray, suns, c, N, gen, max_iter=100000):
     while len(idx) and it < max_iter:
         it += 1
         M = len(idx)
-        rnd = torch.rand((M, 5), dtype=f64, device=dev, generator=gen)
+        rnd = torch.rand((M, 6), dtype=f64, device=dev, generator=gen)
         bb = (x * d).sum(1)
         xx = (x * x).sum(1)
         gdisc = bb * bb - (xx - R0 * R0)
@@ -186,7 +263,7 @@ def run_batch(cam, ray, suns, c, N, gen, max_iter=100000):
             for si in range(S):
                 s = suns[si]
                 mu = dr @ s
-                ph = (sr[ri] * p_rayleigh(mu) + sa[ri] * p_hg(mu, g)) / ssc
+                ph = (sr[ri] * p_rayleigh(mu) + sa[ri] * p_aer(mu, c, g)) / ssc
                 contrib = (w[ri] * ph * sun_trans(xr, s, c)).to(torch.float32)
                 fi = torch.where(nev[ri] == 0, 0, first[ri])
                 acc[idx[ri], si, fi, ng[ri]] += contrib
@@ -197,7 +274,9 @@ def run_batch(cam, ray, suns, c, N, gen, max_iter=100000):
             first[ri] = torch.where(nev[ri] == 0, 0, first[ri])
             nev[ri] += 1
             pick_r = rnd[ri, 2] * ssc < sr[ri]
-            mu_new = torch.where(pick_r, sample_rayleigh(rnd[ri, 3]), sample_hg(rnd[ri, 3], g))
+            mu_aer, w_aer = sample_aer(rnd[ri, 3], rnd[ri, 5], c, g)
+            mu_new = torch.where(pick_r, sample_rayleigh(rnd[ri, 3]), mu_aer)
+            w[ri] = torch.where(pick_r, w[ri], w[ri] * w_aer)
             d[ri] = rotate(dr, mu_new, 2 * math.pi * rnd[ri, 4])
         # --- ground (Lambertian, traced with albedo 1)
         gi = torch.nonzero(ground).reshape(-1)
@@ -242,7 +321,17 @@ def main():
     N = int(sys.argv[3])
     vzas = [float(v) for v in sys.argv[4].split(",")] if len(sys.argv) > 4 else [0.0, 40.0, 65.0]
     suns_spec = [(sza, raz) for sza in (30.0, 60.0) for raz in (0.0, 90.0, 180.0)]
-    results = {"params": P, "N_per_batch": N, "n_batch": n_batch, "runs": []}
+    phase = ("its tabulated Mie phase (orbital_earth/aerosol_table.json: OPAC maritime clean)"
+             if TAB is not None else f"HG g {P['g']}")  # fmt: skip
+    what = ("Top-of-atmosphere radiance per unit solar irradiance (path plus ground) seen from "
+            "420 km, by a backward Monte Carlo of the default Atmosphere (spherical shell, delta "
+            "tracking, next-event estimation of the Sun, Rayleigh + the aerosol with "
+            f"{phase}, ozone, a Lambertian ground of albedo A; {N * n_batch / 1e6:g} M photons "
+            "per view and channel"
+            + (f"; the aerosol's coefficients times {SCALE:g}" if SCALE != 1.0 else "")
+            + "). Written independently of the package's renderer, from its default "
+            "coefficients.")  # fmt: skip
+    results = {"what": what, "params": P, "N_per_batch": N, "n_batch": n_batch, "runs": []}
     gen = torch.Generator(device=dev)
     for vza in vzas:
         cam, ray, D = geometry(vza, 0.0)

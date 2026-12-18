@@ -166,11 +166,82 @@ def test_the_aerosol_forward_peak_is_left_out_of_the_higher_orders():
     assert torch.allclose(on.ms_scattering(h)[2], off.ms_scattering(h)[2], rtol=1e-3)
 
 
-def test_the_default_aerosol_is_grey_and_dust_absorbs_the_blue():
-    grey = Atmosphere({"multiple_scattering": False}, CPU)
+def test_the_aerosol_table_is_opacs_maritime_clean():
+    # orbital_earth/aerosol_table.json against Hess et al. (1998), Table 3, maritime clean at
+    # 80 % relative humidity: g = 0.772, omega = 0.997, alpha (0.5-0.8 um) = 0.08
+    from orbital_earth.atmosphere import aerosol_table
+
+    t = aerosol_table()
+    assert abs(t["at_550nm"]["g"] - 0.772) <= 0.001
+    assert abs(t["at_550nm"]["ssa"] - 0.997) <= 0.001
+    assert abs(t["at_550nm"]["angstrom_05_08"] - 0.08) <= 0.005
+    assert abs(t["at_550nm"]["g"] - t["at_550nm"]["g_opac"]) < 0.001  # OPAC's own g
+    # per channel: a mean of 1 over the sphere and the same g as read by the renderer
+    atm = Atmosphere({"multiple_scattering": False}, CPU)
+    theta = torch.linspace(0, math.pi, 400001, dtype=torch.float64)
+    _, p = atm.phase(torch.cos(theta).float())
+    w = (p.double() * torch.sin(theta)[:, None]) * 2 * math.pi
+    norm = torch.trapezoid(w, theta, dim=0)
+    g = torch.trapezoid(w * torch.cos(theta)[:, None], theta, dim=0) / norm
+    assert torch.allclose(norm, torch.ones(3, dtype=torch.float64), atol=2e-4), norm
+    assert torch.allclose(g, torch.tensor(t["g"], dtype=torch.float64), atol=5e-4), g
+    # the forward peak and the back lobe of a sea-salt and sulphate mixture
+    assert float(p[0, 1]) * 4 * math.pi > 200 and 0.2 < float(p[-1, 1]) * 4 * math.pi < 0.6
+
+
+def test_the_default_aerosol_is_opacs_and_hg_is_the_model_before():
+    mie = Atmosphere({"multiple_scattering": False}, CPU)
+    t = mie.phase_table
+    assert mie.aerosol_phase == "mie" and t is not None and t.shape == (3, 721)
+    assert math.isclose(mie.g, 0.772193, abs_tol=1e-6)  # the table's green channel
+    ssa = mie.sca_rgb / mie.ext_rgb
+    assert torch.allclose(ssa, torch.tensor([0.997649, 0.997593, 0.997475]), atol=1e-6)
+    assert math.isclose(float(mie.ext_rgb[1]), 7.0e-5, rel_tol=1e-6)
+    assert float(mie.ext_rgb[2]) > float(mie.ext_rgb[1]) > float(mie.ext_rgb[0])
+    assert 0.12 < mie.tau550 < 0.13
+    # "hg": Henyey-Greenstein of g = 0.8, grey, omega = 6.5 / 7, as before
+    grey = Atmosphere({"aerosol_phase": "hg", "multiple_scattering": False}, CPU)
+    assert grey.g == 0.8 and grey.phase_table is None
     assert torch.all(grey.ext_rgb == grey.ext_rgb[1]) and torch.all(grey.sca_rgb == grey.sca_rgb[1])
-    assert math.isclose(float(grey.ext_rgb[1]), 7.0e-5, rel_tol=1e-6)
+    assert math.isclose(float(grey.sca_rgb[1]), 6.5e-5, rel_tol=1e-6)
+    mu = torch.tensor([1.0, 0.5, 0.0, -1.0])
+    _, p = grey.phase(mu)
+    g = 0.8
+    hg = (1 - g * g) / (4 * math.pi * (1 + g * g - 2 * g * mu) ** 1.5)
+    assert p.shape == (4, 3) and torch.allclose(p, hg[:, None].expand(-1, 3))
+    with pytest.raises(ValueError):
+        Atmosphere({"aerosol_phase": "rayleigh"}, CPU)
+
+
+def test_the_days_aerosol_scales_the_profile_along_each_ray():
+    # march(aerosol=k): the aerosol's optical depth of each ray times k (its transmittance's
+    # logarithm linear in k), k = 1 the profile itself, k = 0 no aerosol scattering
+    atm = Atmosphere({"multiple_scattering": False, "steps": 16}, CPU)
+    f64 = torch.float64
+    cam = torch.tensor([0.0, 0.0, R0 + 420e3], dtype=f64)
+    rays = torch.nn.functional.normalize(torch.tensor([[0.0, 0.0, -1.0], [0.5, 0.0, -1.0]],
+                                                      dtype=f64), dim=1)  # fmt: skip
+    b = rays @ cam
+    end = -b - torch.sqrt(b * b - (cam @ cam - R0 * R0))  # to the ground
+    sun = torch.tensor([0.6, 0.0, 0.8], dtype=f64)
+    base = atm.march(cam, rays, end, sun, beam=True)
+    one = atm.march(cam, rays, end, sun, beam=True, aerosol=torch.ones(2))
+    for x, y in zip(base, one, strict=True):
+        assert torch.allclose(x, y, rtol=1e-6, atol=0)
+    logs = [torch.log(atm.march(cam, rays, end, sun, beam=True, aerosol=torch.full((2,), k))[i])
+            for i in (1, 2) for k in (0.0, 1.0, 2.0)]  # fmt: skip
+    for i in (0, 3):
+        assert torch.allclose(logs[i + 2] - logs[i + 1], logs[i + 1] - logs[i], rtol=1e-4)
+    # more aerosol: a brighter path over a black ground; per ray, independently
+    light = [atm.march(cam, rays, end, sun, aerosol=torch.tensor([k, 1.0]))[0] for k in (0, 3)]
+    assert torch.all(light[1][0] > light[0][0])
+    assert torch.allclose(light[1][1], light[0][1], rtol=1e-6)
+
+
+def test_dust_absorbs_the_blue():
+    grey = Atmosphere({"multiple_scattering": False}, CPU)
     dust = Atmosphere({"aerosol": "dust", "multiple_scattering": False}, CPU)
+    assert dust.aerosol_phase == "hg" and dust.g == 0.73  # (pending: a table of its own)
     # Angstrom law across the channels (620, 540, 465 nm) and the albedo per channel
     ratio = float(dust.ext_rgb[2] / dust.ext_rgb[0])
     assert math.isclose(ratio, (465.0 / 620.0) ** -0.3, rel_tol=1e-5)

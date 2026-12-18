@@ -26,7 +26,10 @@ Not modelled: the angular distribution of the skylight on the surface (it arrive
 Sun's cosine), polarisation and the spectral detail inside each colour channel.
 """
 
+import functools
+import json
 import math
+from pathlib import Path
 
 import torch
 
@@ -47,12 +50,26 @@ from ._core import (
 # the AERONET climatology of desert dust (Dubovik et al. 2002; Eck et al. 1999): optical depth
 # ~0.35 at 550 nm (0.31 in a 2 km layer plus the background), Angstrom exponent ~0.3 (coarse
 # particles), single-scattering albedo 0.97 / 0.95 / 0.91 at the red, green and blue channels
-# (iron oxides absorb the blue), asymmetry 0.73
+# (iron oxides absorb the blue), asymmetry 0.73, with the Henyey-Greenstein phase of that
+# asymmetry (pending: a tabulated phase of its own). "maritime" scatters with the Mie phase
+# function of OPAC's maritime clean aerosol (aerosol_table.json, below)
 AEROSOLS = {
     "maritime": {},
     "dust": {"mie_extinction": 1.55e-4, "mie_scattering": 0.95 * 1.55e-4, "mie_height_m": 2000.0,
-             "mie_g": 0.73, "aerosol_angstrom": 0.3, "aerosol_ssa": [0.97, 0.95, 0.91]},
+             "mie_g": 0.73, "aerosol_angstrom": 0.3, "aerosol_ssa": [0.97, 0.95, 0.91],
+             "aerosol_phase": "hg"},
 }
+
+# the aerosol's phase function per channel (built by data/aerosol_table.py from OPAC 4.0: the
+# maritime clean type at 80 % relative humidity, Hess et al. 1998), with its asymmetry,
+# single-scattering albedo and Angstrom exponent
+AEROSOL_TABLE = Path(__file__).with_name("aerosol_table.json")
+
+
+@functools.lru_cache(maxsize=1)
+def aerosol_table():
+    """The aerosol's tabulated optics (aerosol_table.json) as a dict."""
+    return json.loads(AEROSOL_TABLE.read_text(encoding="utf-8"))
 
 
 def slope_normal(up, axis, east_slope, north_slope):
@@ -103,17 +120,32 @@ class Atmosphere:
         self.mie_scattering = float(config.get("mie_scattering", 6.5e-5))
         self.mie_extinction = float(config.get("mie_extinction", 7.0e-5))
         self.h_mie = float(config.get("mie_height_m", 1200.0))
-        self.g = float(config.get("mie_g", 0.8))
+        # the phase function: "mie", the table of OPAC's maritime clean aerosol per channel
+        # (aerosol_table.json; its g, single-scattering albedo and Angstrom exponent the
+        # defaults of the settings below), or "hg", Henyey-Greenstein of asymmetry `mie_g`
+        # (default 0.8, grey, scattering 6.5e-5 of the extinction 7e-5: the model before)
+        self.aerosol_phase = str(config.get("aerosol_phase", "mie"))
+        if self.aerosol_phase not in ("mie", "hg"):
+            raise ValueError(f"aerosol_phase: 'mie' or 'hg', not {self.aerosol_phase!r}")
+        table = aerosol_table() if self.aerosol_phase == "mie" else None
+        self.phase_table = None
+        if table is not None:  # (3, n) per channel, mean 1 over the sphere, theta 0 .. 180 deg
+            self.phase_table = vec(table["phase"])
+            self.phase_step = math.radians(float(table["theta_step_deg"]))
+        # the asymmetry: the forward peak of the delta scaling (and the Henyey-Greenstein's)
+        self.g = float(config.get("mie_g", 0.8 if table is None else table["g"][1]))
         # spectral aerosol: the extinction follows an Angstrom law across the channels'
-        # effective wavelengths, tau ~ lambda^-alpha (0: grey, the default), and the scattering
-        # is the single-scattering albedo per channel times it (default: the ratio of the
-        # green coefficients above in every channel). The coefficients above are the green's
+        # effective wavelengths, tau ~ lambda^-alpha (the table's, 0.09; "hg": 0, grey), and
+        # the scattering is the single-scattering albedo per channel times it (the table's,
+        # 0.9975; "hg": the ratio of the green coefficients above in every channel). The
+        # coefficients above are the green's
         bands = config.get("aerosol_wavelengths_nm", [620.0, 540.0, 465.0])
         wavelengths = [float(x) for x in bands]
-        alpha = float(config.get("aerosol_angstrom", 0.0))
+        alpha = float(config.get("aerosol_angstrom", 0.0 if table is None else table["angstrom"]))
+        self.aerosol_angstrom = alpha
         spectral = vec([(w / wavelengths[1]) ** -alpha for w in wavelengths])
         self.ext_rgb = self.mie_extinction * spectral
-        ssa = config.get("aerosol_ssa")
+        ssa = config.get("aerosol_ssa", None if table is None else table["ssa"])
         self.sca_rgb = (self.mie_scattering * spectral if ssa is None
                         else vec([float(x) for x in ssa]) * self.ext_rgb)  # fmt: skip
         # free-tropospheric background aerosol above that layer: scattering coefficient at the
@@ -122,6 +154,12 @@ class Atmosphere:
         self.bg_scattering = float(config.get("aerosol_background_scattering", 1e-5))
         self.h_bg = float(config.get("aerosol_background_height_m", 4000.0))
         self.bg_ratio = self.bg_scattering / self.mie_scattering if self.mie_scattering else 0.0
+        # the profile's vertical optical depth at 550 nm (the green's by the Angstrom law): the
+        # day's map of the global product (aerosol.npy, data.aerosol) scales each ray's
+        # profile by its own over this one (`aerosol_map`: False keeps this one everywhere)
+        tau_green = self.mie_extinction * (self.h_mie + self.bg_ratio * self.h_bg)
+        self.tau550 = tau_green * (550.0 / wavelengths[1]) ** -alpha
+        self.aerosol_map = bool(config.get("aerosol_map", True))
         # share of the aerosol scattering that goes on downwards (Iqbal's F_c), and the light on
         # the surface and the clouds: "total" (direct beam plus that forward-scattered light)
         # or "direct" (the beam alone)
@@ -220,17 +258,19 @@ class Atmosphere:
 
         return cloud_optics(self.device)
 
-    def mie_density(self, h):
+    def mie_density(self, h, scale=None):
         """Aerosol density (N,) at heights h (N,) relative to the boundary layer's at the ground:
-        the 1.2 km layer plus the free-tropospheric background."""
+        the 1.2 km layer plus the free-tropospheric background; times `scale` (N,) if given (the
+        day's optical depth over the profile's, see `march`)."""
         h = torch.clamp(h, min=0.0)
-        return torch.exp(-h / self.h_mie) + self.bg_ratio * torch.exp(-h / self.h_bg)
+        density = torch.exp(-h / self.h_mie) + self.bg_ratio * torch.exp(-h / self.h_bg)
+        return density if scale is None else density * scale
 
-    def extinction(self, h):
-        """Extinction coefficient (N, 3) at heights h (N,)."""
+    def extinction(self, h, scale=None):
+        """Extinction coefficient (N, 3) at heights h (N,) (the aerosol's times `scale`)."""
         h = torch.clamp(h, min=0.0)
         rayleigh = torch.exp(-h / self.h_rayleigh)[:, None] * self.rayleigh
-        mie = self.mie_density(h)[:, None] * self.ext_rgb
+        mie = self.mie_density(h, scale)[:, None] * self.ext_rgb
         ozone = torch.clamp(1 - torch.abs(h - 25_000.0) / 15_000.0, min=0.0)[:, None] * self.ozone
         return rayleigh + mie + ozone
 
@@ -401,33 +441,35 @@ class Atmosphere:
         whole = torch.clamp(whole, min=1e-30)  # no scattering at all: no share, not 0 / 0
         return torch.clamp(column(torch.clamp(top.float(), min=0.0)) / whole, 0, 1)
 
-    def scattering(self, h):
+    def scattering(self, h, scale=None):
         """Scattering coefficient (N, 3), Rayleigh plus aerosol, at heights h (N,)."""
         h = torch.clamp(h, min=0.0)
         rayleigh = torch.exp(-h / self.h_rayleigh)[:, None] * self.rayleigh
-        mie = self.mie_density(h)[:, None] * self.sca_rgb
+        mie = self.mie_density(h, scale)[:, None] * self.sca_rgb
         return rayleigh + mie
 
-    def ms_scattering(self, h):
+    def ms_scattering(self, h, scale=None):
         """Scattering coefficient (N, 3) of the higher orders at heights h (N,): with
         `ms_delta_scaling`, the aerosol's reduced to sigma_s (1 - g), its forward peak left in the
         beam: the similarity relation of van de Hulst (1974, eqs. 14 and 16), f = g with an
         isotropic remainder, a case of the delta scaling of Joseph et al. (1976, eqs. 13-14;
         their delta-Eddington takes f = g^2). The isotropic table otherwise spreads into every
-        direction the light an aerosol of g ~0.8 sends on within ~20 deg of its way."""
+        direction the light an aerosol of g ~0.8 sends on within ~20 deg of its way. With the
+        tabulated phase, g is the table's (its green channel's, 0.772)."""
         if not self.ms_delta:
-            return self.scattering(h)
+            return self.scattering(h, scale)
         h = torch.clamp(h, min=0.0)
         rayleigh = torch.exp(-h / self.h_rayleigh)[:, None] * self.rayleigh
-        return rayleigh + self.mie_density(h)[:, None] * self.sca_rgb * (1 - self.g)
+        return rayleigh + self.mie_density(h, scale)[:, None] * self.sca_rgb * (1 - self.g)
 
-    def ms_extinction(self, h):
+    def ms_extinction(self, h, scale=None):
         """Extinction coefficient (N, 3) of the higher orders: the forward peak removed (see
         `ms_scattering`)."""
         if not self.ms_delta:
-            return self.extinction(h)
+            return self.extinction(h, scale)
         h = torch.clamp(h, min=0.0)
-        return self.extinction(h) - self.mie_density(h)[:, None] * self.sca_rgb * self.g
+        return (self.extinction(h, scale)
+                - self.mie_density(h, scale)[:, None] * self.sca_rgb * self.g)  # fmt: skip
 
     def multiple_scattering_lut(self, device, n_h=32, n_mu=32, n_dir=64, steps=24):
         """Psi_ms(h, mu_s) (n_h, n_mu, 3) of Hillaire (2020): the radiance per unit solar
@@ -522,12 +564,23 @@ class Atmosphere:
                 + (lut[x0, y0 + 1] * (1 - fx) + lut[x0 + 1, y0 + 1] * fx) * fy)  # fmt: skip
 
     def phase(self, mu):
+        """The phase functions (per steradian) at scattering cosines mu (N,): Rayleigh's (N,)
+        and the aerosol's (N, 3), the table's read linearly in the angle (or the
+        Henyey-Greenstein's, the same in every channel)."""
         rayleigh = 3.0 / (16.0 * math.pi) * (1 + mu * mu)
-        g = self.g
-        mie = (1 - g * g) / (4 * math.pi * torch.pow(1 + g * g - 2 * g * mu, 1.5))
+        if self.phase_table is None:
+            g = self.g
+            mie = (1 - g * g) / (4 * math.pi * torch.pow(1 + g * g - 2 * g * mu, 1.5))
+            return rayleigh, mie[:, None].expand(-1, 3)
+        n = self.phase_table.shape[1]
+        x = torch.arccos(torch.clamp(mu, -1, 1)) / self.phase_step
+        i0 = torch.clamp(torch.floor(x).long(), 0, n - 2)
+        w = (x - i0)[:, None]
+        table = self.phase_table.T  # (n, 3)
+        mie = (table[i0] * (1 - w) + table[i0 + 1] * w) / (4 * math.pi)
         return rayleigh, mie
 
-    def march(self, origin, rays, end, sun, albedo=None, beam=False):
+    def march(self, origin, rays, end, sun, albedo=None, beam=False, aerosol=None):
         """In-scattered radiance per unit solar irradiance (N, 3) and transmittance (N, 3) from
         `origin` to the distance `end` (N,) along `rays` (N, 3, unit), inside the atmosphere.
         `albedo` (N, 3): the ground's albedo (clouds included) around where each ray goes, for
@@ -543,7 +596,10 @@ class Atmosphere:
         km, Sun at 30 and 60 deg, views at 0-65 deg, ground albedo 0-0.15) the top-of-atmosphere
         radiance errs by -3.5 to -4.3 % on average, 18 % at worst (without it +16 % over a black
         ground and -1 % over 0.15; tests/data/mc_toa.json). `beam`: also return the transmittance of
-        a collimated beam (full extinction), for the solar disc."""
+        a collimated beam (full extinction), for the solar disc. `aerosol` (N,): each ray's
+        aerosol density times this (the day's optical depth where it goes over the profile's,
+        `tau550`); the sunlight reaching each point and the multiple scattering's table keep
+        the profile's (their error: docs/model.md)."""
         origin = origin.to(rays.dtype)
         sun = sun.to(rays.dtype) / torch.linalg.norm(sun)
         # along a ray x = o + d r: |x|^2 = |o|^2 + d (2 o.r + d) and x.s = o.s + d r.s, so the
@@ -576,13 +632,14 @@ class Atmosphere:
             b32, rs32, os32 = b.to(f32), rs.to(f32), os_.to(f32).reshape(1)
             start32 = start.to(f32)
             # replayed as a CUDA graph (its steps' launches in one), one per kind of call
-            kind = (straight is not None, albedo is not None)
+            kind = (straight is not None, albedo is not None, aerosol is not None)
             loop = self._air_graphs.get(kind)
             if loop is None:
-                rays_at = [0, 1, 2, 3, 4, 5, 6, 7] + [8] * kind[0] + [9] * kind[1]
+                rays_at = ([0, 1, 2, 3, 4, 5, 6, 7] + [8] * kind[0] + [9] * kind[1]
+                           + [10] * kind[2])  # fmt: skip
                 loop = self._air_graphs[kind] = graphed(self._air_loop, rays_at)
             out = loop(start32, ds, b32, rs32, p_rayleigh, p_mie, light, trans, straight, albedo,
-                       q, os32, lut, fn)  # fmt: skip
+                       aerosol, q, os32, lut, fn)  # fmt: skip
             return out if beam else out[:2]
         step_fn, table_fn = self._march_step, self._sun_table_at
         if rays.is_cuda and _compile_enabled():  # each step's ~60 operations in a few kernels
@@ -601,20 +658,20 @@ class Atmosphere:
             else:
                 sunlight = table_fn(lut, h, cos_sun)
             light, trans, straight = step_fn(h, cos_sun, ds, sunlight, p_rayleigh, p_mie, light,
-                                             trans, straight, albedo)  # fmt: skip
+                                             trans, straight, albedo, aerosol)  # fmt: skip
         return (light, trans, straight) if beam else (light, trans)
 
-    def _air_loop(self, start, ds, b, rs, p_rayleigh, p_mie, light, trans, straight, albedo, q,
-                  os_, lut, fn):  # fmt: skip
+    def _air_loop(self, start, ds, b, rs, p_rayleigh, p_mie, light, trans, straight, albedo,
+                  aerosol, q, os_, lut, fn):  # fmt: skip
         """The `steps` of `march` (the table's path) with the step `fn`."""
         for i in range(self.steps):
             d = torch.add(start, ds, alpha=i + 0.5)
             light, trans, straight = fn(d, b, q, rs, os_, lut, ds, p_rayleigh, p_mie, light,
-                                        trans, straight, albedo)  # fmt: skip
+                                        trans, straight, albedo, aerosol)  # fmt: skip
         return (light, trans) if straight is None else (light, trans, straight)
 
     def _table_step(self, d, b, q, rs, os_, lut, ds, p_rayleigh, p_mie, light, trans, straight,
-                    albedo):  # fmt: skip
+                    albedo, aerosol=None):  # fmt: skip
         """A step of `march` at distances d (N, float32) along rays with b = o.r, rs = r.s, q =
         |o|^2 - R0^2 and os = o.s, the sunlight from the table. The height is not |x| - R0 (two
         radii of 6.4e6 m: ~0.5 m of float32 rounding) but (|x|^2 - R0^2) / (|x| + R0), with
@@ -625,23 +682,23 @@ class Atmosphere:
         cos_sun = (os_ + d * rs) / r
         sunlight = self._sun_table_at(lut, h, cos_sun)
         return self._march_step(h, cos_sun, ds, sunlight, p_rayleigh, p_mie, light, trans,
-                                straight, albedo)  # fmt: skip
+                                straight, albedo, aerosol)  # fmt: skip
 
     def _march_step(self, h, cos_sun, ds, sunlight, p_rayleigh, p_mie, light, trans, straight,
-                    albedo):  # fmt: skip
+                    albedo, aerosol=None):  # fmt: skip
         """One step of `march` at heights h (N,): the light, transmittance and beam
-        transmittance (or None) after it."""
-        sigma = self.ms_extinction(h)  # the full extinction without the delta scaling
+        transmittance (or None) after it. p_mie (N, 3): the aerosol's phase per channel."""
+        sigma = self.ms_extinction(h, aerosol)  # the full extinction without the delta scaling
         step = torch.exp(-sigma * ds[:, None])
         if straight is not None:
-            straight = straight * torch.exp(-self.extinction(h) * ds[:, None])
+            straight = straight * torch.exp(-self.extinction(h, aerosol) * ds[:, None])
         mid = trans * torch.sqrt(step)  # transmittance to the middle of the step
         scatter = (torch.exp(-torch.clamp(h, min=0) / self.h_rayleigh)[:, None]
                    * self.rayleigh * p_rayleigh[:, None]
-                   + (self.mie_density(h) * p_mie)[:, None] * self.sca_rgb)  # fmt: skip
+                   + self.mie_density(h, aerosol)[:, None] * p_mie * self.sca_rgb)  # fmt: skip
         light = light + scatter * mid * sunlight * ds[:, None]
         if self.ms_lut is not None:  # all higher orders, isotropic
-            light = light + (self.ms_scattering(h) * self.psi_ms(h, cos_sun, albedo)
+            light = light + (self.ms_scattering(h, aerosol) * self.psi_ms(h, cos_sun, albedo)
                              * mid * ds[:, None])  # fmt: skip
         return light, trans * step, straight
 
