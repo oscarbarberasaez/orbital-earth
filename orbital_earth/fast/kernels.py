@@ -35,6 +35,7 @@ MU_MIN = wp.constant(0.02)  # clouds.MU_MIN
 MU_MIN_VIEW = wp.constant(0.05)  # clouds.MU_MIN_VIEW
 K_MAX = wp.constant(50.0)  # cloud_optics.K_MAX
 CLOUD_SKY_ALBEDO = wp.constant(0.8)  # clouds.CLOUD_SKY_ALBEDO
+COS_80 = wp.constant(math.cos(math.radians(80.0)))  # brdf.COS_80
 
 
 @wp.struct
@@ -169,6 +170,8 @@ class Air:
     path: wp.vec3
     water_red: float
     water_ratio: float
+    brdf_v: float  # the land's bidirectional reflectance: its weights (brdf.factor)
+    brdf_g: float
     wind: float
     sun_radius: float
     refraction: float
@@ -200,6 +203,8 @@ class Surface:
     has_aod: int
     aod_c: wp.array2d(dtype=float)  # its share of continental species
     has_aod_c: int
+    brdf: int  # the land's bidirectional reflectance on (1) or Lambertian (0)
+    brdf_decl: float  # the declination (rad) of its noon reference
 
 
 @wp.struct
@@ -1141,6 +1146,41 @@ def slope_normal(up: wp.vec3, axis: wp.vec3, ge: float, gn: float):
 
 
 @wp.func
+def brdf_shape(mu_s_in: float, mu_v_in: float, cos_xi_in: float, v: float, g: float):
+    """brdf.shape: 1 + v K_vol + g K_geo (RossThick, LiSparse-R with h/b = 2, b/r = 1), the
+    zenith angles held at 80 deg at most (the azimuth kept)."""
+    mu_s = wp.min(mu_s_in, 1.0)
+    mu_v = wp.min(mu_v_in, 1.0)
+    across = wp.sqrt(wp.max(1.0 - mu_s * mu_s, 0.0)) * wp.sqrt(wp.max(1.0 - mu_v * mu_v, 0.0))
+    cos_phi = float(1.0)
+    if across > 1.0e-6:
+        cos_phi = wp.clamp((cos_xi_in - mu_s * mu_v) / across, -1.0, 1.0)
+    mu_s = wp.max(mu_s, COS_80)
+    mu_v = wp.max(mu_v, COS_80)
+    sin_s = wp.sqrt(wp.max(1.0 - mu_s * mu_s, 0.0))
+    sin_v = wp.sqrt(wp.max(1.0 - mu_v * mu_v, 0.0))
+    cos_xi = wp.clamp(mu_s * mu_v + sin_s * sin_v * cos_phi, -1.0, 1.0)
+    xi = wp.acos(cos_xi)
+    k_vol = ((PI / 2.0 - xi) * cos_xi + wp.sin(xi)) / (mu_s + mu_v) - PI / 4.0
+    tan_s = sin_s / mu_s
+    tan_v = sin_v / mu_v
+    d2 = wp.max(tan_s * tan_s + tan_v * tan_v - 2.0 * tan_s * tan_v * cos_phi, 0.0)
+    sec = 1.0 / mu_s + 1.0 / mu_v
+    tt = tan_s * tan_v
+    cos_t = wp.clamp(2.0 * wp.sqrt(d2 + tt * tt * (1.0 - cos_phi * cos_phi)) / sec, -1.0, 1.0)
+    t = wp.acos(cos_t)
+    overlap = (t - wp.sqrt(wp.max(1.0 - cos_t * cos_t, 0.0)) * cos_t) * sec / PI
+    k_geo = overlap - sec + 0.5 * (1.0 + cos_xi) / (mu_s * mu_v)
+    return 1.0 + v * k_vol + g * k_geo
+
+
+@wp.func
+def brdf_factor(mu_s: float, mu_v: float, cos_xi: float, mu_noon: float, v: float, g: float):
+    """brdf.factor: F(geometry) / F(nadir, the Sun at noon of cosine mu_noon)."""
+    return brdf_shape(mu_s, mu_v, cos_xi, v, g) / brdf_shape(mu_noon, 1.0, mu_noon, v, g)
+
+
+@wp.func
 def surface_radiance_at(geo: Geo, lt: Light, air: Air, surf: Surface, pt: Patch, ray: wp.vec3d,
                         d: wp.float64, point: wp.vec3d, normal: wp.vec3d, lat: float, lon: float,
                         footprint: float):  # fmt: skip
@@ -1170,10 +1210,16 @@ def surface_radiance_at(geo: Geo, lt: Light, air: Air, surf: Surface, pt: Patch,
             shaded = (1.0 - air.terrain_sky) * slope_cos + air.terrain_sky * cosine
             lit_cos = cosine + w * (shaded - cosine)
     lit = wp.cw_mul(lt.k_rgb, albedo) * lit_cos
+    water = albedo[0] < air.water_red and albedo[2] > air.water_ratio * albedo[0]
+    if surf.brdf != 0 and not water:
+        view = -wp.vec3(ray)
+        f = brdf_factor(cosine, wp.dot(wp.vec3(normal), view), wp.dot(view, wp.vec3(lt.sun)),
+                        wp.cos(lat - surf.brdf_decl), air.brdf_v, air.brdf_g)  # fmt: skip
+        lit = lit * f
     speed = air.wind
     if surf.has_wind != 0:
         speed = wp.max(grid_bilinear(surf.wind, lat, lon), 0.5)
-    if albedo[0] < air.water_red and albedo[2] > air.water_ratio * albedo[0]:
+    if water:
         gl = glint(wp.vec3(ray), wp.vec3(normal), wp.vec3(lt.sun), speed)
         lit = lit + (gl * PI) * lt.k_rgb
     return wp.cw_mul(lit, sunlit)

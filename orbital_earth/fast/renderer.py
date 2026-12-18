@@ -335,6 +335,7 @@ class FastRenderer:
         a.path = vec(atm.path)
         a.water_red = float(atm.water["max_red"])
         a.water_ratio = float(atm.water["blue_over_red"])
+        a.brdf_v, a.brdf_g = atm.brdf_v, atm.brdf_g
         a.wind = atm.wind
         a.sun_radius, a.refraction = atm.sun_radius, atm.refraction
         a.terrain_sky = atm.terrain_sky
@@ -370,6 +371,10 @@ class FastRenderer:
         share = getattr(globe, "aod_continental", None)  # its share of continental species
         s.has_aod_c = int(s.has_aod and share is not None)
         s.aod_c = self._array(share if s.has_aod_c else torch.zeros((2, 2), device=dev))
+        # the land's bidirectional reflectance (Atmosphere.brdf_declination)
+        decl = self.renderer.atmosphere.brdf_declination(globe)
+        s.brdf = int(decl is not None)
+        s.brdf_decl = 0.0 if decl is None else float(decl)
         return s
 
     def _lights(self):

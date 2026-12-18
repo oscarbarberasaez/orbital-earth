@@ -24,6 +24,9 @@ normal incidence has radiance k_rgb * a, so the solar irradiance is pi * k_rgb (
   tau_aer) / mu0)) and seen through the view transmittance.
 - Sun glint on water (Cox and Munk 1954), the solar disc with limb darkening, and the relief
   shading of the land from a terrain model.
+- On a product whose land albedo is MODIS NBAR (data.nbar), the land's bidirectional
+  reflectance: MODIS's RossThick-LiSparse-R kernels anchored to the NBAR's geometry (the nadir,
+  the Sun at local noon), see `brdf`. Elsewhere the land is Lambertian.
 
 Not modelled: the angular distribution of the skylight on the surface (it arrives with the
 Sun's cosine), polarisation and the spectral detail inside each colour channel.
@@ -227,6 +230,16 @@ class Atmosphere:
         # block of the local clear ocean used by `clean_ground`
         self.ground_block = int(config.get("ground_block", 32))
         self.patch_surface = bool(config.get("patch_surface", True))
+        # the land's bidirectional reflectance (brdf): "auto" (on where the global product's
+        # land albedo is MODIS NBAR, globe.json "nbar"), True or False (Lambertian); its
+        # weights over the isotropic part, the same in the three channels (provisional, see
+        # docs/model.md)
+        brdf = config.get("surface_brdf", "auto")
+        if brdf not in ("auto", True, False):
+            raise ValueError(f"surface_brdf: 'auto', True or False, not {brdf!r}")
+        self.surface_brdf = brdf
+        self.brdf_v = float(config.get("brdf_volumetric", 0.62))
+        self.brdf_g = float(config.get("brdf_geometric", 0.19))
         # relief shading of the patch's land: the slope's own cosine to the Sun, with
         # `terrain_sky` of the flat ground's light kept as skylight
         self.terrain_shading = bool(config.get("terrain_shading", True))
@@ -844,14 +857,29 @@ class Atmosphere:
             albedo[:, 2] > cfg["blue_over_red"] * albedo[:, 0]
         )
 
+    def brdf_declination(self, globe):
+        """The Sun's declination (rad) of the noon reference of the land's bidirectional
+        reflectance on `globe` (its day's), or None where the land is Lambertian: with
+        `surface_brdf` "auto", where the product's land albedo is not MODIS NBAR."""
+        meta = getattr(globe, "meta", None) or {}
+        on = bool(meta.get("nbar")) if self.surface_brdf == "auto" else self.surface_brdf
+        if not on:
+            return None
+        from .brdf import declination
+
+        return declination(getattr(globe, "day", None) or meta.get("day"))
+
     def surface(self, albedo, rays, ground, d_ground, origin, sun, k_rgb, turn, patch=None,
-                wind=None, footprint=None):
+                wind=None, footprint=None, brdf=None):
         """Radiance (N, 3) of the ground at the bottom of the atmosphere, before the air in
         front of it: the global albedo (N, 3; 0 on the night side) with the path reflectance
         removed, replaced inside a patch by its own surface, shaded by the patch's relief,
         with the sun glint on the water, lit through the atmosphere (E_sun T_light). `wind`:
         a map of the surface wind speed (m/s; equirectangular, rows from the north, columns
-        from 180 W) for the glint, else the uniform `wind_m_s`."""
+        from 180 W) for the glint, else the uniform `wind_m_s`. `brdf`: the declination (rad)
+        of the noon reference of the land's bidirectional reflectance (`brdf_declination`), or
+        None (Lambertian): on the land (not the water) the light times F / F(nadir, noon) of
+        `brdf.factor`, with the ellipsoid's normal (the relief's shading apart)."""
         point = origin + d_ground[:, None] * rays
         normal = point / torch.linalg.norm(point, dim=1, keepdim=True)
         cosine = torch.clamp(dot(normal, sun.to(point.dtype)), min=0.0).to(torch.float32)
@@ -880,6 +908,18 @@ class Atmosphere:
             shaded = (1 - self.terrain_sky) * slope_cos + self.terrain_sky * cosine
             lit_cos = cosine + inside * (shaded - cosine)
         lit = k * albedo * lit_cos[:, None]
+        on_water = self.water_mask(albedo)
+        if brdf is not None:
+            from .brdf import factor
+
+            fixed = times(point, turn.T).to(torch.float32)
+            lat = geodetic(torch.arcsin(torch.clamp(fixed[:, 2] / torch.linalg.norm(fixed, dim=1),
+                                                    -1, 1)))  # fmt: skip
+            view = -rays.to(torch.float32)
+            f = factor(cosine, (normal.to(torch.float32) * view).sum(dim=1),
+                       dot(view, sun.to(torch.float32)), torch.cos(lat - brdf), self.brdf_v,
+                       self.brdf_g)  # fmt: skip
+            lit = torch.where(on_water[:, None], lit, lit * f[:, None])
         speed = None
         if wind is not None:
             fixed = times(point, turn.T).to(torch.float32)
@@ -888,7 +928,7 @@ class Atmosphere:
             speed = grid_bilinear(wind, lat, torch.atan2(fixed[:, 1], fixed[:, 0]))
         glint = self.glint(rays.to(torch.float32), normal.to(torch.float32),
                            sun.to(torch.float32), speed)  # fmt: skip
-        water = self.water_mask(albedo) & ground
+        water = on_water & ground
         lit = lit + torch.where(water, glint, 0.0)[:, None] * math.pi * k
         # rays that miss the ground have no point there (dropped below): one on the ground
         on_ground = torch.where(ground[:, None], point, point / torch.linalg.norm(

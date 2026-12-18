@@ -51,8 +51,12 @@ def _globe(atm, height=90, width=180):
 def _renderer(device, backend="torch", aod=False, **kwargs):
     """A renderer of the synthetic globe; `aod`: with a day's aerosol map, optical depth 0.03 at
     180 W to 0.33 at 180 E (the profile's times ~0.25 to ~2.6); "mix": also its share of
-    continental species, 0 at 90 S to 1 at 90 N."""
-    atm = Atmosphere({"multiple_scattering": False, "steps": 8, "sun_steps": 8}, device)
+    continental species, 0 at 90 S to 1 at 90 N; "brdf": no aerosol map, the land's
+    bidirectional reflectance on."""
+    brdf = aod == "brdf"
+    aod = False if brdf else aod
+    atm = Atmosphere({"multiple_scattering": False, "steps": 8, "sun_steps": 8,
+                      "surface_brdf": brdf}, device)  # fmt: skip
     globe = _globe(atm)
     if aod:
         lon = -180 + (np.arange(180) + 0.5) * 2
@@ -86,12 +90,12 @@ def test_the_backend_choice():
         assert _renderer("cpu", backend="auto", quality="realtime").quality == "exact"
 
 
-@pytest.mark.parametrize("aod", [False, True, "mix"])
+@pytest.mark.parametrize("aod", [False, True, "mix", "brdf"])
 @pytest.mark.parametrize("device", WARP_DEVICES)
 def test_warp_matches_torch_on_a_synthetic_globe(device, aod):
     # the same maths: with the reference's jitter ("exact"), the two backends agree to float
     # rounding (the kernel's float32 sums in another order); also with the day's aerosol and
-    # its continental share
+    # its continental share, and with the land's bidirectional reflectance
     ref = _renderer(device, backend="torch", aod=aod)
     fast = _renderer(device, backend="warp", jitter="exact", aod=aod)
     assert fast.backend == "warp"

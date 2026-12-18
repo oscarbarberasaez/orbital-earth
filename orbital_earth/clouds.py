@@ -452,7 +452,7 @@ def radiance(view, k, u, v, globe, atm, patch, k_rgb, samples=1, chunk=8_000_000
     albedo = ground_albedo(rays, origin, d_ground, turn, k[0, 0], float(samples), globe.ground)
     surface = atm.surface(albedo, rays, ground, d_ground, origin, sun, k_rgb, turn, patch,
                           footprint=(d_ground / k[0, 0] / samples).to(torch.float32),
-                          wind=getattr(globe, "wind", None))
+                          wind=getattr(globe, "wind", None), brdf=atm.brdf_declination(globe))
     del albedo
     # the albedo around where each ray meets the ground, for the multiple scattering
     ms_albedo = None
