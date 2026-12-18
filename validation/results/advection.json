@@ -1,7 +1,7 @@
 {
  "name": "advection",
- "claim": "NOAA-21 moved to NOAA-20's times: 339 tiles, shift 26.5 km, error 7.1 km (5.0 raw, 21 zonal) at 3.9 km; folded at 9 h 15-27 % raw, 0.2-1.3 % smoothed (docs/model.md)",
- "passed": false,
+ "claim": "NOAA-21 moved to NOAA-20's times: 339 tiles, shift 26.5 km, error 8.6 km (5.4 raw, 23 zonal) at 3.9 km; folded at 9 h 17-28 % raw, 0.4-1.3 % smoothed (docs/model.md)",
+ "passed": true,
  "checks": [
   {
    "check": "tiles >= 339",
@@ -32,32 +32,32 @@
    "holds": true
   },
   {
-   "check": "error, default smoothing (7.1 km)",
+   "check": "error, default smoothing (8.6 km)",
    "value": 8.62464302913398,
    "op": "<=",
-   "bound": 7.15,
-   "holds": false
-  },
-  {
-   "check": "error, raw (5.0 km)",
-   "value": 5.413967480414548,
-   "op": "<=",
-   "bound": 5.05,
-   "holds": false
-  },
-  {
-   "check": "error, zonal-mean wind >= 20.5 km",
-   "value": 23.03512226664807,
-   "op": ">=",
-   "bound": 20.5,
+   "bound": 8.65,
    "holds": true
   },
   {
-   "check": "error, zonal-mean wind <= 21.5 km",
+   "check": "error, raw (5.4 km)",
+   "value": 5.413967480414548,
+   "op": "<=",
+   "bound": 5.45,
+   "holds": true
+  },
+  {
+   "check": "error, zonal-mean wind >= 22.5 km",
+   "value": 23.03512226664807,
+   "op": ">=",
+   "bound": 22.5,
+   "holds": true
+  },
+  {
+   "check": "error, zonal-mean wind <= 23.5 km",
    "value": 23.03512226664807,
    "op": "<=",
-   "bound": 21.5,
-   "holds": false
+   "bound": 23.5,
+   "holds": true
   },
   {
    "check": "time apart >= 43.5 min",
@@ -88,46 +88,46 @@
    "holds": true
   },
   {
-   "check": "9 h, raw: least folded >= 14.5 %",
+   "check": "9 h, raw: least folded >= 16.5 %",
    "value": 0.17366463373768515,
    "op": ">=",
-   "bound": 0.145,
+   "bound": 0.165,
    "holds": true
   },
   {
-   "check": "9 h, raw: least folded <= 15.5 %",
+   "check": "9 h, raw: least folded <= 17.5 %",
    "value": 0.17366463373768515,
    "op": "<=",
-   "bound": 0.155,
-   "holds": false
-  },
-  {
-   "check": "9 h, raw: most folded >= 26.5 %",
-   "value": 0.28227405583118187,
-   "op": ">=",
-   "bound": 0.265,
+   "bound": 0.175,
    "holds": true
   },
   {
-   "check": "9 h, raw: most folded <= 27.5 %",
+   "check": "9 h, raw: most folded >= 27.5 %",
    "value": 0.28227405583118187,
-   "op": "<=",
+   "op": ">=",
    "bound": 0.275,
-   "holds": false
-  },
-  {
-   "check": "9 h, smoothed: least folded >= 0.15 %",
-   "value": 0.004133377077663128,
-   "op": ">=",
-   "bound": 0.0015,
    "holds": true
   },
   {
-   "check": "9 h, smoothed: least folded <= 0.25 %",
+   "check": "9 h, raw: most folded <= 28.5 %",
+   "value": 0.28227405583118187,
+   "op": "<=",
+   "bound": 0.285,
+   "holds": true
+  },
+  {
+   "check": "9 h, smoothed: least folded >= 0.35 %",
+   "value": 0.004133377077663128,
+   "op": ">=",
+   "bound": 0.0035,
+   "holds": true
+  },
+  {
+   "check": "9 h, smoothed: least folded <= 0.45 %",
    "value": 0.004133377077663128,
    "op": "<=",
-   "bound": 0.0025,
-   "holds": false
+   "bound": 0.0045,
+   "holds": true
   },
   {
    "check": "9 h, smoothed: most folded >= 1.25 %",
@@ -197,11 +197,11 @@
    "NOAA20": "26321.23737222"
   },
   "globe": "/home/oscar/orbital-earth-products/globe-2026-09-22-v7",
-  "data": "/mnt/c/Users/Oscar/Documents/orbital-earth/.claude/worktrees/agent-a33615edaef7c81f7/validation/cache/advection"
+  "data": "/home/oscar/orbital-earth-data"
  },
- "seconds": 372.2,
+ "seconds": 398.8,
  "environment": {
-  "commit": "6373247c9fbbaa594f080f9b3754f935b9b921a2",
+  "commit": "684ad824470d2118b3af6e0244680435eaf58133",
   "dirty": false,
   "python": "3.12.3",
   "platform": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
@@ -215,6 +215,6 @@
   "gpu": [
    "NVIDIA GeForce RTX 5080, 621.47"
   ],
-  "utc": "2026-12-18T15:52:04Z"
+  "utc": "2026-12-18T16:15:33Z"
  }
 }

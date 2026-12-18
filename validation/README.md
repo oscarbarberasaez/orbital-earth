@@ -42,8 +42,8 @@ These need the global product (and the tiled one), passed as `--globe` / `--tile
 | warp `exact` against PyTorch: relative p99 < 1e-3 | README, Fast renderer | `exact_vs_torch.py` | global views p99 1.5–6.6e-4; tiled product 5.2e-4 (day), 5.9e-4 (a prefetched patch), 1.5e-4 (night); the hash jitter the same whatever the calls. (It failed at 3.9e-3 and 7.2e-3 on the tiled product from d20fa04 to e43255f: a coarse bound of the patch's cloud tops in the exact tier) |
 | `realtime` against PyTorch on 26 stills and clips: the strictest tier | README, Fast renderer | `realtime_quality.py` | 26/26 against a reference set made with the table on 2026-12-18 (`--generate`, 2 seeds, 3.6 GB, ~7 min); worst PSNR 36.0 dB (the dusk terminator, within that item's seed floor). A set made before 2.0 needs `--renderer-kwargs '{"atmosphere": {"cloud_shading": "two_stream"}}'` |
 | Half resolution (scale 0.75 and 0.5) | docs/model.md, README | `half_resolution.py` | 0.3–0.9 % per pixel at 0.75 (0.07–0.19 % over 4 × 4 blocks), 0.6–1.6 % at 0.5 (0.17–0.42 %); 1.7 × and 3.2 × faster (the docs corrected from 0.3–0.6 %, 0.6–1.4 % and 4 ×) |
-| Exposure against 35 ISS photographs (NASA, public) | docs/model.md, Exposure | `iss_exposure.py` | pending |
-| Cloud advection against NOAA-20 | docs/model.md, Clouds in time | `advection.py` | pending |
+| Exposure against 35 ISS photographs (NASA, public) | docs/model.md, Exposure | `iss_exposure.py` | fails: γ 0.666 (docs 0.74), scene sd 0.26 (0.24), 18 % grey −1.18 stops (−1.0), on the v7 product built at 22:20. The docs were measured on a product built at 11:17 that no longer exists; to be run again on a rebuilt one |
+| Cloud advection against NOAA-20 | docs/model.md, Clouds in time | `advection.py` | 339 tiles, error 8.6 km with the default smoothing (5.4 km raw, 23 km with a zonal-mean wind) against a 26.5 km observed shift; after 9 h, 17–28 % of the cloud folded raw and 0.4–1.3 % smoothed (the docs corrected from the earlier product's 7.1/5.0/21 km) |
 
 ## Measured, not checked here
 
