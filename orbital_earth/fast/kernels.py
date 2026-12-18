@@ -919,32 +919,32 @@ def decay_ratio(x0: float, x1: float):
 
 @wp.func
 def even_ratio(rho: float, k: float):
-    """The share at k of a light spread evenly in the aerosol's optical
-    depth tau over [0, t], t the one where its share at k = 1, (1 - exp(-t)) / t, is rho (Newton
-    in the log; the share at k: (1 - exp(-k t)) / (k t))."""
+    """The share at k of a light spread evenly in the aerosol's optical depth tau over [0, t], t
+    the one where its share at k = 1, phi(t) = (1 - exp(-t)) / t, is rho; the share at k:
+    phi(k t). t starts at 1 / rho - rho (the root of 1 / rho = t / 2 + sqrt(1 + t^2 / 4), which
+    has phi's limits at small and large t: within 6 % in the share at k, and 2e-4 for rho
+    above 0.99) and takes one Halley step below 0.99: in float32 within 1.5e-5 of the share at
+    k (0.1 to 10) for rho below 0.9 and 2e-4 above (measured against float64)."""
     r = wp.clamp(rho, 1.0e-6, 1.0)
     if r > 0.9999:
         return 1.0 - k * (1.0 - r)
-    t = 2.0 * (1.0 - r) / r
-    for _it in range(20):
+    t = 1.0 / r - r
+    if r < 0.99:
         e = wp.exp(-t)
         phi = (1.0 - e) / t
-        dphi = (e * t - (1.0 - e)) / (t * t)
-        t = wp.max(t - (wp.log(phi) - wp.log(r)) / (dphi / phi), 1.0e-6)
+        d1 = (e - phi) / t  # phi'
+        d2 = (-e - 2.0 * d1) / t  # phi''
+        f = phi - r
+        t = wp.max(t - 2.0 * f * d1 / (2.0 * d1 * d1 - f * d2), 1.0e-6)
     return (1.0 - wp.exp(-k * t)) / (k * t)
 
 
 @wp.func
-def ends_ratio(rho: float, ta: float, k: float):
+def ends_ratio(rho: float, ta: float, u1: float, uk: float, tk: float):
     """The share at k of a light spread evenly in the aerosol's optical depth over the whole
-    ray (0 to -log ta) plus a part from its start (if rho is above the even spread's share) or
-    from its end (below): the parts that give rho at k = 1."""
-    x = -wp.log(wp.clamp(ta, 1.0e-30, 1.0))
-    if x < 1.0e-4:
-        return wp.pow(wp.max(rho, 1.0e-30), k)
-    u1 = (1.0 - ta) / x  # the even spread's share at k = 1
-    uk = (1.0 - wp.exp(-k * x)) / (k * x)
-    tk = wp.exp(-k * x)
+    ray (0 to x = -log ta) plus a part from its start (if rho is above the even spread's share)
+    or from its end (below): the parts that give rho at k = 1. u1 = (1 - ta) / x and uk =
+    (1 - tk) / (k x), the even spread's shares at 1 and k, tk = exp(-k x) (spread_pair)."""
     if rho >= u1:
         c = (rho - u1) / wp.max(1.0 - u1, 1.0e-12)
         return c + (1.0 - c) * uk
@@ -953,45 +953,70 @@ def ends_ratio(rho: float, ta: float, k: float):
 
 
 @wp.func
-def spread_ratio(rho: float, ta: float, k: float):
-    """The share of a light from points along a ray that the aerosol times k leaves, from its
-    share rho at k = 1 (the light over that without the aerosol's dimming) and the aerosol's
-    transmittance ta over the ray: the geometric mean of two spreads of the light in the
-    aerosol's optical depth that give rho, a narrow one (even_ratio) and a wide one
-    (ends_ratio). Both are exact at k = 0 and 1; they err on opposite sides, and their mean
-    is within 0.5 % of the light of a ray at k = 2 and 2 % at k = 4 up to the limb (measured
-    on the march; docs/model.md)."""
-    return wp.sqrt(ends_ratio(rho, ta, k) * even_ratio(rho, k))
+def spread_pair(rho_r: float, rho_m: float, ta: float, k: float):
+    """For one channel, the shares at k of the Rayleigh light and of the aerosol's that the
+    aerosol times k leaves, from their shares at k = 1 (rho_r, and rho_m the aerosol's light
+    over that without its own dimming) and the aerosol's transmittance ta over the ray: each
+    the geometric mean of two spreads of the light in the aerosol's optical depth that give its
+    rho, a narrow one (even_ratio) and a wide one (ends_ratio). Both are exact at k = 0 and 1;
+    they err on opposite sides, and their mean is within 0.5 % of the light of a ray at k = 2
+    and 2 % at k = 4 up to the limb (measured on the march; docs/model.md). Returns (the
+    Rayleigh's share, k times the aerosol's over rho_m, ta^k); the terms of ta computed once."""
+    x = -wp.log(wp.clamp(ta, 1.0e-30, 1.0))
+    tk = wp.exp(-k * x)
+    end_r = float(0.0)
+    end_m = float(0.0)
+    if x < 1.0e-4:
+        end_r = wp.pow(wp.max(rho_r, 1.0e-30), k)
+        end_m = wp.pow(wp.max(rho_m, 1.0e-30), k)
+    else:
+        u1 = (1.0 - ta) / x  # the even spread's share at k = 1
+        uk = (1.0 - tk) / (k * x)
+        end_r = ends_ratio(rho_r, ta, u1, uk, tk)
+        end_m = ends_ratio(rho_m, ta, u1, uk, tk)
+    share_r = wp.sqrt(end_r * even_ratio(rho_r, k))
+    share_m = wp.sqrt(end_m * even_ratio(rho_m, k))
+    return wp.vec3(share_r, k * share_m / wp.max(rho_m, 1.0e-30), tk)
 
 
 @wp.func
 def aerosol_parts(l_ray: wp.vec3, l_mie: wp.vec3, l_ms: wp.vec3, l_msg: wp.vec3,
                   trans: wp.vec3, straight: wp.vec3, l_ray0: wp.vec3, l_ms0: wp.vec3,
-                  l_msg0: wp.vec3, trans0: wp.vec3, l_mie0: wp.vec3, k: float):  # fmt: skip
+                  l_msg0: wp.vec3, trans0: wp.vec3, l_mie0: wp.vec3, k_map: float):  # fmt: skip
     """The parts of air_march_parts for the aerosol times k from those of the profile and of no
     aerosol (the sunlight's tables are the profile's either way: only the aerosol's own
     scattering and the transmittance on the way out change). The transmittances: exact (their
-    optical depths linear in k). The Rayleigh light: x0 spread_ratio(rho, ta, k), rho = x1 /
-    x0, ta the aerosol's transmittance over the ray. The aerosol's: k m0 spread_ratio(x1 / m0,
-    ta, k), m0 its light without its own dimming. The multiple scattering: its Rayleigh share
-    (x0 rho at the profile's) as the Rayleigh light, the rest as the aerosol's."""
+    optical depths linear in k). The Rayleigh light: x0 times its share at k (spread_pair),
+    from rho = x1 / x0 and ta the aerosol's transmittance over the ray. The aerosol's: k m0
+    times its share at k from x1 / m0, m0 its light without its own dimming. The multiple
+    scattering: its Rayleigh share (x0 rho at the profile's) as the Rayleigh light, the rest as
+    the aerosol's. k at least 1e-4 (a map's zero)."""
+    k = wp.max(k_map, 1.0e-4)
     ta = wp.cw_div(trans, wp.max(trans0, wp.vec3(1.0e-30)))
+    straight_k = wp.cw_mul(trans0, pow3(wp.cw_div(straight, wp.max(trans0, wp.vec3(1.0e-30))),
+                                        k))  # fmt: skip
+    lit = (wp.abs(l_ray0[0]) + wp.abs(l_ray0[1]) + wp.abs(l_ray0[2]) + wp.abs(l_mie0[0])
+           + wp.abs(l_mie0[1]) + wp.abs(l_mie0[2]) + wp.abs(l_ms[0]) + wp.abs(l_ms[1])
+           + wp.abs(l_ms[2]) + wp.abs(l_msg[0]) + wp.abs(l_msg[1]) + wp.abs(l_msg[2])
+           + wp.abs(l_ms0[0]) + wp.abs(l_ms0[1]) + wp.abs(l_ms0[2]) + wp.abs(l_msg0[0])
+           + wp.abs(l_msg0[1]) + wp.abs(l_msg0[2]))  # fmt: skip
+    if lit == 0.0:  # no sunlight on the ray (the night): the transmittances alone
+        return (wp.vec3(0.0), wp.vec3(0.0), wp.vec3(0.0), wp.vec3(0.0),
+                wp.cw_mul(trans0, pow3(ta, k)), straight_k)  # fmt: skip
     rho_m = wp.vec3(decay_ratio(l_mie0[0], l_mie[0]), decay_ratio(l_mie0[1], l_mie[1]),
                     decay_ratio(l_mie0[2], l_mie[2]))  # fmt: skip
-    f = wp.vec3(k * spread_ratio(rho_m[0], ta[0], k) / wp.max(rho_m[0], 1.0e-30),
-                k * spread_ratio(rho_m[1], ta[1], k) / wp.max(rho_m[1], 1.0e-30),
-                k * spread_ratio(rho_m[2], ta[2], k) / wp.max(rho_m[2], 1.0e-30))  # fmt: skip
     rho = wp.vec3(decay_ratio(l_ray0[0], l_ray[0]), decay_ratio(l_ray0[1], l_ray[1]),
                   decay_ratio(l_ray0[2], l_ray[2]))  # fmt: skip
-    rho_k = wp.vec3(spread_ratio(rho[0], ta[0], k), spread_ratio(rho[1], ta[1], k),
-                    spread_ratio(rho[2], ta[2], k))  # fmt: skip
+    s0 = spread_pair(rho[0], rho_m[0], ta[0], k)
+    s1 = spread_pair(rho[1], rho_m[1], ta[1], k)
+    s2 = spread_pair(rho[2], rho_m[2], ta[2], k)
+    rho_k = wp.vec3(s0[0], s1[0], s2[0])
+    f = wp.vec3(s0[1], s1[1], s2[1])
     ray_k = wp.cw_mul(l_ray0, rho_k)
     mie_k = wp.cw_mul(l_mie, f)
     ms_k = wp.cw_mul(l_ms0, rho_k) + wp.cw_mul(l_ms - wp.cw_mul(l_ms0, rho), f)
     msg_k = wp.cw_mul(l_msg0, rho_k) + wp.cw_mul(l_msg - wp.cw_mul(l_msg0, rho), f)
-    trans_k = wp.cw_mul(trans0, pow3(ta, k))
-    straight_k = wp.cw_mul(trans0, pow3(wp.cw_div(straight, wp.max(trans0, wp.vec3(1.0e-30))),
-                                        k))  # fmt: skip
+    trans_k = wp.cw_mul(trans0, wp.vec3(s0[2], s1[2], s2[2]))
     return ray_k, mie_k, ms_k, msg_k, trans_k, straight_k
 
 

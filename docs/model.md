@@ -117,9 +117,11 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   its in-scattered light at k = 2 and 2 % at k = 4 down to the horizon (Sun at 40° and 5°);
   rays that graze the Earth on their way to space (the limb's sky) err by up to ~4 % at
   k = 1.5. Over the 64 × 48 test views of a synthetic Earth (`tests/test_fast.py`) the
-  per-pixel error averages 1.4·10⁻⁴ of the pixel at k = 2 and 6·10⁻⁴ at k = 4; the worst
-  pixels, on the horizon, err by ~10 % at k = 2 (provisional: a better form for the limb's
-  rays is open).
+  per-pixel error averages 1.4·10⁻⁴ of the pixel at k = 2 and 6·10⁻⁴ at k = 4 (2.4·10⁻⁴ and
+  1.1·10⁻³ without clouds); the worst pixels, on the horizon, err by ~10 % at k = 2 (13 %
+  without clouds; provisional: a better form for the limb's rays is open). Its cost, at
+  1080p on an RTX 5080: ~2 % of a frame (five views, the best of three runs, against the
+  same product without the map).
 - **Ozone.** The Chappuis band with a tent profile around 25 km: a column of 300 DU, the global
   mean of the WMO's ozone assessment (Salawitch et al. 2019, Q3), and cross sections of 3.5, 2.4
   and 0.6 × 10⁻²¹ cm² in R, G and B (vertical optical depths 0.028, 0.019, 0.0048). The cross
