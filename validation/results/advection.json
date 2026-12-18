@@ -199,10 +199,10 @@
   "globe": "/home/oscar/orbital-earth-products/globe-2026-09-22-v7",
   "data": "/mnt/c/Users/Oscar/Documents/orbital-earth/.claude/worktrees/agent-a33615edaef7c81f7/validation/cache/advection"
  },
- "seconds": 407.3,
+ "seconds": 372.2,
  "environment": {
-  "commit": null,
-  "dirty": null,
+  "commit": "6373247c9fbbaa594f080f9b3754f935b9b921a2",
+  "dirty": false,
   "python": "3.12.3",
   "platform": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
   "packages": {
@@ -215,6 +215,6 @@
   "gpu": [
    "NVIDIA GeForce RTX 5080, 621.47"
   ],
-  "utc": "2026-12-18T15:38:50Z"
+  "utc": "2026-12-18T15:52:04Z"
  }
 }
