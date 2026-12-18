@@ -101,9 +101,10 @@ The data of 2026-09-22 behind the figures of the docs:
 
 | Folder | Files | Size | Manifest |
 |---|---|---|---|
-| inputs (`--data`, with GEOS-FP's mean of 22:30 UTC, `geosfp/aer-20260922_2230.npz`, sha256 `07eb875c5639ec03968dae5bb59e7bd429d64fe8be86cbca32fa861ce7400096`) | 99 487 | 6 GB | `SHA256SUMS` in the folder |
-| global product (`globe --at 2026-09-22T22:20:00Z`, with aerosol.npy; built 2026-12-18) | 10 | 291 MB | `SHA256SUMS` in the folder (its sha256 `afa65110113f7fb9a0ea0fac7e45e11e90fcc8ed177e7aadb38942bef30d3095`) |
-| tiled product | 3 205 | 18 GB | `SHA256SUMS` in the folder |
+| inputs (`--data`, with GEOS-FP's means of 22:30 UTC, `geosfp/aer-20260922_2230.npz`, sha256 `07eb875c5639ec03968dae5bb59e7bd429d64fe8be86cbca32fa861ce7400096`, and of 10:30 UTC, `geosfp/aer-20260922_1030.npz`, sha256 `1833f0f25062287a00adcc2ef27a019286f2419286b536b83f0e1c4ba2f7f8fb`) | 103 405 | 7 GB | `SHA256SUMS` in the folder (its sha256 `4f01da2dd5087bb99ab20117bbaeccd86e7273f7b3500d3d301de6619da71192`) |
+| global product (`globe --at 2026-09-22T22:20:00Z`, with aerosol.npy and the NBAR land; built 2026-12-18) | 10 | 287 MB | `SHA256SUMS` in the folder (its sha256 `2b98509fbc2ec680f694388e827a604565f54f174e3902ca4d1b563aebc9c559`) |
+| global product at the ISS photographs' time (`globe --at 2026-09-22T11:17:00Z`; built 2026-12-19) | 10 | 284 MB | `SHA256SUMS` in the folder (its sha256 `647a274bbf1a264a00aa838a5813f9b4119892a47b82d7ae321417a66f2e8986`) |
+| tiled product (from the global product of 22:20; built 2026-12-19) | 3 203 | 19 GB | `SHA256SUMS` in the folder (its sha256 `ed8a72b19373e39c61e117cb6a239ecb2d302fd7df2189267f1f651c8a900dc2`) |
 | [release v1.0.0](https://github.com/oscarbarberasaez/orbital-earth/releases/tag/v1.0.0) `globe-2026-09-22.zip` | 1 | 282 MB | sha256 `fef87a456a0041fbe6442e6184124d09b04d6626b9d077c41acc34f663a44b2a` |
 
 The release's global product renders with this version as it is. It is not byte-identical to
@@ -120,8 +121,8 @@ or fourth digit.
 
 | Product | Size on disk | Build (CPU) | Peak RAM |
 |---|---|---|---|
-| global, 15360 × 7680 (~2.6 km) | 280 MB | 6.5–9.5 min | 23 GB |
-| tiled, 81920 × 40960 (~490 m) in 3200 blocks of 4.5° | 18 GB | 25–30 min (6–7 processes, i7-14700KF) | ~6.5 GB a process |
+| global, 15360 × 7680 (~2.6 km) | 285 MB | 6.5–9.5 min | 33 GB |
+| tiled, 81920 × 40960 (~490 m) in 3200 blocks of 4.5° | 19 GB | 25–39 min (6–7 processes, i7-14700KF) | ~7.5 GB a process |
 | patch, 7680 × 6656 (~490 m, 34° × 29°) | 620 MB | 2.3 min | 10 GB |
 
 The tiled product is built in boxes of 8 × 8 GIBS tiles (18°) with a tile of margin around each
@@ -129,7 +130,7 @@ The tiled product is built in boxes of 8 × 8 GIBS tiles (18°) with a tile of m
 with the global product's fits (the mappings of the Blue Marble onto the day, the deep ocean's
 and the sea ice's colours: every box agrees with its neighbours) and its wind field (the
 renderer moves the clouds by it). A box takes ~40 s in one process; an interrupted build
-resumes, skipping the boxes whose blocks exist. Give each process ~6.5 GB of memory.
+resumes, skipping the boxes whose blocks exist. Give each process ~7.5 GB of memory.
 
 `scene-patch` picks the box from the cameras: the ground under every 16th pixel of every view,
 plus a margin of 1°. It also picks the resolution. The full ~490 m is used if the box fits in
