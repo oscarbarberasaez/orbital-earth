@@ -415,10 +415,10 @@
   ],
   "globe": "/home/oscar/orbital-earth-products/globe-2026-09-22-v7"
  },
- "seconds": 677.7,
+ "seconds": 778.4,
  "environment": {
-  "commit": null,
-  "dirty": null,
+  "commit": "ce2fbc42c6091dac70a0b1ebac8b04d2fc0a9e17",
+  "dirty": false,
   "python": "3.12.3",
   "platform": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
   "packages": {
@@ -431,6 +431,6 @@
   "gpu": [
    "NVIDIA GeForce RTX 5080, 621.47"
   ],
-  "utc": "2026-12-18T15:43:20Z"
+  "utc": "2026-12-18T16:05:15Z"
  }
 }
