@@ -1,6 +1,6 @@
 {
  "name": "half_resolution",
- "claim": "scale 0.75: 0.3-0.9 % of luminance per pixel (0.07-0.2 % over 4 x 4 blocks); 0.5: 0.6-1.6 % (0.2-0.4 %), 2.5 x faster (docs/model.md)",
+ "claim": "scale 0.75: 0.3-0.9 % of luminance per pixel (0.07-0.2 % over 4 x 4 blocks); 0.5: 0.6-1.6 % (0.2-0.4 %), 3.2 x faster (docs/model.md)",
  "passed": true,
  "checks": [
   {
@@ -89,9 +89,9 @@
   },
   {
    "check": "oblique: speed-up at 0.5",
-   "value": 3.2439256857268703,
+   "value": 3.097886271220018,
    "op": ">=",
-   "bound": 2.0,
+   "bound": 2.5,
    "holds": true
   }
  ],
@@ -139,18 +139,18 @@
    }
   },
   "time_s": {
-   "1": 0.3222289479999745,
-   "0.75": 0.18632231999799842,
-   "0.5": 0.09933302400168031
+   "1": 0.2792279140012397,
+   "0.75": 0.16544843399969977,
+   "0.5": 0.09013497900014045
   },
   "speedup": {
-   "0.75": 1.7294167870142239,
-   "0.5": 3.2439256857268703
+   "0.75": 1.6877035777911709,
+   "0.5": 3.097886271220018
   }
  },
- "seconds": 40.0,
+ "seconds": 40.3,
  "environment": {
-  "commit": "34c873b59b4523e3e428633a582c55b0b6caa2ad",
+  "commit": "9e0d625bdf55bd72ecb380351a290657ad96ef5c",
   "dirty": false,
   "python": "3.12.3",
   "platform": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
@@ -164,6 +164,6 @@
   "gpu": [
    "NVIDIA GeForce RTX 5080, 621.47"
   ],
-  "utc": "2026-12-18T15:48:19Z"
+  "utc": "2026-12-18T15:56:37Z"
  }
 }
