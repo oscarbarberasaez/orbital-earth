@@ -185,12 +185,12 @@ views = [...]                                   # (camera, when) along a traject
 for i, (camera, when) in enumerate(views):
     if i + 8 < len(views):
         renderer.prefetch(*views[i + 8])        # the patch 8 frames ahead, assembled in a thread
-    radiance = renderer.render(camera, when, scale=0.5)   # rays at half resolution: 4 x faster
+    radiance = renderer.render(camera, when, scale=0.5)   # rays at half resolution: ~2.5 x faster
 ```
 
 `scale` renders the view with scale² of the rays and resamples it up: the sources are no
 finer than ~490 m, so a 1080p camera that sees ~160 m a pixel keeps nearly all of their detail
-at 0.5 (0.2–0.3 % of luminance off over 4 × 4 blocks). A new patch costs ~2 s, hidden by
+at 0.5 (0.2–0.4 % of luminance off over 4 × 4 blocks). A new patch costs ~2 s, hidden by
 `prefetch`; patches replace each other without anything changing on screen.
 
 ### Videos

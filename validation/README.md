@@ -39,9 +39,9 @@ These need the global product (and the tiled one), passed as `--globe` / `--tile
 
 | Claim | Where | Script | Last result |
 |---|---|---|---|
-| warp `exact` against PyTorch: relative p99 < 1e-3 | README, Fast renderer | `exact_vs_torch.py` | pending |
-| `realtime` against PyTorch on 26 stills and clips: the strictest tier | README, Fast renderer | `realtime_quality.py` | pending |
-| Half resolution (scale 0.75 and 0.5) | docs/model.md, README | `half_resolution.py` | pending |
+| warp `exact` against PyTorch: relative p99 < 1e-3 | README, Fast renderer | `exact_vs_torch.py` | **fails on the tiled product**: global views p99 1.5–6.6e-4, tiled day 3.9e-3 and night 7.2e-3 (2 % of the pixels, where the full-resolution patch is read); the hash jitter deterministic. Under diagnosis |
+| `realtime` against PyTorch on 26 stills and clips: the strictest tier | README, Fast renderer | `realtime_quality.py` | 26/26 against the 2026-12-01 reference set only with that set's cloud shading (`--renderer-kwargs '{"atmosphere": {"cloud_shading": "two_stream"}}'`); with the table (the default since 2.0) the set is out of date (6/26): a new set is pending |
+| Half resolution (scale 0.75 and 0.5) | docs/model.md, README | `half_resolution.py` | 0.3–0.9 % per pixel at 0.75, 0.6–1.6 % at 0.5; 2.5 × faster at 0.5 (the docs corrected from 0.3–0.6 %, 0.6–1.4 % and 4 ×); to be rerun against the corrected bounds |
 | Exposure against 35 ISS photographs (NASA, public) | docs/model.md, Exposure | `iss_exposure.py` | pending |
 | Cloud advection against NOAA-20 | docs/model.md, Clouds in time | `advection.py` | pending |
 
