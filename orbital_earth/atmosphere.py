@@ -191,6 +191,12 @@ class Atmosphere:
         # angular radius of the Sun (rad): the Earth hides it gradually
         self.sun_radius = math.radians(float(config.get("sun_radius_deg", 0.267)))
         self.refraction = math.radians(float(config.get("horizon_refraction_deg", 0.57)))
+        # the solar disc's linear limb darkening I(mu) / I(1) = 1 - u (1 - mu) per channel
+        # (R, G, B): u = 3 (1 - F/I), which keeps the disc's flux, with the ratio F/I of the
+        # disc's mean to its centre's intensity of Neckel and Labs 1994 (Table I, p. 98)
+        # interpolated to 620, 540 and 465 nm
+        self.limb_darkening = [float(x) for x in config.get("limb_darkening",
+                                                             [0.53, 0.60, 0.69])]  # fmt: skip
         # multiple scattering (Hillaire 2020); the ground albedo of its second order is the
         # Earth's mean, clouds included, where the caller gives no local albedo (`march`)
         self.multiple = bool(config.get("multiple_scattering", True))
@@ -942,8 +948,9 @@ class Atmosphere:
     def sun_disc(self, rays, sun, k_rgb, origin=None):
         """Radiance (N, 3) of the solar disc along rays (N, 3, unit), before the air: the solar
         irradiance pi k_rgb spread over the disc of angular radius `sun_radius_deg`, k_rgb / r^2
-        on average, with a linear limb darkening (u = 0.6) and the edge smoothed over 4 % of the
-        radius. With `origin`, a grazing ray comes from a direction bent towards the Earth by
+        on average, with a linear limb darkening per channel (`limb_darkening`: u = 0.53, 0.60,
+        0.69 in R, G, B; Neckel and Labs 1994, Table I, give 0.53, 0.60, 0.69 at 620, 540 and
+        465 nm keeping the disc's flux) and the edge smoothed over 4 % of the radius. With `origin`, a grazing ray comes from a direction bent towards the Earth by
         delta = 2 x the horizon refraction x exp(-h_tangent / 8 km) (~1.1 deg at the limb), so
         a Sun just below the geometric horizon still shows, flattened. The caller multiplies it
         by the view transmittance and leaves it out where the Earth hides it."""
@@ -962,9 +969,10 @@ class Atmosphere:
         r = self.sun_radius
         edge = torch.clamp((r - angle) / (0.04 * r) + 0.5, 0, 1)
         mu = torch.sqrt(torch.clamp(1 - (angle / r) ** 2, 0, 1))
-        limb = (1 - 0.6 * (1 - mu)) / (1 - 0.6 / 3)  # mean 1 over the disc
+        u = torch.tensor(self.limb_darkening, dtype=torch.float32, device=rays.device)
+        limb = (1 - u[None, :] * (1 - mu[:, None])) / (1 - u[None, :] / 3)  # mean 1, the disc
         k = torch.tensor(k_rgb, dtype=torch.float32, device=rays.device)
-        return (edge * limb / (r * r))[:, None] * k[None, :]
+        return (edge / (r * r))[:, None] * limb * k[None, :]
 
     def tangent_depth(self, r_t, steps=32):
         """Optical depth (N, 3) of the whole line through the air (both halves) of rays whose
@@ -978,11 +986,12 @@ class Atmosphere:
             tau = tau + self.extinction(h) * (2 * u_top * t / steps)[:, None]
         return 2 * tau
 
-    def sunlight(self, point, sun, step=None, limb=0.6, cloud_top=6000.0):
+    def sunlight(self, point, sun, step=None, limb=None, cloud_top=6000.0):
         """Sunlight (3,) reaching a `point` (3, m) above the air, per channel, relative to the
         unobstructed Sun from the direction `sun` (3,): 1 in full sun, 0 in the Earth's umbra.
 
-        The solar disc (radius `sun_radius`, linear limb darkening `limb`) is integrated over the
+        The solar disc (radius `sun_radius`, linear limb darkening `limb`: a number or one per
+        channel, by default `limb_darkening`'s) is integrated over the
         apparent directions of arrival at the point, on a grid of `step` rad (default: 1/60 of
         the radius). A direction whose straight line passes the Earth's centre at r_t ahead of
         the point carries the light of the true direction bent towards the Earth by delta = 2 x
@@ -1046,14 +1055,17 @@ class Atmosphere:
         true_r, true_l = ar + delta, al
         rho = torch.sqrt(true_r * true_r + true_l * true_l) / r_s
         mu = torch.sqrt(torch.clamp(1 - rho * rho, min=0.0))
-        weight = torch.where((rho < 1) & ~blocked, 1 - limb * (1 - mu), 0.0).to(torch.float32)
+        u = torch.as_tensor(self.limb_darkening if limb is None else limb, dtype=torch.float64,
+                            device=dev).expand(3)  # fmt: skip
+        weight = torch.where(((rho < 1) & ~blocked)[:, None], 1 - u[None, :] * (1 - mu[:, None]),
+                             0.0).to(torch.float32)  # fmt: skip
         trans = torch.ones((len(d), 3), dtype=torch.float32, device=dev)
         if bool(grazing.any()):
             trans[grazing] = torch.exp(-self.tangent_depth(r_t[grazing].to(torch.float32)))
         rho0 = torch.sqrt(ar * ar + al * al) / r_s  # the unobstructed disc, on the same grid
-        free = torch.where(rho0 < 1, 1 - limb * (1 - torch.sqrt(torch.clamp(1 - rho0 * rho0,
-                                                                          min=0.0))), 0.0)
-        return (weight[:, None] * trans).sum(dim=0) / free.sum().to(torch.float32)
+        mu0 = torch.sqrt(torch.clamp(1 - rho0 * rho0, min=0.0))
+        free = torch.where((rho0 < 1)[:, None], 1 - u[None, :] * (1 - mu0[:, None]), 0.0)
+        return (weight * trans).sum(dim=0) / free.sum(dim=0).to(torch.float32)
 
     def glint(self, rays, normal, sun, wind=None):
         """Glint reflectance factor (N,) such that the radiance is E_sun times it: the

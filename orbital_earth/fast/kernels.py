@@ -174,6 +174,7 @@ class Air:
     brdf_g: float
     wind: float
     sun_radius: float
+    limb: wp.vec3  # the solar disc's linear limb darkening per channel
     refraction: float
     terrain_sky: float
     relief_diffuse: float
@@ -676,8 +677,11 @@ def solar_disc(air: Air, ray: wp.vec3d, sun: wp.vec3d, origin: wp.vec3d, k_rgb: 
     r = air.sun_radius
     edge = wp.clamp((r - angle) / (0.04 * r) + 0.5, 0.0, 1.0)
     mu = wp.sqrt(wp.clamp(1.0 - (angle / r) * (angle / r), 0.0, 1.0))
-    limb = (1.0 - 0.6 * (1.0 - mu)) / (1.0 - 0.6 / 3.0)
-    return (edge * limb / (r * r)) * k_rgb
+    u = air.limb
+    limb = wp.vec3((1.0 - u[0] * (1.0 - mu)) / (1.0 - u[0] / 3.0),
+                   (1.0 - u[1] * (1.0 - mu)) / (1.0 - u[1] / 3.0),
+                   (1.0 - u[2] * (1.0 - mu)) / (1.0 - u[2] / 3.0))  # fmt: skip
+    return (edge / (r * r)) * wp.cw_mul(limb, k_rgb)
 
 
 @wp.func

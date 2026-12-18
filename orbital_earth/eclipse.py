@@ -89,7 +89,7 @@ def build_table(path=TABLE):
             theta = math.asin(min(1.0, max(impact, 0.0) / dist))  # from the centre's way
             sun = np.array([-math.cos(theta), math.sin(theta), 0.0])
             rgb[k, j] = sunlight([dist, 0.0, 0.0], "2026-01-01T00:00:00Z", sun=sun)
-    data = {"source": "orbital_earth.sunlight (Atmosphere defaults, limb 0.6, cloud top 6 km)",
+    data = {"source": "orbital_earth.sunlight (Atmosphere defaults, cloud top 6 km)",
             "altitudes_km": list(ALTITUDES_KM), "u": U.tolist(),
             "rgb": np.round(rgb, 5).tolist()}  # fmt: skip
     Path(path).write_text(json.dumps(data, separators=(",", ":")) + "\n", encoding="utf-8")

@@ -230,10 +230,11 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
     on 0.375° cells (~40 km). Over the sea (A ≈ 0.05) the path radiance is lower and over a
     desert (A ≈ 0.3) higher than with the Earth's mean 0.15, which is kept for rays that miss
     the ground (the limb, space) and for the clouds' own lighting.
-- **The Sun.** The Earth hides the solar disc gradually; the disc has a linear limb darkening,
-  u = 0.6 in every channel: the green's (the u that keeps the disc's flux, from Neckel & Labs
-  1994, Table I, is 0.69, 0.60 and 0.53 at 465, 540 and 620 nm; Allen 1973, §81, gives 0.71,
-  0.60, 0.54). Grazing rays are refracted, so a setting Sun is flattened and reddened: 0.57° at
+- **The Sun.** The Earth hides the solar disc gradually; the disc has a linear limb darkening
+  per channel, u = 0.53, 0.60 and 0.69 in R, G and B: the u = 3 (1 − F/I) that keeps the disc's
+  flux, with Neckel & Labs 1994's ratio F/I of the disc's mean to its centre's intensity
+  (Table I, p. 98) interpolated to 620, 540 and 465 nm (Allen 1973, §81, gives 0.54, 0.60,
+  0.71). Until 2026-12-19 it was u = 0.6 in every channel. Grazing rays are refracted, so a setting Sun is flattened and reddened: 0.57° at
   the horizon (the Astronomical Almanac adopts 34′ = 0.567°, 2019, glossary, and its formula
   on p. B87 gives 34.1′ at 1010 mbar and 10 °C), and a ray passing at a tangent height h_t is
   bent by 2 × 0.57° × exp(−h_t / 8 km). That exponential is an own choice: the bending of an

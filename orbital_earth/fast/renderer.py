@@ -338,6 +338,7 @@ class FastRenderer:
         a.brdf_v, a.brdf_g = atm.brdf_v, atm.brdf_g
         a.wind = atm.wind
         a.sun_radius, a.refraction = atm.sun_radius, atm.refraction
+        a.limb = wp.vec3(*atm.limb_darkening)
         a.terrain_sky = atm.terrain_sky
         a.relief_diffuse, a.relief_max = atm.relief_diffuse, atm.relief_max
         a.relief_soft = atm.relief_soft

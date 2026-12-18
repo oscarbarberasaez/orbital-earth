@@ -78,9 +78,15 @@ def test_the_solar_disc_integrates_to_the_solar_irradiance():
     rays = torch.stack([torch.ones_like(yy), yy, zz], dim=-1).reshape(-1, 3)
     rays = rays / torch.linalg.norm(rays, dim=1, keepdim=True)
     sun = torch.tensor([1.0, 0.0, 0.0], dtype=torch.float64)
-    disc = atm.sun_disc(rays, sun, (1.0, 1.0, 1.0))[:, 1].double()
+    disc = atm.sun_disc(rays, sun, (1.0, 1.0, 1.0)).double()
     step = float(t[1] - t[0])
-    assert math.isclose(float(disc.sum()) * step * step, math.pi, rel_tol=0.01)
+    for c in range(3):  # each channel's limb darkening keeps the disc's flux
+        assert math.isclose(float(disc[:, c].sum()) * step * step, math.pi, rel_tol=0.01)
+    # the centre is brighter than the mean by 1 / (1 - u / 3), most in the blue
+    centre = atm.sun_disc(torch.tensor([[1.0, 0.0, 0.0]], dtype=torch.float64), sun,
+                          (1.0, 1.0, 1.0))[0] * r * r  # fmt: skip
+    for c, u in enumerate((0.53, 0.60, 0.69)):
+        assert math.isclose(float(centre[c]), 1 / (1 - u / 3), rel_tol=1e-5)
 
 
 def test_vertical_transmittance_matches_the_column_optical_depths():
