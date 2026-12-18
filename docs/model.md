@@ -120,8 +120,9 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   per-pixel error averages 1.4·10⁻⁴ of the pixel at k = 2 and 6·10⁻⁴ at k = 4 (2.4·10⁻⁴ and
   1.1·10⁻³ without clouds); the worst pixels, on the horizon, err by ~10 % at k = 2 (13 %
   without clouds; provisional: a better form for the limb's rays is open). Its cost, at
-  1080p on an RTX 5080: ~2 % of a frame (five views, the best of three runs, against the
-  same product without the map).
+  1080p on an RTX 5080 (examples/benchmark.py's five views, the fastest of 40 renders, three
+  runs, against the same product without the map): ~2 % of a realtime frame with the global
+  product and 4 % with the tiled one; the exact tier, within 1 %.
 - **The aerosol's type of the day.** Over land GEOS-FP's aerosol is mostly continental
   (sulphate and organic carbon), not maritime. The product's `aerosol.npy` carries a third
   map: the share of continental species in the optical depth at 550 nm, (SO4 + OC + BC +
