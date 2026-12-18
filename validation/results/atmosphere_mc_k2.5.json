@@ -1,7 +1,7 @@
 {
  "name": "atmosphere_mc_k2.5",
  "claim": "the renderer with the day's aerosol (the profile times k, its tables the profile's) against a Monte Carlo of it: within the measured errors (docs/model.md)",
- "passed": true,
+ "passed": false,
  "checks": [
   {
    "check": "the file's coefficients = the defaults (max rel.)",
@@ -12,65 +12,65 @@
   },
   {
    "check": "Monte Carlo noise (max rel. std. error)",
-   "value": 0.0029282290296000846,
+   "value": 0.0029237158197602158,
    "op": "<=",
    "bound": 0.003,
    "holds": true
   },
   {
    "check": "albedo 0.0: mean |error| <= 10.50%",
-   "value": 0.10451810395385358,
+   "value": 0.1052901163112054,
    "op": "<=",
    "bound": 0.105,
-   "holds": true
+   "holds": false
   },
   {
    "check": "albedo 0.05: mean |error| <= 7.55%",
-   "value": 0.07484106676058895,
+   "value": 0.07510340216921352,
    "op": "<=",
    "bound": 0.0755,
    "holds": true
   },
   {
    "check": "albedo 0.15: mean |error| <= 5.75%",
-   "value": 0.05705938745246119,
+   "value": 0.056932419799781225,
    "op": "<=",
    "bound": 0.0575,
    "holds": true
   },
   {
    "check": "worst |error| <= 29%",
-   "value": 0.2876750930315026,
+   "value": 0.2924257266583349,
    "op": "<=",
    "bound": 0.29,
-   "holds": true
+   "holds": false
   }
  ],
  "numbers": {
-  "source": "tests/data/mc_toa_k2.5.json",
+  "source": "validation/cache/mc_toa_k2.5.json",
   "runs": 54,
   "aerosol_scale": 2.5,
-  "noise_max_rel": 0.0029282290296000846,
+  "noise_max_rel": 0.0029237158197602158,
   "albedo_0.0": {
-   "mean": -0.10432946646727827,
-   "mean_abs": 0.10451810395385358,
-   "worst": -0.2876750930315026
+   "mean": -0.10516032357072413,
+   "mean_abs": 0.1052901163112054,
+   "worst": -0.2924257266583349
   },
   "albedo_0.05": {
-   "mean": -0.07484106676058895,
-   "mean_abs": 0.07484106676058895,
-   "worst": -0.2511137940649103
+   "mean": -0.07510340216921352,
+   "mean_abs": 0.07510340216921352,
+   "worst": -0.2552227519189091
   },
   "albedo_0.15": {
-   "mean": -0.05705938745246119,
-   "mean_abs": 0.05705938745246119,
-   "worst": -0.19923582914848936
+   "mean": -0.056932419799781225,
+   "mean_abs": 0.056932419799781225,
+   "worst": -0.20230714605285494
   }
  },
- "seconds": 9.8,
+ "seconds": 180.2,
  "environment": {
-  "commit": "ea360fa0683adca4a8b4dae61310bb4c84620bb7",
-  "dirty": true,
+  "commit": "b0a5ad56752bdece5c96266abd13f21e6e41bb44",
+  "dirty": false,
   "python": "3.12.11",
   "platform": "Windows-11-10.0.26300-SP0",
   "packages": {
@@ -82,6 +82,6 @@
   "gpu": [
    "NVIDIA GeForce RTX 5080, 621.47"
   ],
-  "utc": "2026-12-18T18:26:39Z"
+  "utc": "2026-12-18T22:40:33Z"
  }
 }

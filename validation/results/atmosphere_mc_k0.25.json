@@ -12,65 +12,65 @@
   },
   {
    "check": "Monte Carlo noise (max rel. std. error)",
-   "value": 0.001844270754332716,
+   "value": 0.001810631100313814,
    "op": "<=",
    "bound": 0.003,
    "holds": true
   },
   {
    "check": "albedo 0.0: mean |error| <= 2.50%",
-   "value": 0.02412812304332539,
+   "value": 0.023631358647005805,
    "op": "<=",
    "bound": 0.025,
    "holds": true
   },
   {
    "check": "albedo 0.05: mean |error| <= 1.25%",
-   "value": 0.012190214211858496,
+   "value": 0.012045648008819887,
    "op": "<=",
    "bound": 0.0125,
    "holds": true
   },
   {
    "check": "albedo 0.15: mean |error| <= 3.05%",
-   "value": 0.029952014508516686,
+   "value": 0.030129195938313095,
    "op": "<=",
    "bound": 0.0305,
    "holds": true
   },
   {
    "check": "worst |error| <= 6%",
-   "value": 0.055170223919090655,
+   "value": 0.05765708503907807,
    "op": "<=",
    "bound": 0.06,
    "holds": true
   }
  ],
  "numbers": {
-  "source": "tests/data/mc_toa_k0.25.json",
+  "source": "validation/cache/mc_toa_k0.25.json",
   "runs": 54,
   "aerosol_scale": 0.25,
-  "noise_max_rel": 0.001844270754332716,
+  "noise_max_rel": 0.001810631100313814,
   "albedo_0.0": {
-   "mean": 0.015595769375770748,
-   "mean_abs": 0.02412812304332539,
-   "worst": -0.055170223919090655
+   "mean": 0.015057665695710574,
+   "mean_abs": 0.023631358647005805,
+   "worst": -0.05765708503907807
   },
   "albedo_0.05": {
-   "mean": -0.008594757555169006,
-   "mean_abs": 0.012190214211858496,
-   "worst": -0.04988946324810162
+   "mean": -0.00911208652941212,
+   "mean_abs": 0.012045648008819887,
+   "worst": -0.051538098607254335
   },
   "albedo_0.15": {
-   "mean": -0.029952014508516686,
-   "mean_abs": 0.029952014508516686,
-   "worst": -0.05404314212337147
+   "mean": -0.030129195938313095,
+   "mean_abs": 0.030129195938313095,
+   "worst": -0.05374643713665039
   }
  },
- "seconds": 4.7,
+ "seconds": 53.7,
  "environment": {
-  "commit": "ea360fa0683adca4a8b4dae61310bb4c84620bb7",
-  "dirty": true,
+  "commit": "b0a5ad56752bdece5c96266abd13f21e6e41bb44",
+  "dirty": false,
   "python": "3.12.11",
   "platform": "Windows-11-10.0.26300-SP0",
   "packages": {
@@ -82,6 +82,6 @@
   "gpu": [
    "NVIDIA GeForce RTX 5080, 621.47"
   ],
-  "utc": "2026-12-18T18:26:25Z"
+  "utc": "2026-12-18T22:37:31Z"
  }
 }

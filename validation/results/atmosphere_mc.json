@@ -12,77 +12,77 @@
   },
   {
    "check": "Monte Carlo noise (max rel. std. error)",
-   "value": 0.0008827709032310128,
+   "value": 0.0009025271334634765,
    "op": "<=",
    "bound": 0.001,
    "holds": true
   },
   {
    "check": "albedo 0.0: mean error >= -3.85 %",
-   "value": -0.03172116772672561,
+   "value": -0.03240777589671201,
    "op": ">=",
    "bound": -0.0385,
    "holds": true
   },
   {
    "check": "albedo 0.0: mean error <= -3.15 %",
-   "value": -0.03172116772672561,
+   "value": -0.03240777589671201,
    "op": "<=",
    "bound": -0.0315,
    "holds": true
   },
   {
    "check": "albedo 0.0: mean |error| <= 3.95 %",
-   "value": 0.03909169715960919,
+   "value": 0.039246045509980246,
    "op": "<=",
    "bound": 0.0395,
    "holds": true
   },
   {
    "check": "albedo 0.05: mean error >= -3.85 %",
-   "value": -0.03174420071107987,
+   "value": -0.03209217073503199,
    "op": ">=",
    "bound": -0.0385,
    "holds": true
   },
   {
    "check": "albedo 0.05: mean error <= -3.15 %",
-   "value": -0.03174420071107987,
+   "value": -0.03209217073503199,
    "op": "<=",
    "bound": -0.0315,
    "holds": true
   },
   {
    "check": "albedo 0.05: mean |error| <= 3.95 %",
-   "value": 0.032386720024453315,
+   "value": 0.03264835476244209,
    "op": "<=",
    "bound": 0.0395,
    "holds": true
   },
   {
    "check": "albedo 0.15: mean error >= -3.85 %",
-   "value": -0.03819027793287887,
+   "value": -0.0382053213315911,
    "op": ">=",
    "bound": -0.0385,
    "holds": true
   },
   {
    "check": "albedo 0.15: mean error <= -3.15 %",
-   "value": -0.03819027793287887,
+   "value": -0.0382053213315911,
    "op": "<=",
    "bound": -0.0315,
    "holds": true
   },
   {
    "check": "albedo 0.15: mean |error| <= 3.95 %",
-   "value": 0.03819027793287887,
+   "value": 0.0382053213315911,
    "op": "<=",
    "bound": 0.0395,
    "holds": true
   },
   {
    "check": "worst |error| over every run",
-   "value": 0.1871536660475417,
+   "value": 0.18901808353222604,
    "op": "<=",
    "bound": 0.19,
    "holds": true
@@ -92,19 +92,19 @@
   "source": "tests\\data\\mc_toa.json",
   "runs": 54,
   "albedo_0.0": {
-   "mean": -0.03172116772672561,
-   "mean_abs": 0.03909169715960919,
-   "worst": -0.1871536660475417
+   "mean": -0.03240777589671201,
+   "mean_abs": 0.039246045509980246,
+   "worst": -0.18901808353222604
   },
   "albedo_0.05": {
-   "mean": -0.03174420071107987,
-   "mean_abs": 0.032386720024453315,
-   "worst": -0.15146041547448041
+   "mean": -0.03209217073503199,
+   "mean_abs": 0.03264835476244209,
+   "worst": -0.15271366624500182
   },
   "albedo_0.15": {
-   "mean": -0.03819027793287887,
-   "mean_abs": 0.03819027793287887,
-   "worst": -0.11323538953915258
+   "mean": -0.0382053213315911,
+   "mean_abs": 0.0382053213315911,
+   "worst": -0.11390409008028557
   },
   "worst_run_albedo_0.15": {
    "vza": 65.0,
@@ -113,10 +113,10 @@
    "channel": 0
   }
  },
- "seconds": 4.1,
+ "seconds": 4.0,
  "environment": {
-  "commit": "ea360fa0683adca4a8b4dae61310bb4c84620bb7",
-  "dirty": true,
+  "commit": "b0a5ad56752bdece5c96266abd13f21e6e41bb44",
+  "dirty": false,
   "python": "3.12.11",
   "platform": "Windows-11-10.0.26300-SP0",
   "packages": {
@@ -128,6 +128,6 @@
   "gpu": [
    "NVIDIA GeForce RTX 5080, 621.47"
   ],
-  "utc": "2026-12-18T18:26:19Z"
+  "utc": "2026-12-18T22:42:23Z"
  }
 }
