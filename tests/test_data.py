@@ -206,7 +206,9 @@ def test_permanent_ice_is_surface_not_cloud(tmp_path):
     # one polar tile (level 7, row 4: 81-78.75 N): ice in the western quarter (Blue Marble
     # white, the day at reflectance 0.9), desert in the middle half (the day = the planet's
     # land mapping of the Blue Marble), clear sea in the eastern quarter. The land mapping is
-    # fitted on desert and ice together, as on the globe, where other land dominates it
+    # the planet's, given (fits=), as the global layer gives it to the tiled product's blocks:
+    # fitted on this tile alone (two exact points, desert and ice) the trimmed fit's choice is
+    # left to rounding
     from orbital_earth.data.patch import build_patch
 
     day, bm = tmp_path / "day" / "2026-09-22" / "7", tmp_path / "bm"
@@ -216,9 +218,9 @@ def test_permanent_ice_is_surface_not_cloud(tmp_path):
     def coded(reflectance):
         return np.interp(np.asarray(reflectance) / 1.1 * 255, STRETCH_IN, STRETCH_OUT).round()
 
+    gain, offset = np.array([0.595, 0.579, 0.584]), np.array([0.056, 0.065, 0.071])
     desert_bm = np.array([180, 140, 100])
-    desert_day = coded(np.array([0.595, 0.579, 0.584]) * srgb_decode(desert_bm / 255.0)
-                       + np.array([0.056, 0.065, 0.071]))  # fmt: skip
+    desert_day = coded(gain * srgb_decode(desert_bm / 255.0) + offset)
     tile = np.empty((512, 512, 3), np.uint8)  # RGB
     tile[:, :128], tile[:, 128:384], tile[:, 384:] = coded(0.9), desert_day, coded(0.05)
     clear = np.empty((512, 512, 3), np.uint8)
@@ -227,9 +229,15 @@ def test_permanent_ice_is_surface_not_cloud(tmp_path):
         cv2.imwrite(str(folder / "4_84.png"), image[..., ::-1])
         (folder / "4_84.png").rename(folder / "4_84.jpg")
     box = [79.0, 80.5, 10.0, 11.0]
+    build_patch(day, box, tmp_path / "fit", bm, tile_px=64)
+    fixed = dict(np.load(tmp_path / "fit" / "fits.npz"))
+    lin = srgb_decode(np.arange(256) / 255.0)[:, None]
+    fixed["mapping"] = np.clip(gain * lin + offset, 0, 1).astype(np.float32)
+    fixed["land_fit"] = np.stack([gain, offset], 1)
+    np.savez(tmp_path / "fits.npz", **fixed)
     for ice in (True, False):
         out = tmp_path / f"patch-{ice}"
-        meta = build_patch(day, box, out, bm, tile_px=64, ice=ice)
+        meta = build_patch(day, box, out, bm, tile_px=64, ice=ice, fits=tmp_path / "fits.npz")
         own = srgb_decode(cv2.imread(str(out / "own.png"))[..., ::-1] / 255.0) @ [0.2126, 0.7152,
                                                                                  0.0722]
         surface = srgb_decode(cv2.imread(str(out / "surface.png"))[..., ::-1] / 255.0)

@@ -252,10 +252,14 @@ def clear_mapping(clear, total, mask, keep=60.0, rounds=5, samples=2_000_000):
             raise ValueError("too few pixels to map the Blue Marble onto the VIIRS day")
         x, y = lin[codes], values
         use = np.ones(x.size, bool)
+        tie = 1e-9 * max(1.0, float(np.abs(y).max()))  # residuals equal but for rounding
         for _ in range(rounds):
             gain, offset = np.polyfit(x[use], y[use], 1)
             residual = y - (gain * x + offset)
-            use = residual <= np.percentile(residual, keep)
+            kept = residual <= np.percentile(residual, keep) + tie
+            if np.unique(x[kept]).size < 2:  # a line needs two values of x
+                break
+            use = kept
         table[:, c] = np.clip(gain * lin + offset, 0, 1)
         fits.append((float(gain), float(offset)))
     return table, fits
