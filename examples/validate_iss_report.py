@@ -248,9 +248,15 @@ def main():
         "curve_log_y": values.round(4).tolist(),
     }  # fmt: skip
     (a.runs / "report.json").write_text(json.dumps(report, indent=1))
+    print(json.dumps(report["summary"], indent=1))
+    for pid, v in report["photos"].items():
+        print(pid, v)
     # the curve, every block of every photo, and the ISO 12232 line
-    import matplotlib
-
+    try:
+        import matplotlib
+    except ImportError:
+        print("no matplotlib: curve.png not drawn")
+        return
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
@@ -279,9 +285,6 @@ def main():
     ax[1].set_title(f"desviacion tipica {offsets.std():.2f} pasos", fontsize=9)
     fig.tight_layout()
     fig.savefig(a.runs / "curve.png", dpi=130)
-    print(json.dumps(report["summary"], indent=1))
-    for pid, v in report["photos"].items():
-        print(pid, v)
 
 
 if __name__ == "__main__":
