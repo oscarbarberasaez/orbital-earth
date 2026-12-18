@@ -11,6 +11,7 @@
     environment  the light from the Earth at a point, as an HDR dome (earthshine)
     environments the maps of the Earth's light along a run (a plan of orbital_earth.stage)
     serve        the Earth's light and the Earth on request, for engines without PyTorch
+    checksums    write or verify the SHA-256 manifest of a data folder or a product
 
 Data layout under --data: see orbital_earth.data.layout.
 """
@@ -260,6 +261,23 @@ def cmd_environments(a):
                   f"{rate * (len(todo) - i - 1) / 60:.1f} min left)", flush=True)
 
 
+def cmd_checksums(a):
+    from .data import checksums
+
+    if a.action == "write":
+        out, n = checksums.write(a.folder, a.manifest, a.workers)
+        print(f"{n} files -> {out}")
+        return 0
+    report = checksums.verify(a.folder, a.manifest, a.workers)
+    for kind in ("missing", "changed", "extra"):
+        for rel in report[kind]:
+            print(f"{kind}: {rel}")
+    bad = len(report["missing"]) + len(report["changed"])
+    print("OK" if not bad else f"FAILED: {len(report['missing'])} missing, "
+          f"{len(report['changed'])} changed", f"({len(report['extra'])} extra)")
+    return 1 if bad else 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="orbital-earth", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -436,8 +454,16 @@ def main(argv=None):
         a.globe, a.patch, a.tiles, a.vram, a.backend, a.quality, a.tiled_px, a.handover,
         a.reuse, a.reanchor))
 
+    p = sub.add_parser("checksums", help="write or verify a folder's SHA-256 manifest")
+    p.add_argument("action", choices=("write", "verify"))
+    p.add_argument("folder", help="a data root (--data), a product or any folder")
+    p.add_argument("--manifest", help="the manifest's path (default: <folder>/SHA256SUMS)")
+    p.add_argument("--workers", type=int, default=8)
+    p.set_defaults(func=cmd_checksums)
+
     a = parser.parse_args(argv)
-    a.func(a)
+    code = a.func(a)
+    return code if isinstance(code, int) and not isinstance(code, bool) else None
 
 
 if __name__ == "__main__":

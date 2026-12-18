@@ -71,6 +71,30 @@ Notes:
 - The polar night and the gaps between swaths are black in a daily mosaic. There the clouds
   are missing and the surface comes from the composite and the Blue Marble.
 
+## Freezing a date's data
+
+NASA GIBS serves its mosaics live and CelesTrak only the current elements, so the same
+`download` on another day may fetch other bytes. A build is pinned by SHA-256 manifests (the
+format of `sha256sum`; `sha256sum -c SHA256SUMS` checks one too):
+
+    orbital-earth checksums write  D:/earth                      # every input under --data
+    orbital-earth checksums write  D:/earth/globe-2026-09-22     # a product
+    orbital-earth checksums verify D:/earth/globe-2026-09-22     # missing / changed / extra files
+
+The data of 2026-09-22 behind the figures of the docs:
+
+| Folder | Files | Size | Manifest |
+|---|---|---|---|
+| inputs (`--data`) | 99 169 | 5.9 GB | `SHA256SUMS` in the folder |
+| global product (`globe --at 2026-09-22T22:20:00Z`) | 9 | 286 MB | `SHA256SUMS` in the folder |
+| tiled product | 3 205 | 18 GB | `SHA256SUMS` in the folder |
+| [release v1.0.0](https://github.com/oscarbarberasaez/orbital-earth/releases/tag/v1.0.0) `globe-2026-09-22.zip` | 1 | 282 MB | sha256 `fef87a456a0041fbe6442e6184124d09b04d6626b9d077c41acc34f663a44b2a` |
+
+The release's global product renders with this version as it is. It is not byte-identical to
+the global product above. Its `globe.json` shows that version 1.0.0's `orbital-earth globe` built
+it from the same input folders, and its fitted statistics differ from the other's in the third
+or fourth digit.
+
 ## Building the products
 
     orbital-earth globe --data D:/earth --date 2026-09-22 --at 2026-09-22T22:20:00Z --output D:/earth/globe-2026-09-22

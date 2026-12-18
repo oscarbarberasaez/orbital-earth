@@ -11,8 +11,8 @@ authors:
     given-names: "Óscar"
     orcid: "https://orcid.org/0009-0003-0241-4063"
     affiliation: "University of Alicante"
-version: 1.0.0
-date-released: "2026-11-30"
+version: 2.0.0
+date-released: "2026-12-18"
 license: Apache-2.0
 repository-code: "https://github.com/oscarbarberasaez/orbital-earth"
 keywords:
