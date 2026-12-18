@@ -6,9 +6,10 @@ normal incidence has radiance k_rgb * a, so the solar irradiance is pi * k_rgb (
 
 - Rayleigh scattering beta_R(h) = beta_R0 exp(-h / H_R) at the camera's three bands; aerosol
   scattering and extinction in a boundary layer (scale height 1.2 km) plus a free-tropospheric
-  background (4 km), Henyey-Greenstein phase of asymmetry g, per channel by an Angstrom law and
-  a single-scattering albedo per channel (`aerosol`: "maritime", grey, the default, or "dust",
-  absorbing in the blue); ozone (Chappuis band) absorption with a tent profile around 25 km.
+  background (4 km), Henyey-Greenstein phase of asymmetry g (Henyey and Greenstein 1941), per
+  channel by an Angstrom law (Angstrom 1929) and a single-scattering albedo per channel
+  (`aerosol`: "maritime", grey, the default, or "dust", absorbing in the blue); ozone (Chappuis
+  band) absorption with a tent profile around 25 km.
 - Single scattering of the Sun along each view ray (mid-point rule, `steps`), the transmittance
   to the Sun integrated numerically (`sun_steps`) with the samples crowded towards the point;
   all higher orders from the isotropic multiple-scattering transfer table of Hillaire (2020).
@@ -410,9 +411,10 @@ class Atmosphere:
     def ms_scattering(self, h):
         """Scattering coefficient (N, 3) of the higher orders at heights h (N,): with
         `ms_delta_scaling`, the aerosol's reduced to sigma_s (1 - g), its forward peak left in the
-        beam (van de Hulst's similarity relation; the delta scaling of Joseph et al. 1976 with
-        an isotropic remainder). The isotropic table otherwise spreads into every direction
-        the light an aerosol of g ~0.8 sends on within ~20 deg of its way."""
+        beam: the similarity relation of van de Hulst (1974, eqs. 14 and 16), f = g with an
+        isotropic remainder, a case of the delta scaling of Joseph et al. (1976, eqs. 13-14;
+        their delta-Eddington takes f = g^2). The isotropic table otherwise spreads into every
+        direction the light an aerosol of g ~0.8 sends on within ~20 deg of its way."""
         if not self.ms_delta:
             return self.scattering(h)
         h = torch.clamp(h, min=0.0)
@@ -531,17 +533,17 @@ class Atmosphere:
         `albedo` (N, 3): the ground's albedo (clouds included) around where each ray goes, for
         the ground's part of the multiple scattering (else `ms_ground_albedo`).
 
-        With `ms_delta_scaling` (default) the aerosol's forward peak counts as unscattered all
-        along (delta scaling, Joseph et al. 1976, with an isotropic remainder for the higher
-        orders): the sunlight reaching each point and the light on its way from it to the
-        camera are extinguished by sigma_t - g sigma_s of the aerosol, and the returned
-        transmittance is that of an extended source (the ground, clouds, city lights) seen
-        through the air, whose light the aerosol sends on within a few degrees (a blur of tens
-        of metres from the boundary layer). Against a Monte Carlo of the same atmosphere (seen
-        from 420 km, Sun at 30 and 60 deg, views at 0-65 deg, ground albedo 0-0.15) the top-of-
-        atmosphere radiance errs by -3.5 to -4.3 % on average, 18 % at worst (without it +16 %
-        over a black ground and -1 % over 0.15; tests/data/mc_toa.json). `beam`: also return
-        the transmittance of a collimated beam (full extinction), for the solar disc."""
+        With `ms_delta_scaling` (default) the aerosol's forward peak counts as unscattered all along
+        (van de Hulst's 1974 similarity relation: delta scaling with f = g and an isotropic
+        remainder for the higher orders): the sunlight reaching each point and the light on its way
+        from it to the camera are extinguished by sigma_t - g sigma_s of the aerosol, and the
+        returned transmittance is that of an extended source (the ground, clouds, city lights) seen
+        through the air, whose light the aerosol sends on within a few degrees (a blur of tens of
+        metres from the boundary layer). Against a Monte Carlo of the same atmosphere (seen from 420
+        km, Sun at 30 and 60 deg, views at 0-65 deg, ground albedo 0-0.15) the top-of-atmosphere
+        radiance errs by -3.5 to -4.3 % on average, 18 % at worst (without it +16 % over a black
+        ground and -1 % over 0.15; tests/data/mc_toa.json). `beam`: also return the transmittance of
+        a collimated beam (full extinction), for the solar disc."""
         origin = origin.to(rays.dtype)
         sun = sun.to(rays.dtype) / torch.linalg.norm(sun)
         # along a ray x = o + d r: |x|^2 = |o|^2 + d (2 o.r + d) and x.s = o.s + d r.s, so the
@@ -866,15 +868,15 @@ class Atmosphere:
         the point carries the light of the true direction bent towards the Earth by delta = 2 x
         the horizon refraction x exp(-(r_t - R) / 8 km) (as `sun_disc`), dimmed by the optical
         depth of the whole line through the air (`tangent_depth`); below the surface it is
-        blocked, and below `cloud_top` (m) too: the clouds along the limb (Robertson 2015 takes
-        them opaque below a mean top of ~6 km; 0 for a clear limb). Radiance is kept along a ray,
-        so the flattened (refracted) disc also gives the refractive dimming. Penumbra, the
-        reddening of the light grazing the air and the light refracted into the geometric umbra
+        blocked, and below `cloud_top` (m) too: the clouds along the limb (Robertson 2015, sec.
+        3.7.1, takes them opaque below a mean top of ~5.9 km; 0 for a clear limb). Radiance is kept
+        along a ray, so the flattened (refracted) disc also gives the refractive dimming. Penumbra,
+        the reddening of the light grazing the air and the light refracted into the geometric umbra
         follow. Not modelled: the focusing across the limb (+delta cot of the Earth's angular
-        radius, < 1 % in low orbit), the ray's tangent height taken as its impact parameter
-        (its far tail inside the umbra ~1.5-2 x too bright), stratospheric aerosol. Points
-        farther than where the refracted ring around the Earth outgrows the integration
-        (~2.6e5 km on the shadow's axis) are refused."""
+        radius, < 1 % in low orbit), the ray's tangent height taken as its impact parameter (its far
+        tail inside the umbra ~1.5-2 x too bright), stratospheric aerosol. Points farther than where
+        the refracted ring around the Earth outgrows the integration (~2.6e5 km on the shadow's
+        axis) are refused."""
         dev = self.device
         o = torch.as_tensor(point, dtype=torch.float64, device=dev)
         s = torch.as_tensor(sun, dtype=torch.float64, device=dev)
@@ -937,7 +939,8 @@ class Atmosphere:
         """Glint reflectance factor (N,) such that the radiance is E_sun times it: the
         isotropic Cox and Munk (1954) slope distribution of mean square slope 0.003 + 0.00512 W
         for the wind speed W (m/s; `wind`, per point, else `wind_m_s`; at least 0.5 m/s, the
-        calm sea's capillary waves) and the Schlick Fresnel reflectance of water."""
+        calm sea's capillary waves) and the Schlick Fresnel reflectance of water. Cox and Munk
+        measured W 12.5 m (41 ft) above the sea; the wind given here is GFS's at 10 m."""
         view = -rays
         half = view + sun
         half = half / torch.linalg.norm(half, dim=1, keepdim=True)

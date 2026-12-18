@@ -2,7 +2,7 @@
 
 - `camera_look`: after dividing by the white and the white balance, a soft toe, glare of the
   brightest parts (a bloom up to `GLARE_KNEE` times the white, a lens's veiling glare beyond:
-  the solar disc), slight vignetting and the ACES filmic curve (Narkowicz 2015 fit).
+  the solar disc), slight vignetting and the ACES filmic curve (Narkowicz 2016 fit).
 - `meter`: the white of one image from its content. "average": the median luminance of the lit
   background goes to `MID_GREY` before the curve, letting the brightest clouds clip, as in
   astronaut photographs; with almost no lit background (the Earth out of the field), the
@@ -65,7 +65,7 @@ MIN_TARGET_PX = 20
 
 
 def aces(x):
-    """ACES filmic curve (Narkowicz 2015 fit)."""
+    """ACES filmic curve (Narkowicz 2016 fit)."""
     return np.clip(x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14), 0, 1)
 
 
@@ -76,9 +76,10 @@ def _blur(x, sigma):
     return cv2.GaussianBlur(x, (k, k), sigma)
 
 
-# a camera in manual mode (ISO 12232 standard output sensitivity): the sensor exposure of a
-# scene luminance L is H = q L t / N^2 (q: lens transmittance, vignetting and angle, 0.65 by
-# the standard) and an exposure of 10 / S lux s renders as 18 % grey
+# a camera in manual mode (ISO 12232 standard output sensitivity, as CIPA DC-004 sec. 3.2 and
+# 5.5 give it): the sensor exposure of a scene luminance L is H = q L t / N^2, q = 0.65 =
+# tau pi / 4 with a lens transmittance tau = 0.828 (CIPA DC-004 sec. 5.5(4) and its
+# Explanation 4), and an exposure of 10 / S lux s renders as 18 % grey
 ISO_Q = 0.65
 SOS_GREY = 0.18
 # the luminance of a white Lambertian panel square to the Sun outside the air, at 1 AU: the

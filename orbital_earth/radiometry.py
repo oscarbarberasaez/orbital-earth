@@ -5,13 +5,13 @@ incidence from 1 AU and seen through no air, has radiance k_rgb * a in each chan
 irradiance at 1 AU is then pi * k_rgb, and every radiance it returns is linear in k_rgb. On a
 date the Sun is `frames.sun_irradiance(when)` times that, and the renderer lights with it.
 
-The default camera has the linear sRGB (Rec. 709 primaries) channels of the CIE 1931 standard
-observer, and the Sun outside the atmosphere is a blackbody of 5772 K (its effective
-temperature; the colour of the measured extraterrestrial spectrum differs from it by about 1 %
-per channel). `sun_rgb` integrates the Planck spectrum against the colour-matching functions
-(the multi-lobe Gaussian fit of Wyman, Sloan and Shirley 2013), converts XYZ to linear sRGB
-and normalises the luminance to 1. With the default `scale` of 1, a white Lambertian panel
-square to the Sun has luminance 1.
+The default camera has the linear sRGB (Rec. 709 primaries: ITU-R BT.709-6) channels of the CIE
+1931 standard observer, and the Sun outside the atmosphere is a blackbody of 5772 K (its effective
+temperature, the IAU 2015 nominal value: Prša et al. 2016; the colour of the measured
+extraterrestrial spectrum differs from it by about 1 % per channel). `sun_rgb` integrates the
+Planck spectrum against the colour-matching functions (the multi-lobe Gaussian fit of Wyman, Sloan
+and Shirley 2013), converts XYZ to linear sRGB and normalises the luminance to 1. With the default
+`scale` of 1, a white Lambertian panel square to the Sun has luminance 1.
 
 The atmosphere's coefficients are per channel for effective wavelengths of ~620, 540 and
 465 nm, close to those of these channels.
@@ -32,7 +32,10 @@ H_PLANCK = 6.62607015e-34
 C_LIGHT = 2.99792458e8
 K_BOLTZMANN = 1.380649e-23
 SUN_TEMPERATURE_K = 5772.0
+# the luma weights of ITU-R BT.709-6 (item 3.2, given there for non-linear signals); on linear
+# RGB they are the Y row of the sRGB to XYZ matrix
 LUMA = np.array([0.2126, 0.7152, 0.0722])
+# XYZ to linear sRGB: Lindbloom's matrix for the D65 white (0.95047, 1, 1.08883)
 XYZ_TO_SRGB = np.array([[3.2404542, -1.5371385, -0.4985314],
                         [-0.9692660, 1.8760108, 0.0415560],
                         [0.0556434, -0.2040259, 1.0572252]])  # fmt: skip

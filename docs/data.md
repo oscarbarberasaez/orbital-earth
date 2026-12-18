@@ -13,20 +13,21 @@ date of your choice and build products from them:
 
 | Input | Source | Used for | Licence and attribution |
 |---|---|---|---|
-| VIIRS Corrected Reflectance true colour, NOAA-21, NOAA-20, S-NPP (daily, GIBS level 7, ~490 m) | NASA EOSDIS GIBS (WMTS EPSG:4326) | clouds of the day; seams merged from the three satellites | NASA open data; acknowledge "NASA EOSDIS Global Imagery Browse Services (GIBS)" |
+| VIIRS Corrected Reflectance true colour, NOAA-21, NOAA-20, S-NPP (daily, GIBS level 7, ~490 m; from each satellite's VIIRS L1B products, whose DOIs are in `references.bib`) | NASA EOSDIS GIBS (WMTS EPSG:4326) | clouds of the day; seams merged from the three satellites | NASA open data; GIBS asks for: "We acknowledge the use of imagery provided by services from NASA's Global Imagery Browse Services (GIBS), part of NASA's Earth Science Data and Information System (ESDIS)." |
 | VIIRS true colour of the days around the date (one satellite) | NASA EOSDIS GIBS | clear-sky composite: the land surface without clouds | as above |
-| Blue Marble Next Generation (static, level 7) | NASA EOSDIS GIBS / NASA Earth Observatory | land and water masks, surface where the composite has no clear day | NASA open data; acknowledge NASA Earth Observatory (R. Stöckli et al.) |
-| VIIRS NOAA-20 Cloud Top Height and Cloud Optical Thickness (daily, level 6 of the "1km" set) | NASA EOSDIS GIBS | cirrus veil, texture of the cloud decks, glint test | NASA open data, as above |
-| ETOPO 2022 30 arc-second surface elevation (GeoTIFF, ~1.6 GB) | NOAA NCEI | relief shading of the land; inland water | public domain; cite doi:10.25921/fd45-gt74 |
-| Two-line elements of NOAA-21, NOAA-20 and S-NPP | CelesTrak | the seams between the passes of a daily mosaic | CelesTrak terms of use (data from the US Space Force catalogue) |
-| MODIS Terra Sea Ice extent (daily, level 4, ~4 km) | NASA EOSDIS GIBS | sea ice seen under a clear sky: surface, not cloud; its reflectance on the day | NASA open data, as above |
+| Blue Marble Next Generation (static, level 7) | NASA EOSDIS GIBS / NASA Earth Observatory | land and water masks, surface where the composite has no clear day | NASA open data; acknowledge NASA Earth Observatory (R. Stöckli et al., 2005 technical report) |
+| VIIRS NOAA-20 Cloud Top Height and Cloud Optical Thickness (daily, level 6 of the "1km" set; CLDPROP_L2_VIIRS_NOAA20, doi:10.5067/VIIRS/CLDPROP_L2_VIIRS_NOAA20.011) | NASA EOSDIS GIBS | cirrus veil, texture of the cloud decks, glint test | NASA open data, as above |
+| ETOPO 2022 30 arc-second surface elevation (GeoTIFF, ~1.6 GB) | NOAA NCEI | relief shading of the land; inland water | CC0-1.0 (public domain dedication); cite doi:10.25921/fd45-gt74 |
+| Two-line elements of NOAA-21, NOAA-20 and S-NPP | CelesTrak | the seams between the passes of a daily mosaic | CelesTrak Usage Policy (https://celestrak.org/usage-policy.php; data from the US Space Force catalogue) |
+| MODIS Terra Sea Ice extent (GIBS's daily layer of the MOD29 L2 swaths, doi:10.5067/MODIS/MOD29.061; level 4, ~4 km) | NASA EOSDIS GIBS | sea ice seen under a clear sky: surface, not cloud; its reflectance on the day | NASA open data, as above |
 | OSI SAF sea-ice concentration OSI-401-d (daily, 10 km polar stereographic NetCDF, ~17 MB a day) | EUMETSAT OSI SAF (thredds.met.no) | sea ice under the clouds (passive microwaves) | CC BY 4.0; acknowledge "EUMETSAT OSI SAF", doi:10.15770/EUM_SAF_OSI_NRT_2004 (OSI SAF flags this SSMIS product's inputs as unstable and recommends the AMSR2 one, OSI-408-a) |
-| NOAA GFS analyses, 1°, u, v and geopotential height at 925–150 hPa and the wind 10 m above the ground, every 6 h around the date (byte ranges of the GRIB2 files, ~16 MB a day) | NOAA Open Data Dissemination on AWS (noaa-gfs-bdp-pds) | the wind that moves the clouds to a product's instant (`data.winds`, `data.advect`); the sea's roughness for the sun glint (wind10.npy) | NOAA open data; acknowledge "NOAA Global Forecast System"; decoding needs `eccodes` |
-| VIIRS Black Marble 2016 (annual night lights, level 5, ~100 MB) | NASA EOSDIS GIBS / NASA Black Marble | city lights of the night side | NASA open data; acknowledge NASA Black Marble |
-| VIIRS S-NPP Day/Night Band at-sensor radiance (one moonless night, level 5, ~6 MB) | NASA EOSDIS GIBS | calibration of the Black Marble's visualisation in nW cm⁻² sr⁻¹ (`data.lights.calibrate`) | NASA open data, as above |
+| NOAA GFS analyses, 1°, u, v and geopotential height at 925–150 hPa and the wind 10 m above the ground, every 6 h around the date (byte ranges of the GRIB2 files, ~16 MB a day; no DOI: NCEI DSI 6174) | NOAA Open Data Dissemination on AWS (noaa-gfs-bdp-pds) | the wind that moves the clouds to a product's instant (`data.winds`, `data.advect`); the sea's roughness for the sun glint (wind10.npy) | NOAA open data; acknowledge "NOAA Global Forecast System"; decoding needs `eccodes` |
+| VIIRS Black Marble 2016 (annual night lights, level 5, ~100 MB; Román et al. 2018) | NASA EOSDIS GIBS / NASA Black Marble | city lights of the night side | NASA open data; acknowledge NASA Black Marble |
+| VIIRS S-NPP Day/Night Band at-sensor radiance (one moonless night, level 5, ~6 MB; VNP46A1_NRT, doi:10.5067/VIIRS/VNP46A1_NRT.002) | NASA EOSDIS GIBS | calibration of the Black Marble's visualisation in nW cm⁻² sr⁻¹ (`data.lights.calibrate`) | NASA open data, as above |
 
 NASA's and NOAA's data are free to use. Keep the attributions with images or products made from
-them.
+them. BibTeX entries for these products (and for the methods of `model.md`) are in
+[`references.bib`](references.bib).
 
 ## Layout
 

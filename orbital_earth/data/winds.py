@@ -3,9 +3,10 @@ daily mosaic to a render's instant.
 
 The mosaic shows each cloud when the satellite passed over it (13:30 local); a render at
 another instant needs it where the wind has carried it. A cloud moves with the wind of a thin
-layer just below its top (the heights of atmospheric motion vectors fit best 30-50 hPa below
-the cloud top: Velden & Bedka 2009, doi:10.1175/2008JAMC1957.1): the steering height is the
-top less 400 m (half the thickness for thinner clouds).
+layer just below its top (the motion vectors of high clouds, 100-600 hPa, correlate best with
+the wind averaged over a layer ~30-60 hPa deep below their assigned height: Velden & Bedka 2009,
+sec. 3b, doi:10.1175/2008JAMC1957.1): the steering height is the top less 400 m (half the
+thickness for thinner clouds).
 
 Data: GFS 1-degree analyses on the AWS Open Data registry (noaa-gfs-bdp-pds, NOAA open data,
 no account), every 6 h from 12 UTC the day before to 12 UTC the day after; of each file only the
@@ -13,7 +14,8 @@ messages of the eastward and northward wind and the geopotential height at 925-1
 wind 10 m above the ground, by byte ranges from its .idx (~0.7 MB a time, ~6 MB a day).
 `prepare` decodes them (needs the ecCodes Python bindings, `eccodes`) into one compact
 winds-<day>.npz that the builder reads. The 10 m wind sets the sea's roughness, hence the
-width and the peak of the sun glint (Cox and Munk 1954): `Winds.surface_speed`.
+width and the peak of the sun glint (Cox and Munk 1954, who measured the wind 12.5 m above the
+sea; the 10 m wind is used as it is): `Winds.surface_speed`.
 
 Against displacements along the GFS winds themselves over 12 h at 250 hPa, this frozen-in-
 time-interpolated field errs by ~100-140 km (median) where a zonal climatology errs by ~500 km

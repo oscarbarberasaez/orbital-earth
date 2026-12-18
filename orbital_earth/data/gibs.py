@@ -7,8 +7,10 @@ retrievals, "500m" for the static Blue Marble; 512 px, 288 / 2^level degrees eac
 may cross the antimeridian (longitudes above 180 wrap). A manifest.json in <root> records what
 was downloaded.
 
-Imagery and retrievals: NASA EOSDIS Global Imagery Browse Services (GIBS), free and open data;
-acknowledge "NASA EOSDIS GIBS" (and, for the Blue Marble, NASA Earth Observatory).
+Imagery and retrievals: NASA EOSDIS Global Imagery Browse Services (GIBS), free and open data.
+GIBS asks for the acknowledgement "We acknowledge the use of imagery provided by services from
+NASA's Global Imagery Browse Services (GIBS), part of NASA's Earth Science Data and Information
+System (ESDIS)." (and, for the Blue Marble, credit NASA Earth Observatory).
 """
 
 import json
@@ -31,7 +33,8 @@ SATELLITES = ("NOAA21", "NOAA20", "SNPP")
 BLUE_MARBLE = "BlueMarble_NextGeneration"
 CLOUD_TOP = "VIIRS_NOAA20_Cloud_Top_Height_Day"
 CLOUD_COT = "VIIRS_NOAA20_Cloud_Optical_Thickness"
-# daily sea-ice extent of MODIS on Terra ("1km" set, PNG): one colour where the clear-sky
+# daily sea-ice extent of MODIS on Terra (GIBS's daily layer of the MOD29 L2 swaths,
+# doi:10.5067/MODIS/MOD29.061; "1km" set, PNG): one colour where the clear-sky
 # daytime pass saw sea ice, transparent elsewhere (open water, clouds, land, night)
 SEA_ICE = "MODIS_Terra_Sea_Ice"
 SEA_ICE_LEVEL = 4  # 18 deg per 512-px tile, ~4 km

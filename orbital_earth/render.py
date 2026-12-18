@@ -41,12 +41,14 @@ from .radiometry import CameraModel
 # city lights at the Black Marble's saturation (~12 nW cm-2 sr-1 of the VIIRS day/night band,
 # data.lights.calibrate; ~3.5e-3 cd m-2 per nW at ~350 lm W-1 in the band, against
 # ~42 000 cd m-2: 7.5e-8 per nW), warm white; the airglow's zenith radiance (~400 R of
-# visible emission, mostly the 557.7 nm oxygen line: ~8e-5 cd m-2), green, in a thin layer at
-# 95 km; above it the red oxygen lines (630.0 and 636.4 nm, ~150 R, 0.23 times as luminous per
-# rayleigh as the green line) in a thick layer at ~250 km; the moonlight's colour (the lunar
-# reflectance grows with the wavelength). The lines lie outside the sRGB gamut: each colour is
-# the line's own (CIE 1931 to linear sRGB) mixed with white just enough to enter it, so its hue
-# is kept (557.7 nm: yellowish green, 630 nm: red with a trace of blue)
+# visible emission, mostly the 557.7 nm oxygen line: ~8e-5 cd m-2; Leinert et al. 1998,
+# Table 13, give ~250 R for that line), green, in a thin layer at 95 km; above it the red
+# oxygen lines (630.0 and 636.4 nm, taken as ~150 R, where Leinert et al. 1998, Table 13, give
+# 60 + 20 = ~80 R; 0.23 times as luminous per rayleigh as the green line) in a thick layer at
+# ~250 km; the moonlight's colour (the lunar reflectance grows with the wavelength). The lines
+# lie outside the sRGB gamut: each colour is the line's own (CIE 1931 to linear sRGB) mixed with
+# white just enough to enter it, so its hue is kept (557.7 nm: yellowish green, 630 nm: red with
+# a trace of blue)
 NIGHT_LIGHTS_RADIANCE = 9e-7
 NIGHT_LIGHTS_COLOUR = (1.0 / 0.824, 0.80 / 0.824, 0.55 / 0.824)
 AIRGLOW_ZENITH = 1.9e-9

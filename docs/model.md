@@ -1,7 +1,8 @@
 # The model
 
 orbital-earth traces one or more rays per pixel from the camera against the WGS84
-ellipsoid, on the GPU with PyTorch.
+ellipsoid, on the GPU with PyTorch. The works cited below by author and year are in
+[`references.bib`](references.bib).
 
 The ellipsoid is rendered as the sphere of the equatorial radius a, in a space stretched by
 a / b along the polar axis: the stretch maps the ellipsoid onto that sphere exactly. The
@@ -33,7 +34,8 @@ The radiance unit is set by the camera model (`radiometry.CameraModel`). A Lambe
 albedo *a*, lit by the Sun at normal incidence from 1 AU and seen through no air, has
 radiance *k_rgb · a*, so the solar irradiance at 1 AU is *π k_rgb*. Every output is linear in
 *k_rgb*. On a given date the Sun's irradiance is *(1 AU / R)²* times that
-(`frames.sun_irradiance`; R by the Astronomical Almanac's low-precision formula, p. C5):
+(`frames.sun_irradiance`; R by the Astronomical Almanac's low-precision formula, 2019, p. C5,
+which it gives as better than 0.0003 AU, and the direction as better than 1′, for 1950–2050):
 0.967 in early July to 1.034 in early January, 0.9925 on 2026-09-22. The renderer lights the
 Earth (and the Moon) with it; the engines' examples scale their sun by it.
 
@@ -52,7 +54,8 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
 - **Land.** Inside a patch, the land is shaded by its relief. The ETOPO slopes give the
   cosine to the Sun; 20 % of the flat ground's light is kept as skylight.
 - **Water.** It is detected as dark and blue, and gets a Cox–Munk sun glint: mean square slope
-  0.003 + 0.00512 W for the wind speed W 10 m above the sea. A global product built for an
+  0.003 + 0.00512 W for the wind speed W (Cox and Munk measured it 12.5 m above the sea; the
+  model takes GFS's 10 m wind as it is). A global product built for an
   instant (`globe --at`) with the day's GFS winds carries that instant's wind (wind10.npy,
   1° cells); otherwise W = 7 m/s everywhere. The width and the peak of the glint follow the
   local wind: at 4 m/s instead of 7 its lobe is ~20 % narrower, and the tail an oblique view
@@ -66,11 +69,13 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
 - **Rayleigh.** Vertical optical depths 0.061, 0.106 and 0.197 at the channels' effective
   wavelengths (~620, 540 and 465 nm), scale height 8 km.
 - **Aerosol.** A marine boundary layer (τ ≈ 0.08 at 550 nm over 1.2 km) and a free-tropospheric
-  background (+0.04 over 4 km), with a Henyey–Greenstein phase of g = 0.8 and single-scattering
+  background (+0.04 over 4 km), with a Henyey–Greenstein phase (Henyey & Greenstein 1941) of
+  g = 0.8 and single-scattering
   albedo 0.93, the same in every channel by default. The background gives the orange band of the
   twilight limb. `aerosol="dust"` selects mineral dust: τ ≈ 0.35 at 550 nm over 2 km, Ångström
-  exponent 0.3, single-scattering albedo 0.97 / 0.95 / 0.91 in R / G / B, g = 0.73 (AERONET
-  desert dust climatology). Explicit settings (`aerosol_angstrom`, `aerosol_ssa`, the
+  exponent (Ångström 1929) 0.3, single-scattering albedo 0.97 / 0.95 / 0.91 in R / G / B,
+  g = 0.73 (AERONET desert dust climatology: Dubovik et al. 2002, Table 1; Eck et al. 1999).
+  Explicit settings (`aerosol_angstrom`, `aerosol_ssa`, the
   coefficients at the green channel) override the preset.
 - **Ozone.** The Chappuis band (300 DU) with a tent profile around 25 km.
 - **Single scattering.** Each view ray takes 32 mid-point samples. The transmittance to the
@@ -78,8 +83,10 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   bending is found by bisection.
 - **Higher orders.** All of them come from the isotropic multiple-scattering transfer table of
   Hillaire (2020), with two refinements:
-  - *the aerosol's forward peak counts as unscattered* (delta scaling, Joseph et al. 1976,
-    with an isotropic remainder). The table spreads the light of every scattering evenly over
+  - *the aerosol's forward peak counts as unscattered* (the similarity relation of van de
+    Hulst 1974: delta scaling with f = g and an isotropic remainder; Joseph et al. 1976 give
+    the general delta scaling, and take f = g² in their delta-Eddington). The table spreads
+    the light of every scattering evenly over
     the sphere; an aerosol of g = 0.8 sends most of it on within ~20° of its way. So the
     higher orders scatter σ_s (1 − g) of the aerosol, and, consistently, the sunlight reaching
     each point of the march and the light on its way from it to the camera are extinguished by
@@ -124,12 +131,15 @@ the clear background removed: r = (R − Rb)/(1 − Rb), where over the sea ice 
 Every cloud is a column with tapered top and base, standing on the day's retrieved cloud top
 (VIIRS NOAA-20 Cloud Top Height) with a geometric thickness from the ISCCP classes of its top
 and optical thickness (deep convection nearly to the ground, a thin cirrus 1.5 km, a low cloud
-at most its top less 300 m). Tops and thicknesses are spread over the clouds the retrieval
-missed and smoothed over 5 km, each texel weighted by its cloud cover, so that a jump of the top
-is a slope over a few km, not a wall (`data.patch.smooth_columns`); the global layer's maps are
-4 × coarser (~10 km). Where the product has no tops (or with `real_tops=False`), every cloud is
-2 km thick with its top at 2 km, as before. The GIBS colour scale of the retrieval stops at
-12 km: higher tops (tropical towers reach 15–17 km) are drawn at 12 km.
+at most its top less 300 m). The ISCCP classes (Rossow & Schiffer 1999, fig. 2) split the
+optical thickness at 3.6 and 23 and the top at 680 and 440 hPa; here the top is split at 2500
+and 6500 m (in a standard atmosphere 680 hPa is ~3.2 km and 440 hPa ~6.5 km). Tops and
+thicknesses are spread over the clouds the retrieval missed and smoothed over 5 km, each texel
+weighted by its cloud cover, so that a jump of the top is a slope over a few km, not a wall
+(`data.patch.smooth_columns`); the global layer's maps are 4 × coarser (~10 km). Where the
+product has no tops (or with `real_tops=False`), every cloud is 2 km thick with its top at 2 km,
+as before. The GIBS colour scale of the retrieval stops at 12 km: higher tops (tropical towers
+reach 15–17 km) are drawn at 12 km.
 
 - on the global layer, a fractal value noise frays its coverage below the 2.6 km texel;
 - inside a patch, the clouds are the data's (~490 m).
@@ -141,8 +151,9 @@ low clouds keep the steps of a low shell where no storm stands near (`clouds._sh
 **Motion.** A daily mosaic shows each cloud when the satellite passed over it. A global product
 built for an instant (`globe --at`) moves every cloud from its pass's time to that instant
 along the wind of its steering height, 400 m below its top (half the thickness for thinner
-clouds; the heights of atmospheric motion vectors fit best 30–50 hPa below the top, Velden &
-Bedka 2009): backward trajectories (midpoint rule, steps ≤ 3 h) on a ~20 km grid through the
+clouds; the motion vectors of high clouds, 100–600 hPa, correlate best with the wind averaged over a
+layer ~30–60 hPa deep below their assigned height, Velden & Bedka 2009, §3b): backward
+trajectories (midpoint rule, steps ≤ 3 h) on a ~20 km grid through the
 NOAA GFS analyses (1°, 925–150 hPa, every 6 h, interpolated in time and between the levels'
 geopotential heights), iterated so that each cloud is traced back to its own pass's time
 (`data.advect`, `data.winds`). A cloud system moves as one: the steering heights are smoothed
@@ -179,9 +190,11 @@ so that a uniform slab sends what a radiative-transfer solution gives for it:
 
 - I = μ0 ρ from a table (`orbital_earth/cloud_table.npz`, built by `orbital_earth.data.cloud_table`):
   liquid water droplets, Mie scattering by a gamma size distribution (effective radius 10 µm,
-  effective variance 0.1; water index of Hale & Querry), three wavelengths per camera channel;
-  a non-absorbing slab over a black surface solved with DISORT (PythonicDISORT, 128 streams,
-  δ-M with the Nakajima–Tanaka correction) on 27 optical depths (1/16 to 512), 19 Sun and 19
+  effective variance 0.1, as in the IPRT case A5 of Emde et al. 2015; Hansen & Travis 1974,
+  eq. 2.56; water index of Hale & Querry 1973), three wavelengths per camera channel;
+  a non-absorbing slab over a black surface solved with DISORT (Stamnes et al. 1988;
+  PythonicDISORT, Ho 2024, 128 streams, δ-M of Wiscombe 1977 with the Nakajima–Tanaka
+  correction) on 27 optical depths (1/16 to 512), 19 Sun and 19
   view zenith angles and 19 relative azimuths;
 - the single scattering in closed form from the phase function at 0.25°, the rest read
   quadrilinearly;
@@ -189,8 +202,9 @@ so that a uniform slab sends what a radiative-transfer solution gives for it:
   uniform slab's τ; a ray grazing a deck's tops gets the deck's, not its short path's);
 - μ0, μ and φ where the ray reaches the cloud.
 
-Checks: the reference pipeline (Mie and DISORT) against MYSTIC in the IPRT case A5 (water
-cloud, τ = 5, Sun at 50°): median 0.17 %, 95th percentile 0.53 %, worst 1.0 % (the glory;
+Checks: the reference pipeline (Mie and DISORT) against MYSTIC (Mayer 2009; Emde et al. 2016)
+in the IPRT case A5 (Emde et al. 2015; water cloud, τ = 5, Sun at 50°): median 0.17 %, 95th
+percentile 0.53 %, worst 1.0 % (the glory;
 `validation/clouds_iprt_a5.py`). The table against DISORT at 2160 geometries that are not nodes
 of it: median 0.7 %, 95th percentile 4.4 %, worst 13 % (a thin cloud seen at 85°;
 `validation/clouds_table_vs_disort.py`). At the same points the earlier model (two-stream
@@ -241,20 +255,25 @@ The night side has three sources of light:
   in the band). City centres brighter than that are lost in the composite: they render as
   plateaus. The lights are seen through the clouds and the air.
 - **Moonlight.** It is a second pass of the whole model lit by the Moon. The Moon's direction and
-  distance come from the Astronomical Almanac's low-precision formulae (checked on the 2026
+  distance come from the Astronomical Almanac's low-precision formulae (2019, p. D22: ~0.3° in
+  ecliptic longitude, 0.2 Earth radii, ~0.3 %, in distance; checked on the 2026
   lunar and solar eclipses, < 1°). Its irradiance is 2.5·10⁻⁶ of the Sun's at full Moon and mean
-  distance, dimmed with the phase by Allen's law and with the distance squared. Its colour is
+  distance (14.0 magnitudes fainter, −12.74 against −26.74; Allen 1973, §66, gives −12.73 for
+  the full Moon), dimmed with the phase by Allen's law (§66) and with the distance squared. Its
+  colour is
   slightly redder than the Sun's. The pass runs only when some ground in view is at night with
   the Moon up.
 - **Airglow.** A layer of volume emission at 95 km (Gaussian, σ = 5 km), green (mostly the
   557.7 nm line of atomic oxygen, outside the sRGB gamut, so desaturated), with a zenith
-  radiance of ~400 rayleigh of visible emission (~1.9·10⁻⁹ of the white panel). Integrated
+  radiance of ~400 rayleigh of visible emission (~1.9·10⁻⁹ of the white panel; Leinert et al.
+  1998, Table 13, give ~250 rayleigh for the 557.7 nm line). Integrated
   along each ray, it is ~45 times brighter at the limb (the analytic value is a unit test); a
   ray grazing the lower air sees only the near crossing of the layer, the far one being lost
   in the air. At the limb it is ~1 % of a saturated city: invisible in an exposure for the
   cities, a green band in one many times longer, as in the long exposures taken from the ISS.
-  Above it, the red lines of atomic oxygen (630.0 and 636.4 nm, ~150 rayleigh, 1.7·10⁻¹⁰ of
-  the white panel at the zenith) in a thick layer at 250 km (σ = 40 km): a diffuse red glow
+  Above it, the red lines of atomic oxygen (630.0 and 636.4 nm, taken as ~150 rayleigh,
+  1.7·10⁻¹⁰ of the white panel at the zenith, where Leinert et al. 1998, Table 13, give 60 + 20,
+  ~80 rayleigh) in a thick layer at 250 km (σ = 40 km): a diffuse red glow
   above the green band. Its intensity varies by several times with the ionosphere; this is a
   typical value.
 
@@ -335,7 +354,7 @@ reddening, light refracted into the geometric umbra, and a monotonic sunset.
 - a soft toe;
 - glare: a bloom, and veiling-glare wings for the Sun;
 - 18 % vignetting in the corners;
-- the ACES filmic curve, then sRGB.
+- the ACES filmic curve (Narkowicz 2016's fit), then sRGB.
 
 The automatic exposure (`look.earth_white`) works as follows:
 
@@ -415,7 +434,9 @@ choice; for physical images use a camera in manual mode (below).
 renders as a camera with an exposure time t, f-number N and ISO S would: the exposure
 E = L t S / N² of each pixel's luminance L (cd m⁻²; a white panel square to the Sun is
 133 000 / π cd m⁻²) through a camera response, nothing fitted to the image. The responses are
-ISO 12232's standard output sensitivity ("iso": 18 % grey at E = 10/q, q = 0.65, linear) and
+ISO 12232's standard output sensitivity as CIPA DC-004 gives it ("iso": 18 % grey at E = 10/q,
+linear; q = 0.65 = τπ/4 for a lens transmittance τ = 0.828, CIPA DC-004 §5.5 and its
+Explanation 4) and
 the one fitted to NASA's catalogue JPEGs of ISS photographs below ("iss-catalogue-jpeg-20260922",
 provisional).
 
@@ -471,7 +492,8 @@ others, other cameras.
 - Independent cloud columns; every cloud of liquid droplets of 10 µm (ice clouds and other
   sizes shaded as water), a plane-parallel slab's angular reflectance for each ray (no 3-D
   sides at a grazing view); no light from below; tops and
-  thicknesses smoothed over 5 km (global maps at ~10 km); tops capped at 12 km by the data;
+  thicknesses smoothed over 5 km (global maps at ~10 km); tops capped at 12 km by the GIBS
+  colour scale of the retrieval;
   the cirrus are the veil at 10 km. The imagery is geolocated on the ground: a high cloud seen
   off-nadir is displaced by its height × tan(view angle) (up to ~20 km), not corrected.
 - Clouds are moved by the wind to a product's instant but do not evolve; a product serves

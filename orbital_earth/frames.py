@@ -7,19 +7,19 @@ Frames:
   the ellipsoid (`geodetic_to_ecef`), as GPS and orbit tools give them. A spherical Earth of
   the equatorial radius remains available (`spherical_to_ecef`, `EarthRenderer(shape="sphere")`).
 - ECI: the J2000 mean equator and equinox (GCRF to the accuracy here). ECI -> ECEF applies
-  the IAU 1976 precession and the Earth's rotation by the IAU 1982 Greenwich mean sidereal
-  time; nutation (< 20 arcsec), polar motion and UT1 - UTC (< 0.9 s, < 14 arcsec) are
-  neglected: against ERFA's IAU 2006/2000A rotation (UT1 = UTC, no polar motion) the
-  rotation is within 0.0042 deg for 1972-2050 (validation/frames_vs_erfa.py), and UT1 - UTC
-  adds up to 0.004 deg: ~0.01 deg in all, ~1 km on the ground from 400 km and much less
-  than a pixel of most cameras that see the whole Earth.
+  the IAU 1976 precession (Lieske et al. 1977) and the Earth's rotation by the IAU 1982
+  Greenwich mean sidereal time (Aoki et al. 1982); nutation (< 20 arcsec), polar motion and
+  UT1 - UTC (< 0.9 s, < 14 arcsec) are neglected: against ERFA's IAU 2006/2000A rotation
+  (UT1 = UTC, no polar motion) the rotation is within 0.0042 deg for 1972-2050
+  (validation/frames_vs_erfa.py), and UT1 - UTC adds up to 0.004 deg: ~0.01 deg in all, ~1 km
+  on the ground from 400 km and much less than a pixel of most cameras that see the whole Earth.
 
-The Sun's direction and distance come from the low-precision formulae of the Astronomical
-Almanac (p. C5, as the US Naval Observatory gives them in "Computing Approximate Solar
-Coordinates"): against ERFA (the apparent direction from `epv00`) within 0.011 deg (median
-0.002) and 8.5e-5 AU for 1950-2050. The renderer's units are set at 1 AU; the Sun's
-irradiance on the date is `sun_irradiance(when)` times that (0.967 in early July to 1.034 in
-early January).
+The Sun's direction and distance come from the low-precision formulae of the Astronomical Almanac
+(2019, p. C5, which gives them as better than 1' in direction and 0.0003 AU in distance for
+1950-2050; the US Naval Observatory's "Computing Approximate Solar Coordinates" uses slightly
+different constants): against ERFA (the apparent direction from `epv00`) within 0.011 deg (median
+0.002) and 8.5e-5 AU for 1950-2050. The renderer's units are set at 1 AU; the Sun's irradiance on
+the date is `sun_irradiance(when)` times that (0.967 in early July to 1.034 in early January).
 
 Cameras use the computer-vision convention: optical axes x right, y down, z forward, pixel
 (0, 0) at the top-left corner of the top-left pixel; `K` the 3 x 3 intrinsic matrix.
@@ -117,7 +117,8 @@ def sun_irradiance(when):
 
 def moon_position(when, frame="ecef"):
     """(unit vector to the Moon, distance in m) at `when` in "ecef" or "eci" (J2000), from the
-    low-precision formulae of the Astronomical Almanac (~0.3 deg, ~0.2 % in distance)."""
+    low-precision formulae of the Astronomical Almanac (2019, p. D22: ~0.3 deg in ecliptic
+    longitude, 0.2 Earth radii, ~0.3 %, in distance)."""
     n = julian_date(when) - J2000
     t = n / 36525.0
     d = math.radians
@@ -146,8 +147,10 @@ def moon_position(when, frame="ecef"):
 
 def moonlight(when):
     """The Moon's irradiance at the Earth relative to the Sun's: 2.5e-6 at full Moon and mean
-    distance (magnitudes -12.74 and -26.74), dimmed with the phase angle alpha (deg) by Allen's
-    law 0.026 alpha + 4e-9 alpha^4 magnitudes and by the distance squared."""
+    distance (a difference of 14.0 magnitudes, -12.74 against -26.74; Allen 1973, sec. 66,
+    gives -12.73 for the full Moon and sec. 75 -26.74 for the Sun), dimmed with the phase
+    angle alpha (deg) by Allen's law 0.026 alpha + 4e-9 alpha^4 magnitudes and by the distance
+    squared."""
     moon, distance = moon_position(when)
     sun = sun_direction(when)
     alpha = math.degrees(math.acos(float(np.clip(-moon @ sun, -1, 1))))  # Sun-Moon-Earth

@@ -4,9 +4,10 @@ are shaded with (orbital_earth.cloud_optics).
 A plane-parallel, non-absorbing slab of liquid water droplets over a black surface, per camera
 channel: Mie scattering by a gamma size distribution (effective radius `r_eff`, effective
 variance `v_eff`), averaged over three wavelengths of each channel's band; its reflectance
-rho = pi I / (mu0 F) solved with DISORT (PythonicDISORT, Ho 2024: `nquad` streams, delta-M with
-the Nakajima-Tanaka single-scattering correction) on a grid of optical depth, Sun and view
-zenith angles and relative azimuth. Stored as two parts:
+rho = pi I / (mu0 F) solved with DISORT (Stamnes et al. 1988; PythonicDISORT, Ho 2024,
+doi:10.21105/joss.06442: `nquad` streams, delta-M (Wiscombe 1977) with the Nakajima-Tanaka
+single-scattering correction) on a grid of optical depth, Sun and view zenith angles and
+relative azimuth. Stored as two parts:
 
 - the single scattering of the slab, in closed form at render time from the phase function
   (`phase`, 0.25 degrees): rho_1 = P(Theta) (1 - exp(-tau (1/mu0 + 1/mu))) / (4 (mu0 + mu));
@@ -20,8 +21,9 @@ satellite's 13:30 overpass, averaged over the scan's view angles (+-56.06 degree
 and over the relative azimuth, weighted by LUMA over the channels: the own reflectance of the
 day's image inverted for tau.
 
-Needs numpy, miepython (Mie) and PythonicDISORT (pip install miepython PythonicDISORT); not
-the renderer. Run as a script: python orbital_earth/data/cloud_table.py [output.npz]
+Needs numpy, miepython (Mie; Prahl, doi:10.5281/zenodo.24570042) and PythonicDISORT (pip install
+miepython PythonicDISORT); not the renderer. Run as a script:
+python orbital_earth/data/cloud_table.py [output.npz]
 (~10 min on 16 cores, most of it the Mie sums). Self-contained (no import of the package:
 the generator's environment need not have torch)."""
 
@@ -41,7 +43,7 @@ import numpy as np  # noqa: E402
 LUMA = (0.2126, 0.7152, 0.0722)  # _core.LUMA
 # the camera channels' bands (radiometry: effective wavelengths ~620, 540 and 465 nm)
 BANDS_UM = ((0.590, 0.620, 0.650), (0.510, 0.540, 0.570), (0.440, 0.465, 0.490))
-R_EFF_UM, V_EFF = 10.0, 0.1  # typical of liquid water clouds (e.g. the I3RC and IPRT cases)
+R_EFF_UM, V_EFF = 10.0, 0.1  # typical of liquid water clouds (e.g. IPRT case A5, Emde 2015)
 LOG2_TAU = (-4.0, 0.5, 27)  # first, step, count: tau 1/16 .. 512
 MU0_MIN, MU_MIN = 0.02, 0.05  # clouds.MU_MIN, the march's view cosine floor
 N_THETA0, N_THETA, N_PHI = 19, 19, 19

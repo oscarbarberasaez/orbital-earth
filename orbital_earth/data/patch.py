@@ -299,7 +299,10 @@ def cloud_columns(top, tau, cloudy, deg, own_tau=None, fill_km=3.0, default_top=
     """Cloud top and geometric thickness (m) on the patch grid from a cloud retrieval of the
     same day (another satellite, minutes away), spread over the patch's own clouds by a
     mask-normalised Gaussian of `fill_km`; thicknesses by the ISCCP classes of top and optical
-    thickness. Returns (top, thickness, cirrus mask: high and thin)."""
+    thickness (Rossow and Schiffer 1999, fig. 2: optical thickness 3.6 and 23, tops at 680 and
+    440 hPa). The classes of top are cut here at 2500 and 6500 m (440 hPa is ~6.5 km in a
+    standard atmosphere, 680 hPa ~3.2 km). Returns (top, thickness, cirrus mask: high and
+    thin)."""
     sigma = fill_km * 1000 / (math.radians(deg) * 6.371e6)
 
     def spread(values):

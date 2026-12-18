@@ -1,5 +1,5 @@
 """Global elevation for the relief shading of the land: the ETOPO 2022 surface elevation
-(NOAA NCEI, public domain; 30 arc-seconds, 43200 x 21600, pixel-is-area from 90 N, 180 W) as a
+(NOAA NCEI, CC0-1.0; 30 arc-seconds, 43200 x 21600, pixel-is-area from 90 N, 180 W) as a
 GeoTIFF, decoded once into an int16 .npy (metres, sea level and below kept) that the patch
 builder reads by memory map.
 

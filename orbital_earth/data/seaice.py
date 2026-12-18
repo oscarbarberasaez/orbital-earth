@@ -3,9 +3,9 @@
 stereographic grid (SSMIS; https://thredds.met.no, licence CC BY 4.0, "EUMETSAT OSI SAF").
 
 `concentration_grid` resamples both hemispheres onto a patch grid (bilinear in the projected
-plane). The projection is the ellipsoidal polar stereographic of Snyder (1987, eqs. 21-33 to
-21-40) with the file's parameters; `projection_error` checks it against the file's own
-latitudes and longitudes.
+plane). The projection is the ellipsoidal polar stereographic of Snyder (1987, pp. 161-162:
+eqs. 21-30, 21-31, 21-34, 15-9 and 14-15) with the file's parameters; `projection_error`
+checks it against the file's own latitudes and longitudes.
 """
 
 import math
@@ -61,7 +61,7 @@ def read(path):
 
 def polar_stereographic(lat, lon, grid):
     """Projected (x, y) in m of latitudes and longitudes (deg) on the grid's polar stereographic
-    (Snyder 1987, 21-33 to 21-40; the south pole by symmetry)."""
+    (Snyder 1987, eqs. 21-30, 21-31, 21-34, 15-9 and 14-15; the south pole by symmetry)."""
     a, b = grid["a"], grid["b"]
     e = math.sqrt(1.0 - (b / a) ** 2)
     sign = 1.0 if grid["lat_0"] > 0 else -1.0

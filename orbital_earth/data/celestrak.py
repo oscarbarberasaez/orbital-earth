@@ -3,7 +3,7 @@
 CelesTrak serves the current elements. The orbital plane of these sun-synchronous satellites
 (and so their ground track) holds to a few km over weeks, so recent elements serve for a date a
 few weeks back; for older dates use elements of that epoch. Data: CelesTrak (from the US Space
-Force's space-track.org catalogue); see https://celestrak.org for its terms of use.
+Force's space-track.org catalogue); see its Usage Policy, https://celestrak.org/usage-policy.php.
 """
 
 import urllib.request
