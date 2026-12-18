@@ -19,12 +19,32 @@ RESULTS = HERE / "results"
 CACHE = HERE / "cache"  # downloads (ignored by git)
 
 
-def _git(*args):
-    try:
-        out = subprocess.run(["git", *args], cwd=HERE, capture_output=True, text=True, check=True)
-        return out.stdout.strip()
-    except (OSError, subprocess.CalledProcessError):
+def _windows_checkout():
+    """git's options for a Windows worktree read from WSL: its .git file names its folder with
+    a drive letter (C:/...), which git under Linux cannot follow; the Windows checkout's line
+    ends and file modes are not changes."""
+    dot_git = HERE.parent / ".git"
+    if sys.platform != "linux" or not dot_git.is_file():
         return None
+    target = dot_git.read_text(encoding="utf-8").strip().removeprefix("gitdir:").strip()
+    if len(target) < 3 or target[1] != ":":
+        return None
+    git_dir = f"/mnt/{target[0].lower()}{target[2:]}".replace("\\", "/")
+    return [f"--git-dir={git_dir}", f"--work-tree={HERE.parent}", "-c", "core.filemode=false",
+            "-c", "core.autocrlf=true"]  # fmt: skip
+
+
+def _git(*args):
+    for options in ([], _windows_checkout()):
+        if options is None:
+            break
+        try:
+            out = subprocess.run(["git", *options, *args], cwd=HERE, capture_output=True,
+                                 text=True, check=True)  # fmt: skip
+            return out.stdout.strip()
+        except (OSError, subprocess.CalledProcessError):
+            continue
+    return None
 
 
 def _gpu():
@@ -43,7 +63,9 @@ def environment():
                  "scipy", "opencv-python-headless"):
         with contextlib.suppress(metadata.PackageNotFoundError):
             versions[name] = metadata.version(name)
-    status = _git("status", "--porcelain", "--untracked-files=no")
+    # the records of results/ left out: a run's own records would make the next run's dirty
+    status = _git("status", "--porcelain", "--untracked-files=no", "--", ".",
+                  ":(top,exclude)validation/results")  # fmt: skip
     return {
         "commit": _git("rev-parse", "HEAD"),
         "dirty": bool(status) if status is not None else None,
