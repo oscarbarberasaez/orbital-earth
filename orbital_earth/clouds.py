@@ -12,8 +12,11 @@ coefficient (1/m)
 - s = clamp((coverage (1 + A n) - edge) / (1 - edge), 0, 1) on the global layer, with n in
   [-1, 1] a fractal 3-D value noise (octaves `volume_noise_scales_m`): synthetic structure
   below the texel; inside a patch, its own coverage (real clouds, no procedural structure).
-Optical depth from the cloud's own reflectance R (two-stream, non-absorbing cloud over a dark
-surface): R = x / (2 + x), x = (1 - g) tau, so tau = 2 R / ((1 - g)(1 - R)), g = `asymmetry`.
+Optical depth from the cloud's own reflectance R: the tau whose reflectance, as the satellite
+saw it (DISORT with Mie water droplets, at its overpass Sun and averaged over its scan;
+cloud_optics), is R. With `cloud_shading` "two_stream" (the earlier model, kept for ablations):
+two-stream, non-absorbing cloud over a dark surface, R = x / (2 + x), x = (1 - g) tau, so tau =
+2 R / ((1 - g)(1 - R)), g = `asymmetry`.
 
 Light. Each ray crosses the shell between the sphere of the highest top (plus the noise's lift)
 and the ground (rays above the limb: the whole chord) in `volume_steps` samples, jittered per
@@ -34,6 +37,12 @@ geometry. The ground under a cloud is shaded by T_d = 2 / (2 + x / m), x = (1 - 
 the column met by the Sun ray from the ground point at the cloud's mid height and m = (2 + 3
 mu0) / 5 (at mu0 = 1 it is 1 - R, the transmission of the same two-stream inversion).
 
+Angular factor. The march's closed form for a uniform slab, mu0 rho_m(tau, mu0, muv), has no
+phase function. With `cloud_shading` "table" (the default) each ray's cloud light is multiplied
+by K = I_table(tau, mu0, muv, phi) / (mu0 rho_m(tau, mu0, muv)) (cloud_optics): a uniform slab
+then sends what DISORT gives for it (forward peak, glory, cloudbow, thin clouds at a low Sun),
+with tau = -ln(T) muv from the ray's transmittance and the geometry where it reaches the cloud.
+
 With the atmosphere: L = Lin(cam, top) + T(cam, top) L_cloud + t_cloud [Lin(top, ground) +
 T(cam, ground) shade L_ground], t_cloud the two-stream transmission of the cloud, so that the
 air below a thin cloud still adds its haze; the clouds are lit through the air above them
@@ -42,8 +51,9 @@ of the patch lies over everything at its own height.
 
 Declared approximations: independent columns (the light reaching a point and the shadow come
 from its own vertical column; the patch's relief factor stands in for lit sides and shadows
-between clouds); one geometric thickness and one g for every cloud; no phase function and no
-light from below; the ground seen through a cloud by its two-stream transmission; the sample
+between clouds); one geometric thickness, one droplet size and one g for every cloud; the
+phase function only through the slab's factor K of the ray's own optical depth; no light from
+below; the ground seen through a cloud by its two-stream transmission; the sample
 jitter is fixed per pixel of a call; the march's step follows the highest top of the layer.
 """
 
@@ -72,6 +82,7 @@ from .globe import ground_albedo
 
 CLOUD_SKY_ALBEDO = 0.8  # a thick cloud reflecting the diffuse skylight
 MU_MIN = 0.02  # Sun cosine floor of the normalisation and the shadows (grazing light)
+MU_MIN_VIEW = 0.05  # view cosine floor of the march (_step's muv)
 AIRGLOW_FLOOR = 1e-5  # radiance (per unit k_rgb) above which the airglow is left out
 TOP_TILE_PX = 64  # the tiles of a patch's highest-top grid (a divisor of the tiled blocks)
 TOP_QUANTUM_M = 1000.0  # a fading patch's highest top, rounded up (a texel's float rounding)
@@ -227,9 +238,10 @@ def _medium(fixed, z, coverage, top_map, tau_map, height_scale, thickness, ampli
 def _step(d, ray, origin, b, q, turn32, sun32, ds, light, trans, entered, coverage, top_map,
           tau_map, height_scale, thickness, amplitude, edge, scales, seed, low, high, patch, g1,
           k00, samples, atlas, levels, scale, k_rgb):  # fmt: skip
-    """One step of the march for rays (N) at distances d (float32): their light (3, N) with
-    this step's added, the transmittance after it and the distance where each entered the
-    cloud (NaN: not yet). See the module docstring.
+    """One step of the march for rays (N) at distances d (float32): their light (5, N: RGB and
+    the sums of the light-weighted column optical depth) with this step's added, the
+    transmittance after it and the distance where each entered the cloud (NaN: not yet). See
+    the module docstring.
 
     All in float32. The height is not |p| - R (two radii of 6.4e6 m: ~0.5 m of rounding, ~0.02
     optical depths in a thick cloud, amplified by 1 / mu0 in the self-shadowing) but
@@ -246,7 +258,7 @@ def _step(d, ray, origin, b, q, turn32, sun32, ds, light, trans, entered, covera
         seed, low, high, patch, footprint)  # fmt: skip
     mu0 = torch.clamp((normal * sun32).sum(dim=1), min=0.0)
     down = -(ray.to(torch.float32) * normal).sum(dim=1)  # cosine to the downward vertical
-    muv = torch.clamp(down.abs(), 0.05, 1.0)
+    muv = torch.clamp(down.abs(), MU_MIN_VIEW, 1.0)
     mu0c = torch.clamp(mu0, min=MU_MIN)
     # the stretch back to the previous sample: its optical depth from the column's profile
     # between the heights of its ends, and the optical depth above its start
@@ -273,8 +285,9 @@ def _step(d, ray, origin, b, q, turn32, sun32, ds, light, trans, entered, covera
         w = patch_weight(inside, lat_s, lon_s, footprint, patch)
         colour = [colour[c] + w * (fine[c] - colour[c]) for c in range(3)]
     weight = trans * frac * src
+    # rows 3, 4: the light-weighted column optical depth's sums (cloud_optics' tau)
     light = light + torch.stack([weight * colour[c].to(torch.float32) * k_rgb[c]
-                                 for c in range(3)])  # fmt: skip
+                                 for c in range(3)] + [weight * tau * s_cov, weight])  # fmt: skip
     after = trans * torch.exp(-tau_seg)
     entered = torch.where(torch.isnan(entered) & (after < 0.9), d, entered)
     return light, after, entered
@@ -284,10 +297,10 @@ def _cloud_march(ray, b, start, jit, ds, origin, q, turn32, sun32, steps, *rest)
     """The march of rays (N) through the cloud shell: `steps` of `_step` from distances `start`
     (float32), `ds` apart, dithered by `jit`, and a last one over the (1 - jit) ds the others
     leave before the end of the span (each step covers the ds before its sample). Returns the
-    light (N, 3), the transmittance and the distance where each entered the cloud (NaN:
-    never)."""
+    light (N, 5: RGB, then the sums of w tau_column and of w, w the step's weight), the
+    transmittance and the distance where each entered the cloud (NaN: never)."""
     n = ray.shape[0]
-    light = torch.zeros((3, n), dtype=torch.float32, device=ray.device)
+    light = torch.zeros((5, n), dtype=torch.float32, device=ray.device)
     trans = torch.ones(n, dtype=torch.float32, device=ray.device)
     entered = torch.full((n,), float("nan"), dtype=torch.float32, device=ray.device)
     for i in range(steps):
@@ -597,9 +610,10 @@ def radiance(view, k, u, v, globe, atm, patch, k_rgb, samples=1, chunk=8_000_000
         if len(part):
             light, trans, entered = _CLOUD_MARCH(ray32, b32, start32, jit32, ds, origin32, q32,
                                                  turn32, sun32, globe.steps, *rest)  # fmt: skip
-            light = light.T
+            light, acc = light.T[:3], light.T[3:]
         else:
             light = torch.zeros((3, 0), dtype=torch.float32, device=device)
+            acc = torch.zeros((2, 0), dtype=torch.float32, device=device)
             trans = torch.ones(0, dtype=torch.float32, device=device)
             entered = torch.full((0,), float("nan"), dtype=torch.float32, device=device)
         entered = entered.to(torch.float64)
@@ -614,8 +628,10 @@ def radiance(view, k, u, v, globe, atm, patch, k_rgb, samples=1, chunk=8_000_000
                                            (entered[where] / k00).to(torch.float32))
                 light[:, where] = light[:, where] * factor[None, :]
         if single:
-            light, trans = light[:, :1], trans[:1]
+            light, trans, acc = light[:, :1], trans[:1], acc[:, :1]
         light_full[:, occupied] = light
+        acc_full = torch.zeros((2, len(full)), dtype=torch.float32, device=device)
+        acc_full[:, occupied] = acc
         trans_full[occupied] = trans
         entered_full = torch.full((len(full),), float("nan"), dtype=torch.float64, device=device)
         entered_full[occupied] = entered[: len(trans)]
@@ -624,6 +640,20 @@ def radiance(view, k, u, v, globe, atm, patch, k_rgb, samples=1, chunk=8_000_000
         # never reaches a 0.9 transmittance: a thin cloud)
         reach = torch.where(torch.isnan(entered_full), d0[part], entered_full)
         top_points = origin + reach[:, None] * rays[part]
+        optics = atm.cloud_optics
+        if optics is not None:  # the slab's angular factor from the table (cloud_optics)
+            up = (top_points / norm(top_points)[:, None]).to(torch.float32)
+            ray_p = rays[part].to(torch.float32)
+            mu0_p = (up * sun32).sum(dim=1)
+            mu_p = torch.clamp((ray_p * up).sum(dim=1).abs(), MU_MIN_VIEW, 1.0)
+            # the column optical depth weighted by the light the march gathered (a uniform
+            # slab's tau; a ray grazing a deck's tops gets the deck's); without light, the
+            # ray's own
+            tau_ray = -torch.log(torch.clamp(trans, min=1e-30)) * mu_p
+            mean = acc_full[0] / torch.clamp(acc_full[1], min=1e-30)
+            tau_p = torch.where(acc_full[1] > 0, mean, tau_ray)
+            cos_scat = (ray_p * sun32).sum(dim=1)
+            light = light * optics.factor(tau_p, mu0_p, mu_p, cos_scat, g1).T
         light = light * atm.light_transmittance(top_points, sun).T
         if globe.sky is not None:  # skylight on the cloud (not reddened by the Sun's path)
             up = top_points / norm(top_points)[:, None]

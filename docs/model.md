@@ -107,7 +107,11 @@ the clear background removed: r = (R − Rb)/(1 − Rb), where over the sea ice 
 (its OSI SAF concentration c) Rb = c × the ice's reflectance + (1 − c) × the sea's. From it come:
 
 - the coverage: a smooth step of *r* over 0.03–0.08;
-- the optical depth: two-stream inversion, τ = 2r/((1 − g)(1 − r)) with g = 0.85;
+- the optical depth: the τ whose reflectance, as VIIRS saw the cloud, is *r* (the table below,
+  at the Sun of the satellite's 13:30 overpass at the texel's latitude and the image's day,
+  averaged over the scan's view angles ±56° and the relative azimuth, weighted by luminance);
+  with `cloud_shading="two_stream"` (the earlier model, kept for ablations) the two-stream
+  inversion τ = 2r/((1 − g)(1 − r)), g = 0.85;
 - a colour within ±5 % of grey.
 
 Every cloud is a column with tapered top and base, standing on the day's retrieved cloud top
@@ -159,6 +163,32 @@ form: over more than a few hours convective clouds would be elsewhere or gone.
 - the clouds get the skylight (not reddened) and the sunlight through the air above them.
 
 The ground and the air under a cloud are shaded by the cloud's two-stream transmission.
+
+**Angular reflectance (`cloud_shading="table"`, the default).** The march's closed form for a
+uniform slab, μ0 ρm(τ, μ0, μ) with ρm = (1 + (1 − g)μ/μ0)/μ · (1 − e^(−τa))/a, a = 1/μ + (1 − g)/μ0,
+has no phase function: no forward peak, no glory or cloudbow, and a thin cloud that does not
+brighten at a low Sun. Each ray's cloud light is multiplied by K = I(τ̄, μ0, μ, φ)/(μ0 ρm(τ̄, μ0, μ)),
+so that a uniform slab sends what a radiative-transfer solution gives for it:
+
+- I = μ0 ρ from a table (`orbital_earth/cloud_table.npz`, built by `orbital_earth.data.cloud_table`):
+  liquid water droplets, Mie scattering by a gamma size distribution (effective radius 10 µm,
+  effective variance 0.1; water index of Hale & Querry), three wavelengths per camera channel;
+  a non-absorbing slab over a black surface solved with DISORT (PythonicDISORT, 128 streams,
+  δ-M with the Nakajima–Tanaka correction) on 27 optical depths (1/16 to 512), 19 Sun and 19
+  view zenith angles and 19 relative azimuths;
+- the single scattering in closed form from the phase function at 0.25°, the rest read
+  quadrilinearly;
+- τ̄ the column optical depth averaged over the march's steps with the light each gave (a
+  uniform slab's τ; a ray grazing a deck's tops gets the deck's, not its short path's);
+- μ0, μ and φ where the ray reaches the cloud.
+
+Checks: the reference pipeline (Mie and DISORT) against MYSTIC in the IPRT case A5 (water
+cloud, τ = 5, Sun at 50°): median 0.17 %, 95th percentile 0.53 %, worst 1.0 % (the glory).
+The table against DISORT at 2160 geometries that are not nodes of it: median 0.7 %, 95th
+percentile 4.4 %, worst 13 % (a thin cloud seen at 85°). At the same points the earlier model
+(two-stream inversion and the march's closed form, the same τ) errs by a median of 28 % (80 %
+for τ ≤ 2, 12 % for thick clouds seen from above under a high Sun). Costs ≤ 0.4 ms of a
+1920 × 1080 view on the Warp backend (within the timing noise).
 
 **Relief at a low Sun.** Inside a patch, a height field (r(τ) times 2 km, textured by the
 retrieved optical thickness on bright decks) shades the cloud tops by their slope and casts
@@ -430,7 +460,9 @@ others, other cameras.
 
 - The air and the cloud shell follow the ellipsoid through the stretch, so their heights
   carry its 0.34 % distortion (more on optical depths at the limb, see the top).
-- Independent cloud columns, one asymmetry for every cloud, no light from below; tops and
+- Independent cloud columns; every cloud of liquid droplets of 10 µm (ice clouds and other
+  sizes shaded as water), a plane-parallel slab's angular reflectance for each ray (no 3-D
+  sides at a grazing view); no light from below; tops and
   thicknesses smoothed over 5 km (global maps at ~10 km); tops capped at 12 km by the data;
   the cirrus are the veil at 10 km. The imagery is geolocated on the ground: a high cloud seen
   off-nadir is displaced by its height × tan(view angle) (up to ~20 km), not corrected.

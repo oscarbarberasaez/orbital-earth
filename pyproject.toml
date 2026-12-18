@@ -24,6 +24,8 @@ classifiers = [
 data = ["scipy>=1.10", "sgp4>=2.20", "eccodes>=2.30", "h5py>=3.8"]
 # the warp backend of the renderer (EarthRenderer(backend="warp"), orbital_earth.fast)
 fast = ["warp-lang>=1.19"]
+# rebuilding the clouds' reflectance table (orbital_earth/data/cloud_table.py; shipped built)
+table = ["miepython>=3.0", "PythonicDISORT>=2.0"]
 
 [project.urls]
 Homepage = "https://github.com/oscarbarberasaez/orbital-earth"

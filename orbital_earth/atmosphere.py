@@ -167,6 +167,11 @@ class Atmosphere:
         self.water = config.get("water", {"max_red": 0.035, "blue_over_red": 1.2})
         # clouds are nearly grey: their colour is kept within +-cloud_tint of the luminance
         self.cloud_tint = float(config.get("cloud_tint", 0.05))
+        # the clouds' reflectance: "table" (DISORT, Mie droplets: cloud_optics) or
+        # "two_stream" (the march's closed form alone, no phase function: the model before)
+        self.cloud_shading = str(config.get("cloud_shading", "table"))
+        if self.cloud_shading not in ("table", "two_stream"):
+            raise ValueError(f"cloud_shading: 'table' or 'two_stream', not {self.cloud_shading!r}")
         self.cloud_skylight = bool(config.get("cloud_skylight", True))
         self.sky = None  # skylight on the clouds per channel (set by the globe)
         # the own-luminance ramp of the patch's cloud coverage
@@ -204,6 +209,15 @@ class Atmosphere:
         self.veil_smooth = float(config.get("cirrus_veil_smooth_texels", 10.0))
 
     # --- densities and optical depths --------------------------------------------------------
+
+    @property
+    def cloud_optics(self):
+        """The clouds' reflectance table on the device (cloud_optics), or None (two-stream)."""
+        if self.cloud_shading != "table":
+            return None
+        from .cloud_optics import cloud_optics
+
+        return cloud_optics(self.device)
 
     def mie_density(self, h):
         """Aerosol density (N,) at heights h (N,) relative to the boundary layer's at the ground:

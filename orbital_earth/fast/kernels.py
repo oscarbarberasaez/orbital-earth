@@ -32,6 +32,8 @@ PI = wp.constant(math.pi)
 PI64 = wp.constant(wp.float64(math.pi))
 MIP_BIAS = wp.constant(-1.0)
 MU_MIN = wp.constant(0.02)  # clouds.MU_MIN
+MU_MIN_VIEW = wp.constant(0.05)  # clouds.MU_MIN_VIEW
+K_MAX = wp.constant(50.0)  # cloud_optics.K_MAX
 CLOUD_SKY_ALBEDO = wp.constant(0.8)  # clouds.CLOUD_SKY_ALBEDO
 
 
@@ -224,6 +226,20 @@ class Clouds:
     mie_scattering: float
     early_exit: float  # stop marching below this transmittance (0: never, the exact march)
     skip_empty: int  # the march's steps surely without optical depth skipped (exact)
+    # the reflectance table (cloud_optics.CloudOptics; has_table 0: the two-stream shading)
+    has_table: int
+    tab_phase: wp.array(dtype=wp.vec3)  # (n,) the phase function per channel, 0.25 deg steps
+    tab_ms: wp.array(dtype=wp.vec3h)  # (nt n0 nv np,) the multiple scattering's radiance
+    tab_log2_lo: float
+    tab_inv_log2_step: float  # 1 / the log2 tau step
+    tab_tau_lo: float  # the thinnest node's tau
+    tab_x0_scale: float  # (n0 - 1) / theta0_max: theta0 (rad) to its node coordinate
+    tab_xv_scale: float  # (nv - 1) / theta_max
+    tab_inv_phase_step: float
+    tab_nt: int
+    tab_n0: int
+    tab_nv: int
+    tab_np: int
 
 
 @wp.struct
@@ -1364,6 +1380,8 @@ def cloud_march(geo: Geo, l1: Light, l2: Light, two: int, cl: Clouds, pt: Patch,
     trans = float(1.0)
     entered = float(0.0)
     has_entered = bool(False)
+    acc1 = wp.vec2(0.0)
+    acc2 = wp.vec2(0.0)
     for i in range(cl.steps + 1):
         if trans < cl.early_exit:
             break
@@ -1372,18 +1390,20 @@ def cloud_march(geo: Geo, l1: Light, l2: Light, two: int, cl: Clouds, pt: Patch,
         if i == cl.steps:  # the tail
             d = start + float(cl.steps) * ds
             dsi = (1.0 - jit) * ds
-        light1, light2, trans, has_entered, entered = march_step(
+        light1, light2, trans, has_entered, entered, acc1, acc2 = march_step(
             geo, l1, l2, two, cl, pt, ray, origin, b, q, d, dsi, light1, light2, trans,
-            has_entered, entered)  # fmt: skip
-    return light1, light2, trans, has_entered, entered
+            has_entered, entered, acc1, acc2)  # fmt: skip
+    return light1, light2, trans, has_entered, entered, acc1, acc2
 
 
 @wp.func
 def march_step(geo: Geo, l1: Light, l2: Light, two: int, cl: Clouds, pt: Patch, ray: wp.vec3,
                origin: wp.vec3, b: float, q: float, d: float, dsi: float, light1: wp.vec3,
-               light2: wp.vec3, trans: float, has_entered: bool, entered: float):  # fmt: skip
+               light2: wp.vec3, trans: float, has_entered: bool, entered: float, acc1: wp.vec2,
+               acc2: wp.vec2):  # fmt: skip
     """clouds._step: the stretch [d - dsi, d] of the ray (from the medium at d), added to the
-    march's light of each source, transmittance and entry."""
+    march's light of each source, transmittance and entry, and to the sums of each source's
+    light-weighted column optical depth (acc: sum w tau_column, sum w)."""
     sun1 = wp.vec3(l1.sun)
     sun2 = wp.vec3(l2.sun)
     whole = 1.0 - cl.low / 2.0 - cl.high / 2.0
@@ -1411,7 +1431,7 @@ def march_step(geo: Geo, l1: Light, l2: Light, two: int, cl: Clouds, pt: Patch, 
         if cl.skip_empty != 0 and thick > 0.0:
             hs_p = h + dsi * down / thick
             if (h < 0.0 and hs_p < 0.0) or (h > 1.0 and hs_p > 1.0) or s_cov <= 0.0:
-                return light1, light2, trans, has_entered, entered
+                return light1, light2, trans, has_entered, entered, acc1, acc2
     else:
         cover = grid_bilinear(cl.coverage, lat, lon)
         no_cover = cover * (1.0 + wp.max(cl.amplitude, 0.0)) < cl.edge * 0.9999
@@ -1427,10 +1447,10 @@ def march_step(geo: Geo, l1: Light, l2: Light, two: int, cl: Clouds, pt: Patch, 
             thick_p = c4[3] * cl.height_scale
             h_p = (z - (top_p - thick_p)) / thick_p
             if cl.skip_empty != 0 and no_cover and s_p <= 0.0:
-                return light1, light2, trans, has_entered, entered
+                return light1, light2, trans, has_entered, entered, acc1, acc2
         else:
             if cl.skip_empty != 0 and no_cover:
-                return light1, light2, trans, has_entered, entered
+                return light1, light2, trans, has_entered, entered, acc1, acc2
         thick = grid_bilinear(cl.thick, lat, lon) * cl.height_scale
         top = grid_bilinear(cl.top, lat, lon) * cl.height_scale
         h0 = (z - (top - thick)) / thick
@@ -1440,7 +1460,7 @@ def march_step(geo: Geo, l1: Light, l2: Light, two: int, cl: Clouds, pt: Patch, 
             if cl.amplitude > 0.0:
                 slack = 0.1 + 1.0e-3
             if (h0 < -slack and hs0 < -slack) or (h0 > 1.0 + slack and hs0 > 1.0 + slack):
-                return light1, light2, trans, has_entered, entered
+                return light1, light2, trans, has_entered, entered, acc1, acc2
         tau = grid_bilinear(cl.tau, lat, lon)
         n = float(0.0)
         if cl.amplitude > 0.0 and cl.n_scales > 0:
@@ -1480,6 +1500,11 @@ def march_step(geo: Geo, l1: Light, l2: Light, two: int, cl: Clouds, pt: Patch, 
         w2 = step_weight(sun2, normal, down, muv, sig, tau_seg, tau_start, dsi, g1, trans)
     out1 = light1
     out2 = light2
+    col = tau * s_cov  # the column's optical depth
+    out_a1 = acc1 + wp.vec2(w1 * col, w1)
+    out_a2 = acc2
+    if two != 0:
+        out_a2 = acc2 + wp.vec2(w2 * col, w2)
     if w1 > 1.0e-6 or w2 > 1.0e-6:  # (skip 8-tap trilinear colour read when weight is negligible)
         fine = wp.vec3(0.0)
         if w_p != 0.0:
@@ -1498,7 +1523,7 @@ def march_step(geo: Geo, l1: Light, l2: Light, two: int, cl: Clouds, pt: Patch, 
     if not has_entered and after < 0.9:
         now_entered = True
         where = d
-    return out1, out2, after, now_entered, where
+    return out1, out2, after, now_entered, where, out_a1, out_a2
 
 
 @wp.func
@@ -1544,6 +1569,66 @@ def relief_factor(geo: Geo, lt: Light, air: Air, pt: Patch, p: wp.vec3d, mu0: fl
     factor = (lit * (1.0 - kd) * wp.max(cos_n, 0.0) + kd * mu) / mu
     factor = wp.min(factor, air.relief_max)
     return 1.0 + w * (factor - 1.0)
+
+
+@wp.func
+def one_minus_exp(x: float):
+    """1 - exp(-x), accurate for small x (torch.expm1's role)."""
+    if x < 1.0e-3:
+        return x * (1.0 - x * (0.5 - x / 6.0))
+    return 1.0 - wp.exp(-x)
+
+
+@wp.func
+def table_cell(x: float, n: int):
+    """The cell and fraction of a table coordinate x on n nodes (clamped)."""
+    xc = wp.clamp(x, 0.0, float(n - 1))
+    i = wp.min(int(xc), n - 2)
+    return i, xc - float(i)
+
+
+@wp.func
+def cloud_factor(cl: Clouds, tau_in: float, mu0_in: float, mu_in: float, cos_s: float):
+    """cloud_optics.CloudOptics.factor: the table's radiance over the march's closed form for a
+    uniform slab, per channel."""
+    mu0 = wp.clamp(mu0_in, MU_MIN, 1.0)
+    mu = wp.clamp(mu_in, MU_MIN_VIEW, 1.0)
+    tau = wp.max(tau_in, 1.0e-6)
+    # the single scattering, closed form
+    k, w = table_cell(wp.acos(wp.clamp(cos_s, -1.0, 1.0)) * cl.tab_inv_phase_step,
+                      cl.tab_phase.shape[0])  # fmt: skip
+    p = cl.tab_phase[k] + w * (cl.tab_phase[k + 1] - cl.tab_phase[k])
+    single = p * (mu0 * one_minus_exp(tau * (1.0 / mu0 + 1.0 / mu)) / (4.0 * (mu0 + mu)))
+    # the rest, quadrilinear
+    s0 = wp.sqrt(wp.max(1.0 - mu0 * mu0, 0.0))
+    sv = wp.sqrt(wp.max(1.0 - mu * mu, 0.0))
+    cos_phi = wp.clamp((cos_s + mu0 * mu) / wp.max(s0 * sv, 1.0e-6), -1.0, 1.0)
+    it, ft = table_cell((wp.log2(tau) - cl.tab_log2_lo) * cl.tab_inv_log2_step, cl.tab_nt)
+    i0, f0 = table_cell(wp.acos(mu0) * cl.tab_x0_scale, cl.tab_n0)
+    iv, fv = table_cell(wp.acos(mu) * cl.tab_xv_scale, cl.tab_nv)
+    ip, fp = table_cell(wp.acos(cos_phi) / PI * float(cl.tab_np - 1), cl.tab_np)
+    sp = 1
+    sv_ = cl.tab_np
+    s0_ = cl.tab_nv * sv_
+    st = cl.tab_n0 * s0_
+    base = it * st + i0 * s0_ + iv * sv_ + ip * sp
+    ms = wp.vec3(0.0)
+    for c in range(16):
+        bt = c & 1
+        b0 = (c >> 1) & 1
+        bv = (c >> 2) & 1
+        bp = (c >> 3) & 1
+        wt = wp.where(bt == 1, ft, 1.0 - ft) * wp.where(b0 == 1, f0, 1.0 - f0)
+        wt = wt * wp.where(bv == 1, fv, 1.0 - fv) * wp.where(bp == 1, fp, 1.0 - fp)
+        ms = ms + wt * wp.vec3(cl.tab_ms[base + bt * st + b0 * s0_ + bv * sv_ + bp * sp])
+    thin = wp.min(tau / cl.tab_tau_lo, 1.0)  # below the thinnest node
+    radiance = single + ms * thin
+    g1 = cl.g1
+    a = 1.0 / mu + g1 / mu0
+    closed = mu0 * (1.0 + g1 * mu / mu0) / mu * one_minus_exp(tau * a) / a
+    out = radiance / closed
+    return wp.vec3(wp.clamp(out[0], 0.0, K_MAX), wp.clamp(out[1], 0.0, K_MAX),
+                   wp.clamp(out[2], 0.0, K_MAX))  # fmt: skip
 
 
 @wp.func
@@ -1597,7 +1682,8 @@ def ground_shadow(geo: Geo, lt: Light, cl: Clouds, pt: Patch, air: Air, p: wp.ve
 @wp.func
 def shade(geo: Geo, lt: Light, air: Air, surf: Surface, cl: Clouds, pt: Patch, ray: wp.vec3d,
           ground: bool, d_ground: wp.float64, reach: bool, d0: wp.float64, root_t: wp.float64,
-          march: wp.vec3, trans: float, has_entered: bool, entered: float, emit: int):  # fmt: skip
+          march: wp.vec3, trans: float, has_entered: bool, entered: float, acc: wp.vec2,
+          emit: int):  # fmt: skip
     """clouds.radiance of one ray lit by one light, given the ray's geometry and its cloud march
     in that light: the ground and its surface, the night lights (`emit`: drawn in this ray's
     call), the clouds, the air, the solar disc, the airglow and the cirrus veil."""
@@ -1664,6 +1750,17 @@ def shade(geo: Geo, lt: Light, air: Air, surf: Surface, cl: Clouds, pt: Patch, r
         if has_entered:
             reach_d = wp.float64(entered)
         top_point = origin + reach_d * ray
+        if cl.has_table != 0 and not unlit:  # the slab's angular factor (cloud_optics)
+            up32 = wp.vec3(top_point / wp.length(top_point))
+            ray32 = wp.vec3(ray)
+            sun32 = wp.vec3(lt.sun / wp.length(lt.sun))
+            mu_v = wp.clamp(wp.abs(wp.dot(ray32, up32)), MU_MIN_VIEW, 1.0)
+            # the column optical depth weighted by the light the march gathered
+            tau_e = -wp.log(wp.max(trans, 1.0e-30)) * mu_v
+            if acc[1] > 0.0:
+                tau_e = acc[0] / acc[1]
+            factor_t = cloud_factor(cl, tau_e, wp.dot(up32, sun32), mu_v, wp.dot(ray32, sun32))
+            cloud_light = wp.cw_mul(cloud_light, factor_t)
         cloud_light = wp.cw_mul(cloud_light, light_transmittance(air, top_point, lt.sun))
         if cl.has_sky != 0:  # the skylight on the cloud
             up = top_point / wp.length(top_point)
@@ -1740,6 +1837,8 @@ def trace(geo: Geo, l1: Light, l2: Light, two: int, air: Air, surf: Surface, cl:
     trans = float(1.0)
     has_entered = bool(False)
     entered = float(0.0)
+    acc1 = wp.vec2(0.0)
+    acc2 = wp.vec2(0.0)
     if reach:
         d1 = -b + root_t
         if ground:
@@ -1747,13 +1846,13 @@ def trace(geo: Geo, l1: Light, l2: Light, two: int, air: Air, surf: Surface, cl:
         if occupied(geo, cl, pt, ray, d0, d1):
             start, stop = shell(geo, cl, pt, ray, d0, d1)
             ds = wp.float32((stop - start) / wp.float64(cl.steps))
-            light1, light2, trans, has_entered, entered = cloud_march(
+            light1, light2, trans, has_entered, entered, acc1, acc2 = cloud_march(
                 geo, l1, l2, two, cl, pt, ray, start, ds, jit)  # fmt: skip
     value = shade(geo, l1, air, surf, cl, pt, ray, ground, d_ground, reach, d0, root_t, light1,
-                  trans, has_entered, entered, emit)  # fmt: skip
+                  trans, has_entered, entered, acc1, emit)  # fmt: skip
     if two != 0:
         value = value + shade(geo, l2, air, surf, cl, pt, ray, ground, d_ground, reach, d0,
-                              root_t, light2, trans, has_entered, entered, 0)  # fmt: skip
+                              root_t, light2, trans, has_entered, entered, acc2, 0)  # fmt: skip
     return value
 
 

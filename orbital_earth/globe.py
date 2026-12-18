@@ -139,12 +139,14 @@ class Globe:
     builder's tops.npy, already filled and smoothed). `thick`: the clouds' geometric thickness
     (m), a map as `top` (default: `thickness_m` everywhere). Volume settings (dict, defaults
     below) and the atmosphere's cloud tint set the clouds' optical depth and colour as in the
-    patch: tau = 2 r / ((1 - g) (1 - r)) from the own luminance r, colour C with
-    C (1 - exp(-(2 - g) tau)) = r."""
+    patch (own_tau_colour): the tau whose reflectance as the satellite saw it is the own
+    luminance r, and its colour factor. `day`: the image's date (ISO), for the satellite's
+    Sun (None: an equinox)."""
 
     def __init__(self, ground, own, alpha, top, atm, config=None, cloud_scale=1.0,
-                 dtype=torch.float32, thick=None, top_filled=False):  # fmt: skip
+                 dtype=torch.float32, thick=None, top_filled=False, day=None):  # fmt: skip
         config = dict(config or {})
+        self.day = day  # the image's date (ISO): the Sun VIIRS saw the clouds with
         device = own.device
         self.ground = ground
         self.height_scale = float(config.get("height_scale", 1.0))
@@ -254,9 +256,8 @@ class Globe:
             lum = torch.clamp(part @ luma, min=1e-4)[:, None]
             tint = torch.clamp(part / lum, 1 - atm.cloud_tint, 1 + atm.cloud_tint)
             r = torch.clamp(lum, 0.02, 0.9)
-            tau = 2 * r / ((1 - g) * (1 - r))
-            white = r / (1 - torch.exp(-(2 - g) * tau))
             n = len(part) // width
+            tau, white = own_tau_colour(atm, r, g, rows_lat(r0, n, height, width), self.day)
             colour[r0 : r0 + n] = texel_store((torch.clamp(white * tint, max=1.0) / scale)
                                               .reshape(n, width, 3), dtype)  # fmt: skip
             tau_map[r0 : r0 + n] = tau.reshape(n, width).to(tau_map.dtype)
@@ -316,6 +317,30 @@ class Globe:
 
 
 MS_ALBEDO_COLUMNS = 960  # the cells of the ground albedo map: 0.375 deg (~40 km)
+
+
+def rows_lat(r0, n, height, width, lat_max=math.pi / 2, step=None):
+    """Geodetic latitude (rad, float32, one per texel: (n * width, 1)) of rows r0 .. r0 + n of
+    an equirectangular grid of `height` rows from `lat_max` (`step` rad per row; default the
+    whole globe's)."""
+    step = math.pi / height if step is None else step
+    lat = lat_max - (torch.arange(r0, r0 + n, dtype=torch.float32) + 0.5) * step
+    return lat.repeat_interleave(width)[:, None]
+
+
+def own_tau_colour(atm, r, g, lat, day):
+    """The clouds' optical depth and colour factor (both (N, 1), float32) from own luminances r
+    (N, 1, clamped) at geodetic latitudes `lat` ((N, 1), rad, any device) on `day`: with the
+    reflectance table (cloud_optics), the tau whose reflectance as VIIRS saw it is r and C =
+    r / that (<= 1); two-stream, tau = 2 r / ((1 - g)(1 - r)) and C with C (1 - exp(-(2 - g)
+    tau)) = r."""
+    table = atm.cloud_optics
+    if table is None:
+        tau = 2 * r / ((1 - g) * (1 - r))
+        return tau, r / (1 - torch.exp(-(2 - g) * tau))
+    from .cloud_optics import viirs_mu0
+
+    return table.own_tau(r, viirs_mu0(lat.to(r.device), day))
 
 
 def ms_albedo_map(ground, own, level):
@@ -423,7 +448,8 @@ def load_globe(folder, atm, config=None, dtype=torch.float16, reduce=1):
             thick = torch.as_tensor(np.load(folder / "thick.npy").astype(np.float32),
                                     device=device)  # fmt: skip
     globe = Globe(ground, own, alpha, top, atm, config, dtype=dtype, thick=thick,
-                  top_filled=torch.is_tensor(top) and reduce > 1)  # filled and smoothed
+                  top_filled=torch.is_tensor(top) and reduce > 1,  # filled and smoothed
+                  day=meta.get("day"))  # fmt: skip
     globe.meta = meta
     if (folder / "lights.png").exists():  # city lights (orbital_earth.data.lights)
         globe._lights_file = (folder / "lights.png", device, dtype, reduce)
