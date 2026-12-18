@@ -31,9 +31,22 @@ from .patch import patch_from_arrays
 
 VEIL_RING_BLOCKS = 2  # blocks around a patch whose cirrus orients its veil (_veil_wide)
 # the threads reading blocks for a patch assembled in the background (`patch_for(background=
-# True)`, a prefetch): fewer than for a patch a frame waits for (8): each takes the
-# interpreter's lock back after each member it inflates, and the frames' thread waits as often
-BACKGROUND_READERS = 4
+# True)`, a prefetch), in a pool of their own. Each takes the interpreter's lock back after each
+# member it inflates, and the frames' thread waits as often (a few ms more a frame while a patch
+# is assembled), but too few and a fast sequence outruns its prefetch. A 1080p orbit video at
+# 3 s a frame (a patch every ~60 frames, RTX 5080), in frames/s with 4 / 8 / 16 readers: from a
+# local disk on Windows 54.5 / 57 / 55, on Linux 53-55 / 56.5 / 51-54; from WSL's files on
+# Windows (\\wsl.localhost, each read a round trip to the VM), with its page cache emptied,
+# 35-39 / 48-49 / 53. A product read over a network path (`_remote`) gets the remote count.
+BACKGROUND_READERS = 8
+BACKGROUND_READERS_REMOTE = 16
+
+
+def _remote(folder):
+    """Whether `folder` is a network path (\\\\server\\share, as \\\\wsl.localhost\\... is on
+    Windows): its reads wait on round trips more than on the interpreter's lock."""
+    s = str(folder)
+    return s.startswith(("\\\\", "//"))
 
 
 def load_npz(path, names=None):
@@ -111,7 +124,9 @@ class TiledLayer:
         self.lock = threading.Lock()
         self.globe_lock = threading.Lock()
         self.pool = ThreadPoolExecutor(8)  # zlib and NumPy release the interpreter's lock
-        self.background_pool = None  # BACKGROUND_READERS threads, made when first used
+        self.background_pool = None  # background_readers threads, made when first used
+        self.background_readers = (BACKGROUND_READERS_REMOTE if _remote(self.folder)
+                                   else BACKGROUND_READERS)  # fmt: skip
         # the patches' fading into the global layer (_core.patch_weight), set by the renderer:
         # the global layer's texel (m) and the width of the fade around the focus (deg)
         self.fade_m = None
@@ -191,7 +206,7 @@ class TiledLayer:
         if not background:
             return self.pool
         if self.background_pool is None:
-            self.background_pool = ThreadPoolExecutor(BACKGROUND_READERS)
+            self.background_pool = ThreadPoolExecutor(self.background_readers)
         return self.background_pool
 
     def blocks_on(self, r0, r1, c0, c1, device, background=False):
@@ -387,8 +402,8 @@ class TiledLayer:
 
     def patch_for(self, lat_min, lat_max, lon_min, lon_max, background=False):
         """The patch of the blocks covering the box (deg), its clouds moved by the wind.
-        `background`: made while frames are rendered (a prefetch): its blocks read by fewer
-        threads (BACKGROUND_READERS)."""
+        `background`: made while frames are rendered (a prefetch): its blocks read by a pool
+        of its own (`background_readers` threads)."""
         device = self.atm.device
         r0, r1, c0, c1 = self.block_range(lat_min, lat_max, lon_min, lon_max)
         meta = {"deg_per_px": self.deg,

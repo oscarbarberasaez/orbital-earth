@@ -601,6 +601,16 @@ def test_npz_files_read_as_numpy_reads_them(tmp_path):
                 assert g.flags.writeable and np.array_equal(g, v) and g.tobytes() == v.tobytes()
 
 
+def test_a_product_on_a_network_path_is_prefetched_by_more_readers():
+    from orbital_earth.tiled import BACKGROUND_READERS, BACKGROUND_READERS_REMOTE, _remote
+
+    assert BACKGROUND_READERS_REMOTE > BACKGROUND_READERS
+    for remote in (r"\\wsl.localhost\Ubuntu-24.04\home\me\tiles", "//server/share/tiles"):
+        assert _remote(remote)
+    for local in (r"C:\Users\me\tiles", "/home/me/tiles", "tiles", "~/tiles"):
+        assert not _remote(local)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA GPU")
 def test_graphed_loops_match_direct_calls_and_reuse_their_graphs(monkeypatch):
     from orbital_earth import _core
