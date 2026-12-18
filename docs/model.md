@@ -302,7 +302,11 @@ geopotential heights), iterated so that each cloud is traced back to its own pas
 (`data.advect`, `data.winds`). A cloud system moves as one: the steering heights are smoothed
 over 100 km and the winds over 2° (with each texel's own height the texture tore where low and
 high clouds lie side by side, and over hours the wind's small-scale shear drew it into threads,
-which real clouds outlive by regenerating). The clear surface does not move.
+which real clouds outlive by regenerating). The clear surface does not move. The mean wind of
+the 45 hPa below the top (three slices in pressure, the standard atmosphere's heights), as
+Velden & Bedka's layer, was tried on 2026-12-19 and left out: on the same product
+(globe-2026-09-22-v9) it erred by 8.88 km smoothed and 5.50 km raw (`validation/advection.py`)
+against the single height's 8.63 and 5.41 km.
 
 Check (independent review), NOAA-21 moved to the times NOAA-20 saw the same clouds (44–56 min
 later or earlier), in 339 tiles of ~250 km in six regions (tropics, mid-latitudes, the southern
