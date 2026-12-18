@@ -164,9 +164,9 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
 
   | k (τ at 550 nm) | mean error, albedo 0 / 0.05 / 0.15 | worst |
   |---|---|---|
-  | 0.25 (0.032) | +1.6 / −0.9 / −3.0 % | 5.5 % |
-  | 1 (0.127) | −3.2 / −3.2 / −3.8 % | 18.7 % |
-  | 2.5 (0.32) | −10.4 / −7.5 / −5.7 % | 28.8 % |
+  | 0.25 (0.032) | +1.5 / −0.9 / −3.0 % | 5.8 % |
+  | 1 (0.127) | −3.2 / −3.2 / −3.8 % | 18.9 % |
+  | 2.5 (0.32) | −10.5 / −7.5 / −5.7 % | 29.2 % |
 
   So a clean day (τ ≈ 0.03) is as close as the profile's, and a hazy one (τ ≈ 0.3) comes out
   up to ~7 % darker than the profile's error over a dark sea (the multiple scattering of the
@@ -229,7 +229,7 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
     atmosphere seen from 420 km (written independently; Sun at 30° and 60°, views at 0–65°
     in three azimuths, ground albedo 0, 0.05 and 0.15; the generator is
     `validation/_mc_shell.py`, its results `tests/data/mc_toa.json`): the top-of-atmosphere
-    radiance errs by −3.2 to −3.8 % on average whatever the albedo (3.2 to 3.9 % in absolute
+    radiance errs by −3.2 to −3.8 % on average whatever the albedo (3.3 to 3.9 % in absolute
     value; 19 % at worst: red, a view at 65° with a Sun at 60° behind it;
     `validation/atmosphere_mc.py`; with the Henyey–Greenstein aerosol before 2026-12-18, −2.9
     to −3.5 % and 18 %). Without the scaling the error grew over a black ground
