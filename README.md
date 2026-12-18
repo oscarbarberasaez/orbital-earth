@@ -185,7 +185,7 @@ views = [...]                                   # (camera, when) along a traject
 for i, (camera, when) in enumerate(views):
     if i + 8 < len(views):
         renderer.prefetch(*views[i + 8])        # the patch 8 frames ahead, assembled in a thread
-    radiance = renderer.render(camera, when, scale=0.5)   # rays at half resolution: ~2.5 x faster
+    radiance = renderer.render(camera, when, scale=0.5)   # rays at half resolution: ~3 x faster
 ```
 
 `scale` renders the view with scale² of the rays and resamples it up: the sources are no

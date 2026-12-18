@@ -519,7 +519,7 @@ straightforward computation):
   resolution (the tiled product, 1080p from 420 km, `validation/half_resolution.py`): 0.75,
   0.3–0.9 % of luminance per pixel on average (0.07–0.2 % over 4 × 4 blocks); 0.5, 0.6–1.6 %
   (0.2–0.4 %), the oblique view and the night the most; at the limb's sharp edge 2.4 % and
-  3.8 %. 1.5 × faster at 0.75 and 2.5 × at 0.5 (RTX 5080), less than the ray counts' 1.8 ×
+  3.8 %. 1.7 × faster at 0.75 and 3.2 × at 0.5 (RTX 5080), less than the ray counts' 1.8 ×
   and 4 ×.
 - **GPU memory** (`memory.plan`): within a budget, 16-bit textures; else 8-bit sRGB ones (the
   source images' own coding; mip levels requantised: luminance within 0.5 %, 0.03 % on
