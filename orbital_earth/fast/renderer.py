@@ -253,6 +253,17 @@ class FastRenderer:
         if value not in ("exact", "realtime"):
             raise ValueError('quality: "exact" or "realtime"')
         self._quality = value
+        patch = getattr(self, "patch", None)
+        if patch is not None and patch.on != 0:
+            patch.has_top_max = self._use_top_max()
+
+    def _use_top_max(self):
+        """The patch's coarse bound of its cloud tops (`_top_max`) bounds the shell's span in
+        "realtime" only: in "exact" the shell takes the tops themselves, as PyTorch does. The
+        bound lifts the shell's ceiling in a square around each high top, lengthening the
+        march's steps there: a different quadrature, up to ~1 % a pixel (p99 3.9e-3 against
+        PyTorch on the tiled product, 6e-4 without it)."""
+        return int(self._quality == "realtime" and getattr(self, "_patch_top_max", False))
 
     # --- parameters ----------------------------------------------------------------------------
 
@@ -484,8 +495,9 @@ class FastRenderer:
         p.has_max = int(cover_max is not None)
         p.cover_max = self._array(cover_max if p.has_max else stub_h, keep=keep)
         top_max = _top_max(patch)
-        p.has_top_max = int(top_max is not None)
-        p.top_max = self._array(top_max if p.has_top_max else stub_h, keep=keep)
+        self._patch_top_max = top_max is not None
+        p.has_top_max = self._use_top_max()
+        p.top_max = self._array(top_max if top_max is not None else stub_h, keep=keep)
         clouds4 = torch.stack([patch.cover, patch.tau, patch.top, patch.thick], dim=-1)
         p.clouds4 = self._array(clouds4, dtype=self.wp.vec4h, keep=keep)
         p.tau = self._array(patch.tau, keep=keep)

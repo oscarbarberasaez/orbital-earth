@@ -189,7 +189,8 @@ def run_tiled(globe, tiles):
     from orbital_earth.fast import FastRenderer
 
     t0 = time.time()
-    r = EarthRenderer(globe, tiles=tiles, texture_bits=16, globe_reduce=1)
+    # tiled_px fixed: chosen from the free memory, the patch's box would follow the load
+    r = EarthRenderer(globe, tiles=tiles, texture_bits=16, globe_reduce=1, tiled_px=4096)
     f = FastRenderer(r, jitter="exact")
     print(f"tiled product loaded ({time.time() - t0:.0f} s)", flush=True)
     res = {}

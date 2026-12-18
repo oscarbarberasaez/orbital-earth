@@ -15,7 +15,8 @@ import torch
 from orbital_earth import EarthRenderer
 from orbital_earth._core import drop_cuda_graphs
 
-REFERENCE_RENDERER = {"texture_bits": 16, "globe_reduce": 1}
+# the tiled patch's side fixed: chosen from the free memory, it would follow the machine's load
+REFERENCE_RENDERER = {"texture_bits": 16, "globe_reduce": 1, "tiled_px": 4096}
 REFERENCE_CHUNK = 1920 * 1080
 
 

@@ -87,7 +87,8 @@ def main():
     if not a.globe or not a.tiles:
         p.error("--globe and --tiles (or $ORBITAL_EARTH_GLOBE and $ORBITAL_EARTH_TILES)")
     t0 = time.time()
-    r = EarthRenderer(a.globe, tiles=a.tiles, texture_bits=16, globe_reduce=1)
+    # tiled_px fixed: chosen from the free memory, the patch's box would follow the load
+    r = EarthRenderer(a.globe, tiles=a.tiles, texture_bits=16, globe_reduce=1, tiled_px=4096)
     numbers, checks = {"views": {}}, {}
     for name, (cam, when) in views().items():
         full = r.render(cam, when)

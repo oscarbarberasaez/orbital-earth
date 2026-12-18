@@ -278,6 +278,28 @@ def test_the_pixels_left_out_and_filled_later_are_the_renders_to_the_bit(kind, d
         assert not fill(need) and not out[need].any()
 
 
+@pytest.mark.parametrize("device", WARP_DEVICES)
+def test_warp_matches_torch_through_a_tiled_patch(tmp_path, device):
+    # the exact tier through a patch whose tops step from 2 to 11 km: the shell's span below the
+    # tops near each ray, as PyTorch takes it. A coarse bound of the patch's tops (its 8 x 8
+    # max, dilated) once lifted the shell around each high top in the exact tier too: the
+    # march's steps longer there, ~1 % a pixel off PyTorch on the real tiled product
+    box = (9.0, 18.0, 9.0, 18.0)
+    cam = Camera.over(11.0, -2.0, 420e3, 11.0, 12.0, 64, 40, 50.0)
+    frames = []
+    for backend, kwargs in (("torch", {}), ("warp", {"jitter": "exact"})):
+        (tmp_path / backend).mkdir()
+        r = _with_tiles(_renderer(device, backend, **kwargs), _tiled_product(tmp_path / backend))
+        r._tiled_need = lambda view, camera: (10.0, 12.0, 10.0, 12.0)
+        r.patch, r.tiled_box = r._assemble(box), box
+        frames.append(r.render(cam, WHEN, sun=SUN, as_tensor=True).double().cpu())
+    a, b = frames
+    scale = float(a.max())
+    assert scale > 0
+    assert float((a - b).abs().max()) < 2e-3 * scale
+    assert float((a - b).abs().mean()) < 1e-4 * scale
+
+
 @pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("backend", ["torch", "warp", "realtime"])
 def test_the_frame_does_not_depend_on_the_patch_box(tmp_path, backend, device):
