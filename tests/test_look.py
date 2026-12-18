@@ -521,17 +521,36 @@ def _hdr_scenes(rng, h, w):
 
 
 def _devices():
+    import importlib.util
+
     import torch
 
-    return ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+    # "cpu-warp": the CPU with orbital_earth.fast.look's Warp kernels (Warp's CPU backend; the
+    # look takes them on CUDA only), for the CI without a GPU
+    warp = importlib.util.find_spec("warp") is not None
+    return (["cpu"] + (["cpu-warp"] if warp else [])
+            + (["cuda"] if torch.cuda.is_available() else []))  # fmt: skip
+
+
+def _on(device, monkeypatch):
+    """The torch device of `device` (see _devices), the look's Warp kernels taken on the CPU
+    for "cpu-warp"."""
+    if device != "cpu-warp":
+        return device
+    from orbital_earth import _look_torch
+    from orbital_earth.fast import look
+
+    monkeypatch.setattr(_look_torch, "_fast_look", lambda dev: look)
+    return "cpu"
 
 
 @pytest.mark.parametrize("device", _devices())
-def test_the_fast_tensor_look_matches_its_first_implementation(device):
+def test_the_fast_tensor_look_matches_its_first_implementation(device, monkeypatch):
     import torch
 
     from orbital_earth import _look_torch
 
+    device = _on(device, monkeypatch)
     rng = np.random.default_rng(7)
     for h, w in ((120, 216), (37, 53), (3, 4), (1, 9)):
         for name, image in _hdr_scenes(rng, h, w).items():
@@ -548,11 +567,12 @@ def test_the_fast_tensor_look_matches_its_first_implementation(device):
 
 
 @pytest.mark.parametrize("device", _devices())
-def test_the_fast_metering_gives_the_same_whites(device):
+def test_the_fast_metering_gives_the_same_whites(device, monkeypatch):
     import torch
 
     from orbital_earth import _look_torch
 
+    device = _on(device, monkeypatch)
     rng = np.random.default_rng(11)
     for name, image in _hdr_scenes(rng, 96, 160).items():
         rad = torch.from_numpy(image).to(device)

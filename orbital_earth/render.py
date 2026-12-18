@@ -111,11 +111,12 @@ GRAPHS_GB = 1.2  # what they hold (measured: ~1.1 GB)
 TILED_MARGIN_BLOCKS = 1  # blocks of a tiled patch around the box it is used in
 
 
-def _warp_unavailable(device):
-    """Why the warp backend cannot run on `device` (None: it can)."""
+def _warp_unavailable(device, backend="auto"):
+    """Why the warp backend cannot run on `device` (None: it can). Asked for by name
+    (`backend` "warp") it also runs on the CPU (Warp's CPU backend: slow, for the tests)."""
     import importlib.util
 
-    if device.type != "cuda":
+    if device.type != "cuda" and not (device.type == "cpu" and backend == "warp"):
         return f"it needs a CUDA device, not {device}"
     if importlib.util.find_spec("warp") is None:
         return "NVIDIA Warp is not installed (pip install orbital-earth[fast])"
@@ -167,7 +168,8 @@ class EarthRenderer:
 
     `backend`: what computes `render` and `environment`. "torch" (default): PyTorch, on the
     CPU or a GPU, the validated reference. "warp": one NVIDIA Warp kernel per frame on a CUDA
-    device (`orbital_earth.fast`, `pip install orbital-earth[fast]`), ~7-18 x faster, equal to
+    device (on the CPU, Warp's CPU backend: slow, for the tests; `orbital_earth.fast`,
+    `pip install orbital-earth[fast]`), ~7-18 x faster, equal to
     "torch" up to rounding (relative p99 < 1e-3) with `jitter="exact"`; its first frame
     compiles the kernel (~15 s, then cached on disk). "auto": "warp" where it can run (Warp
     importable, a CUDA device, the renderer's settings supported), else "torch"; `backend`
@@ -282,7 +284,7 @@ class EarthRenderer:
         self._seen = []  # the last views rendered: (wall time, when, camera)
         self._auto_next = None  # the instant of the next look ahead
         if backend != "torch":
-            reason = _warp_unavailable(self.device)
+            reason = _warp_unavailable(self.device, backend)
             if reason is None:
                 try:
                     from .fast import FastRenderer

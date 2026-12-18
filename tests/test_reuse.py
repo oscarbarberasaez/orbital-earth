@@ -24,6 +24,11 @@ WHEN = "2026-09-22T12:00:00Z"
 HAS_WARP = importlib.util.find_spec("warp") is not None
 needs_warp = pytest.mark.skipif(not (HAS_WARP and torch.cuda.is_available()),
                                 reason="needs warp-lang and a CUDA GPU")  # fmt: skip
+# the devices of the tests: Warp's CPU backend runs the same kernels (the CI's, without a GPU),
+# and a CUDA GPU
+WARP_DEVICES = [pytest.param("cpu", marks=pytest.mark.skipif(not HAS_WARP,
+                                                             reason="needs warp-lang")),
+                pytest.param("cuda", marks=needs_warp)]  # fmt: skip
 W, H = 192, 108  # the frames' size
 FRAMES = 40  # the sequence's frames, the first 16 the history's warm-up (not measured)
 WARM = 16
@@ -51,12 +56,13 @@ def _globe(atm, height=1800, width=3600):
 _PARTS = {}
 
 
-def _renderer(reuse="none", reanchor="spread", quality="realtime"):
-    """A warp renderer of the synthetic globe (the parts loaded once)."""
-    if "globe" not in _PARTS:
-        atm = Atmosphere({"multiple_scattering": False, "steps": 8, "sun_steps": 8}, "cuda")
-        _PARTS["atm"], _PARTS["globe"] = atm, _globe(atm)
-    return EarthRenderer.from_parts(_PARTS["globe"], None, _PARTS["atm"], CameraModel(),
+def _renderer(reuse="none", reanchor="spread", quality="realtime", device="cuda"):
+    """A warp renderer of the synthetic globe on `device` (the parts loaded once)."""
+    if device not in _PARTS:
+        atm = Atmosphere({"multiple_scattering": False, "steps": 8, "sun_steps": 8}, device)
+        _PARTS[device] = {"atm": atm, "globe": _globe(atm)}
+    parts = _PARTS[device]
+    return EarthRenderer.from_parts(parts["globe"], None, parts["atm"], CameraModel(),
                                     backend="warp", quality=quality, reuse=reuse,
                                     reanchor=reanchor)  # fmt: skip
 
@@ -123,16 +129,16 @@ def _scores(frames, ref, cams):
     return out
 
 
-@pytest.fixture(scope="module")
-def smooth():
-    """The smooth sequence: the reference (8 x 8 rays a pixel), production's (2 x 2) and the
-    reuse's ("spread" and "whole") frames."""
-    if not (HAS_WARP and torch.cuda.is_available()):
-        pytest.skip("needs warp-lang and a CUDA GPU")
+@pytest.fixture(scope="module", params=WARP_DEVICES)
+def smooth(request):
+    """The smooth sequence on the device of the parameter: the reference (8 x 8 rays a pixel),
+    production's (2 x 2) and the reuse's ("spread" and "whole") frames."""
+    device = request.param
     cams = _cameras()
-    made = {"ref": _sequence(_renderer(), cams, 8), "production": _sequence(_renderer(), cams)}
+    made = {"ref": _sequence(_renderer(device=device), cams, 8),
+            "production": _sequence(_renderer(device=device), cams)}  # fmt: skip
     for reanchor in ("spread", "whole"):
-        r = _renderer("world", reanchor)
+        r = _renderer("world", reanchor, device=device)
         made[reanchor] = _sequence(r, cams)
         made[reanchor + "_reuse"] = r.reuse
     made["cams"] = cams
@@ -151,7 +157,6 @@ GAIN = {"whole": (0.5, 0.5), "spread": (0.5, 0.5)}
 CEILING = {"border": {"whole": 0.5, "spread": 0.65}, "limb": 0.9, "edge": 0.6, "space": 1.5}
 
 
-@needs_warp
 @pytest.mark.parametrize("reanchor", ["spread", "whole"])
 def test_the_reuse_beats_production_on_the_ground_and_holds_at_the_edges(smooth, reanchor):
     ref, cams = smooth["ref"], smooth["cams"]
@@ -174,7 +179,6 @@ def test_the_reuse_beats_production_on_the_ground_and_holds_at_the_edges(smooth,
     assert reuse.cuts == 0 and reuse.guarded == 0  # (a smooth move over the ground)
 
 
-@needs_warp
 @pytest.mark.parametrize("reanchor", ["spread", "whole"])
 def test_the_ground_seen_grazing_is_productions_render_to_the_bit(smooth, reanchor):
     """Under the grazing band's blend (mu < 0.20, here < 0.18 on the sphere, 7 px from the
@@ -191,45 +195,45 @@ def test_the_ground_seen_grazing_is_productions_render_to_the_bit(smooth, reanch
                              .reshape(H, W))  # fmt: skip
         earth = torch.as_tensor((hit & (((x - o) * d).sum(1) > 0)).reshape(H, W))
         core = earth & (mu < 0.18) & ~(reuse._dilate(earth, 7) & reuse._dilate(~earth, 7))
-        core = core.cuda()
+        core = core.to(smooth["production"][i].device)
         n += int(core.sum())
         assert torch.equal(smooth[reanchor][i][core], smooth["production"][i][core]), i
     assert n > 1000  # (the band in view)
 
 
-@needs_warp
 @pytest.mark.parametrize("reanchor", ["spread", "whole"])
 def test_the_reuse_repeats_to_the_bit(smooth, reanchor):
-    again = _sequence(_renderer("world", reanchor), smooth["cams"])
+    device = smooth["production"][0].device.type
+    again = _sequence(_renderer("world", reanchor, device=device), smooth["cams"])
     assert all(torch.equal(a, b) for a, b in zip(again, smooth[reanchor], strict=True))
 
 
-@needs_warp
+@pytest.mark.parametrize("device", WARP_DEVICES)
 @pytest.mark.parametrize("reanchor", ["spread", "whole"])
-def test_the_surface_guard_is_productions_render_to_the_bit(reanchor):
+def test_the_surface_guard_is_productions_render_to_the_bit(reanchor, device):
     """A view of the limb against space (under 5 % of the image on ground the reuse serves):
     production's render, to the bit, every frame."""
     cams = [Camera.over(0.0, 30.0 + 0.012 * i, 3.0e6, 0.0, 80.0 + 0.012 * i, W, H, 5.0)
             for i in range(6)]  # fmt: skip
-    r = _renderer("world", reanchor)
+    r = _renderer("world", reanchor, device=device)
     from orbital_earth.fast import reuse
 
     assert reuse.surface(reuse.camera_of(cams[0], r.stretch), W, H) < reuse.SURFACE_MIN
     got = _sequence(r, cams)
-    want = _sequence(_renderer(), cams)
+    want = _sequence(_renderer(device=device), cams)
     assert r.reuse.guarded == len(cams)
     assert all(torch.equal(a, b) for a, b in zip(got, want, strict=True))
 
 
-@needs_warp
+@pytest.mark.parametrize("device", WARP_DEVICES)
 @pytest.mark.parametrize("reanchor", ["spread", "whole"])
-def test_the_surface_guard_holds_until_the_ground_passes_its_hysteresis(reanchor):
+def test_the_surface_guard_holds_until_the_ground_passes_its_hysteresis(reanchor, device):
     """The guard's view (far above, looking toward the limb) with its look point moved: ground
     over 6.25 % of the image (no guard), under 5 % (the guard), between the two after it (the
     guard still: the hysteresis), over 6.25 % again (the guard left)."""
     from orbital_earth.fast import reuse
 
-    r = _renderer("world", reanchor)
+    r = _renderer("world", reanchor, device=device)
     looks = (67.0, 68.0, 67.65, 67.0)
     cams = [Camera.over(0.0, 30.0, 3.0e6, 0.0, look, W, H, 5.0) for look in looks]
     s = [reuse.surface(reuse.camera_of(c, r.stretch), W, H) for c in cams]
@@ -242,9 +246,9 @@ def test_the_surface_guard_holds_until_the_ground_passes_its_hysteresis(reanchor
     assert guard == [False, True, True, False], (guard, s)
 
 
-@needs_warp
+@pytest.mark.parametrize("device", WARP_DEVICES)
 @pytest.mark.parametrize("reanchor", ["spread", "whole"])
-def test_a_jump_is_productions_render_and_leaves_no_step(reanchor):
+def test_a_jump_is_productions_render_and_leaves_no_step(reanchor, device):
     """A cut (the view turned 6 deg further at frame 28, over 8 px): production's render to the
     bit at the cut ("whole") or until the new lattice is whole ("spread": 7 frames, the 8th the
     new lattice's); from the cut on, no frame's error on the ground over production's on the
@@ -255,15 +259,15 @@ def test_a_jump_is_productions_render_and_leaves_no_step(reanchor):
     cams = _cameras(jump_at=jump)
     a, b = (reuse.camera_of(c, 1.0) for c in cams[jump - 1:jump + 1])
     assert reuse.jump_px(a, b, W, H) > reuse.JUMP_PX
-    r = _renderer("world", reanchor)
+    r = _renderer("world", reanchor, device=device)
     got = _sequence(r, cams)
-    want = _sequence(_renderer(), cams)
+    want = _sequence(_renderer(device=device), cams)
     assert r.reuse.cuts == 1
     served = range(jump, jump + (7 if reanchor == "spread" else 1))
     for i in served:
         assert torch.equal(got[i], want[i]), i
     assert not torch.equal(got[served[-1] + 1], want[served[-1] + 1])  # the reuse again
-    ref = _sequence(_renderer(), cams, 8)
+    ref = _sequence(_renderer(device=device), cams, 8)
     x = _scores(got, ref, cams)["ground"][2][jump - WARM:]
     p = _scores(want, ref, cams)["ground"][2][jump - WARM:]
     print(reanchor, "ground error from the cut: reuse", np.round(x, 4), "production",
@@ -271,9 +275,9 @@ def test_a_jump_is_productions_render_and_leaves_no_step(reanchor):
     assert (x <= p * (1 + 1e-6)).all(), (x, p)
 
 
-@needs_warp
+@pytest.mark.parametrize("device", WARP_DEVICES)
 @pytest.mark.parametrize("reanchor", ["spread", "whole"])
-def test_the_lattice_drifted_from_the_pixels_stays_under_production(reanchor, monkeypatch):
+def test_the_lattice_drifted_from_the_pixels_stays_under_production(reanchor, monkeypatch, device):
     """The smooth course over 100 frames: the anchor's lattice drifts from this frame's pixel
     grid as the view's perspective changes (its deformation ~0.007 a frame here, 0.2 at ~frame
     60). The resolve's tent in this frame's pixels and a new anchor past REANCHOR_DEFORM keep
@@ -286,31 +290,31 @@ def test_the_lattice_drifted_from_the_pixels_stays_under_production(reanchor, mo
 
     n, last = 100, 30
     cams = _cameras(n=n)
-    ref = _sequence(_renderer(), cams, 8)
+    ref = _sequence(_renderer(device=device), cams, 8)
     tail = slice(n - last - WARM, n)
 
     def score(frames):
         return _scores(frames[tail], ref[tail], cams[tail])["ground"]
 
-    p = score(_sequence(_renderer(), cams))
+    p = score(_sequence(_renderer(device=device), cams))
     monkeypatch.setattr(reuse, "REANCHOR_FILL", float("inf"))
-    r = _renderer("world", reanchor)
+    r = _renderer("world", reanchor, device=device)
     x = score(_sequence(r, cams))
     # anchored for the deformation (the start's and at least one more; each one counted once)
     assert 1 <= r.reuse.deform_anchors <= r.reuse.anchors - 1, (r.reuse.deform_anchors,
                                                                 r.reuse.anchors)  # fmt: skip
     monkeypatch.setattr(reuse, "SCALED", False)
     monkeypatch.setattr(reuse, "REANCHOR_DEFORM", float("inf"))
-    old = score(_sequence(_renderer("world", reanchor), cams))
+    old = score(_sequence(_renderer("world", reanchor, device=device), cams))
     print(reanchor, "ground (err, flicker) over the last frames: production", p[:2], "reuse", x[:2],
           "drift unchecked", old[:2])  # fmt: skip
     assert x[0] < p[0] and x[1] < p[1], (x[:2], p[:2])
     assert old[0] > p[0], (old[:2], p[:2])
 
 
-@needs_warp
+@pytest.mark.parametrize("device", WARP_DEVICES)
 @pytest.mark.parametrize("reanchor", ["spread", "whole"])
-def test_a_camera_rolling_about_its_axis_keeps_the_lattice_sharp(reanchor, monkeypatch):
+def test_a_camera_rolling_about_its_axis_keeps_the_lattice_sharp(reanchor, monkeypatch, device):
     """The camera of the smooth course held still and rolled about its optical axis, 0.3 deg a
     frame over 100 frames (30 deg): the lattice turns in this frame's pixels without deforming
     (no anchor for it, no cut), and the resolve's tent, carried by J^-1, turns with it: the
@@ -330,14 +334,14 @@ def test_a_camera_rolling_about_its_axis_keeps_the_lattice_sharp(reanchor, monke
         roll = np.array([[np.cos(a), -np.sin(a), 0.0], [np.sin(a), np.cos(a), 0.0], [0, 0, 1.0]])
         cams.append(dataclasses.replace(c0, rotation=c0.rotation @ roll))
     tail = slice(n - last - WARM, n)
-    ref = _sequence(_renderer(), cams, 8)
+    ref = _sequence(_renderer(device=device), cams, 8)
 
     def score(frames):
         return _scores(frames[tail], ref[tail], cams[tail])["ground"]
 
-    p = score(_sequence(_renderer(), cams))
+    p = score(_sequence(_renderer(device=device), cams))
     monkeypatch.setattr(reuse, "REANCHOR_FILL", float("inf"))
-    r = _renderer("world", reanchor)
+    r = _renderer("world", reanchor, device=device)
     x = score(_sequence(r, cams))
     print(reanchor, "rolling, ground (err, flicker): production", p[:2], "reuse", x[:2],
           "anchors", r.reuse.anchors, "deformation", round(r.reuse.deform, 4))  # fmt: skip
@@ -345,10 +349,10 @@ def test_a_camera_rolling_about_its_axis_keeps_the_lattice_sharp(reanchor, monke
     assert x[0] < 0.85 * p[0] and x[1] < 0.7 * p[1], (x[:2], p[:2])
 
 
-@needs_warp
+@pytest.mark.parametrize("device", WARP_DEVICES)
 @pytest.mark.parametrize("reanchor", ["spread", "whole"])
 @pytest.mark.parametrize("change", ["hour", "night"])
-def test_a_change_of_light_is_productions_render_then_a_new_anchor(reanchor, change):
+def test_a_change_of_light_is_productions_render_then_a_new_anchor(reanchor, change, device):
     """The camera on its smooth course, the light changed at frame 28: the hour moved by 1 h (the
     Sun 15 deg further in the Earth's frame) or the night side's emissions switched off: a cut,
     production's render to the bit at the change ("whole") or until the new lattice is whole
@@ -368,15 +372,15 @@ def test_a_change_of_light_is_productions_render_then_a_new_anchor(reanchor, cha
         return [r.render(c, t, ss, night=n, as_tensor=True).clone()
                 for c, t, n in zip(cams, whens, nights, strict=True)]  # fmt: skip
 
-    r = _renderer("world", reanchor)
-    got, want = run(r), run(_renderer())
+    r = _renderer("world", reanchor, device=device)
+    got, want = run(r), run(_renderer(device=device))
     assert r.reuse.lit_cuts == 1 and r.reuse.cuts == 1, (r.reuse.lit_cuts, r.reuse.cuts)
     served = range(at, at + (7 if reanchor == "spread" else 1))
     for i in served:
         assert torch.equal(got[i], want[i]), i
     assert not torch.equal(got[served[-1] + 1], want[served[-1] + 1])  # the reuse again
     if change == "hour":
-        ref = run(_renderer(), 8)
+        ref = run(_renderer(device=device), 8)
         x = _scores(got, ref, cams)["ground"][2][at - WARM:]
         p = _scores(want, ref, cams)["ground"][2][at - WARM:]
         print(reanchor, "ground error from the change: reuse", np.round(x, 4), "production",
@@ -409,9 +413,10 @@ def test_the_light_cut_follows_the_sun_and_the_night_side():
     assert r._light(t + timedelta(seconds=1.25), False) is True
 
 
-@needs_warp
+@pytest.mark.parametrize("device", WARP_DEVICES)
 @pytest.mark.parametrize("reanchor", ["spread", "whole"])
-def test_two_cameras_alternated_are_productions_render_and_build_nothing(reanchor, monkeypatch):
+def test_two_cameras_alternated_are_productions_render_and_build_nothing(reanchor, monkeypatch,
+                                                                         device):  # fmt: skip
     """Two views of the course 6 deg apart, alternated each frame (two cameras served by one
     renderer): from the second frame on, production's render to the bit, and from the third
     no lattice class rendered (a cut after a cut: production's render alone, no new lattice
@@ -428,21 +433,22 @@ def test_two_cameras_alternated_are_productions_render_and_build_nothing(reancho
         return sample(self)
 
     monkeypatch.setattr(reuse._View, "sample", counted)
-    r = _renderer("world", reanchor)
+    r = _renderer("world", reanchor, device=device)
     frames = []
     for c in cams:
         frames.append(r.render(c, WHEN, 2, as_tensor=True).clone())
-    want = _sequence(_renderer(), cams)
+    want = _sequence(_renderer(device=device), cams)
     for i in range(1, len(cams)):
         assert torch.equal(frames[i], want[i]), i
     assert [i for i in count if i >= 2] == [], count
 
 
-@needs_warp
+@pytest.mark.parametrize("device", WARP_DEVICES)
 @pytest.mark.parametrize("reanchor", ["spread", "whole"])
 @pytest.mark.parametrize("change", ["size", "zoom"])
 def test_another_image_size_or_zoom_every_frame_is_productions_render(reanchor, change,
-                                                                      monkeypatch):  # fmt: skip
+                                                                      monkeypatch,
+                                                                      device):  # fmt: skip
     """The image's size or intrinsics changed every frame (two cameras of different sizes
     alternated on the course; a zoom of 0.05 % a frame): a cut after a cut, as two cameras
     alternated, from the second frame on production's render to the bit, and from the third no
@@ -464,19 +470,19 @@ def test_another_image_size_or_zoom_every_frame_is_productions_render(reanchor, 
         return sample(self)
 
     monkeypatch.setattr(reuse._View, "sample", counted)
-    r = _renderer("world", reanchor)
+    r = _renderer("world", reanchor, device=device)
     frames = []
     for c in cams:
         frames.append(r.render(c, WHEN, 2, as_tensor=True).clone())
-    want = _sequence(_renderer(), cams)
+    want = _sequence(_renderer(device=device), cams)
     for i in range(1, len(cams)):
         assert torch.equal(frames[i], want[i]), i
     assert [i for i in count if i >= 2] == [], count
 
 
-@needs_warp
+@pytest.mark.parametrize("device", WARP_DEVICES)
 @pytest.mark.parametrize("reanchor", ["spread", "whole"])
-def test_one_change_of_image_size_is_a_cut(reanchor):
+def test_one_change_of_image_size_is_a_cut(reanchor, device):
     """The course's camera at 192 x 108, then at 160 x 90 from frame 8 (one change of size): its
     frame production's render to the bit, then the reuse again at the new size (the counts kept
     across the change)."""
@@ -484,21 +490,21 @@ def test_one_change_of_image_size_is_a_cut(reanchor):
     small = [Camera.over(0.0, 30.0 + TRANSLATE * i, 420e3, 3.0, 44.0 + LOOK * i, 160, 90, 50.0)
              for i in range(20)]  # fmt: skip
     cams = big[:8] + small[8:]
-    r = _renderer("world", reanchor)
+    r = _renderer("world", reanchor, device=device)
     got = _sequence(r, cams)
-    want = _sequence(_renderer(), cams)
+    want = _sequence(_renderer(device=device), cams)
     assert torch.equal(got[8], want[8])
     assert not torch.equal(got[-1], want[-1])  # the reuse again
     assert r.reuse.anchors >= 2, r.reuse.anchors
 
 
-@needs_warp
-def test_the_pixels_hidden_then_seen_are_filled():
+@pytest.mark.parametrize("device", WARP_DEVICES)
+def test_the_pixels_hidden_then_seen_are_filled(device):
     """render_behind with pixels left out (a vehicle): the reuse's frame and its later(need)
     fill the pixels seen afterwards; those never shown stay 0."""
     cams = _cameras(n=20)
-    r = _renderer("world", "whole")
-    hidden = torch.zeros((H, W), dtype=torch.bool, device="cuda")
+    r = _renderer("world", "whole", device=device)
+    hidden = torch.zeros((H, W), dtype=torch.bool, device=device)
     hidden[40:70, 80:120] = True
     for c in cams[:-1]:
         r.render(c, WHEN, 2, as_tensor=True)
@@ -513,19 +519,19 @@ def test_the_pixels_hidden_then_seen_are_filled():
     assert float(image[hidden & ~need].abs().max()) == 0.0
 
 
-@needs_warp
-def test_the_pixels_seen_through_a_vehicle_are_as_if_never_hidden():
+@pytest.mark.parametrize("device", WARP_DEVICES)
+def test_the_pixels_seen_through_a_vehicle_are_as_if_never_hidden(device):
     """A vehicle hides pixels in two frames, all of them seen through after (later(need) with
     need = hidden: the vehicle's own pixels transparent): those frames and the next ones are the
     frames never hidden, to the bit (the pixels' samples pushed into the lattice's history)."""
     cams = _cameras(n=26)
 
     def run(hide):
-        r = _renderer("world", "spread")
+        r = _renderer("world", "spread", device=device)
         out = []
         for i, c in enumerate(cams):
             if hide and i in (18, 19):
-                hidden = torch.zeros((H, W), dtype=torch.bool, device="cuda")
+                hidden = torch.zeros((H, W), dtype=torch.bool, device=device)
                 hidden[40:70, 80:120] = True
                 image, later = r.render_behind(c, WHEN, hidden, 2)
                 assert later(hidden.clone()) is True
@@ -539,18 +545,18 @@ def test_the_pixels_seen_through_a_vehicle_are_as_if_never_hidden():
         assert torch.equal(never[i], seen[i]), i
 
 
-@needs_warp
-def test_the_ground_a_vehicle_leaves_is_as_if_never_hidden():
+@pytest.mark.parametrize("device", WARP_DEVICES)
+def test_the_ground_a_vehicle_leaves_is_as_if_never_hidden(device):
     """A vehicle hides a block of the Earth for 12 frames, never seen through (no fill), then
     leaves: the uncovered block in the next 16 frames within 2 % of the frames never hidden (the
     hidden pixels' samples kept out of the lattice's history; pushed into it, 7 % darker at the
     start, gone as the history renews over 16 frames)."""
     cams = _cameras(n=44)
-    block = torch.zeros((H, W), dtype=torch.bool, device="cuda")
+    block = torch.zeros((H, W), dtype=torch.bool, device=device)
     block[40:70, 80:120] = True
 
     def run(hide):
-        r = _renderer("world", "spread")
+        r = _renderer("world", "spread", device=device)
         out = []
         for i, c in enumerate(cams):
             if hide and 16 <= i < 28:
@@ -565,17 +571,17 @@ def test_the_ground_a_vehicle_leaves_is_as_if_never_hidden():
     assert max(off) < 0.02, np.round(off, 4)
 
 
-@needs_warp
+@pytest.mark.parametrize("device", WARP_DEVICES)
 @pytest.mark.parametrize("reuse", ["world", "none"])
 @pytest.mark.parametrize("between", ["another camera", "the next frame"])
-def test_a_fill_after_another_view_does_nothing(reuse, between):
+def test_a_fill_after_another_view_does_nothing(reuse, between, device):
     """render_behind's fill once the renderer has rendered another view (another camera's
     frame, the next frame of the course): False, the image left as it was, with the reuse as
     without it."""
     cams = _cameras(n=20)
-    hidden = torch.zeros((H, W), dtype=torch.bool, device="cuda")
+    hidden = torch.zeros((H, W), dtype=torch.bool, device=device)
     hidden[40:70, 80:120] = True
-    r = _renderer(reuse, "whole")
+    r = _renderer(reuse, "whole", device=device)
     for c in cams[:-2]:
         r.render(c, WHEN, 2, as_tensor=True)
     image, later = r.render_behind(cams[-2], WHEN, hidden, 2)
@@ -589,17 +595,17 @@ def test_a_fill_after_another_view_does_nothing(reuse, between):
     assert torch.equal(image, before)
 
 
-@needs_warp
-def test_a_vehicle_moving_over_the_ground_does_not_anchor_the_lattice_again():
+@pytest.mark.parametrize("device", WARP_DEVICES)
+def test_a_vehicle_moving_over_the_ground_does_not_anchor_the_lattice_again(device):
     """A vehicle sliding 2 px a frame across the Earth (render_behind's hidden pixels) leaves the
     ground it uncovers short of history; that is the vehicle's, not the lattice's drift, and a
     new anchor would not mend it: over 60 frames the lattice is anchored as often as without the
     vehicle (with the uncovered ground counted, twice as often)."""
 
     def anchors(vehicle):
-        r = _renderer("world", "spread")
+        r = _renderer("world", "spread", device=device)
         for i, c in enumerate(_cameras(n=60)):
-            hidden = torch.zeros((H, W), dtype=torch.bool, device="cuda")
+            hidden = torch.zeros((H, W), dtype=torch.bool, device=device)
             if vehicle:
                 hidden[50:95, 20 + 2 * i : 60 + 2 * i] = True
             r.render_behind(c, WHEN, hidden, 2)
@@ -609,20 +615,20 @@ def test_a_vehicle_moving_over_the_ground_does_not_anchor_the_lattice_again():
     assert behind == alone, (behind, alone)
 
 
-@needs_warp
-def test_the_reuse_leaves_a_smaller_scale_to_production():
+@pytest.mark.parametrize("device", WARP_DEVICES)
+def test_the_reuse_leaves_a_smaller_scale_to_production(device):
     """render and render_behind at scale < 1 (production's rays at a fraction of the resolution,
     resampled): production's render to the bit, the reuse not run."""
     cams = _cameras(n=4)
-    hidden = torch.zeros((H, W), dtype=torch.bool, device="cuda")
+    hidden = torch.zeros((H, W), dtype=torch.bool, device=device)
     hidden[40:70, 80:120] = True
 
     def run(r):
         out = [r.render(c, WHEN, 2, as_tensor=True, scale=0.5).clone() for c in cams]
         return out + [r.render_behind(cams[-1], WHEN, hidden, 2, scale=0.5)[0].clone()]
 
-    r = _renderer("world", "whole")
-    got, want = run(r), run(_renderer())
+    r = _renderer("world", "whole", device=device)
+    got, want = run(r), run(_renderer(device=device))
     assert all(torch.equal(a, b) for a, b in zip(got, want, strict=True))
     assert r.reuse.frames == 0 and r.reuse.size is None
 
@@ -640,19 +646,21 @@ def test_the_reuse_options_are_checked():
     assert r.reuse is None
 
 
-@needs_warp
-def test_the_reuse_refuses_the_exact_jitter():
+@pytest.mark.parametrize("device", WARP_DEVICES)
+def test_the_reuse_refuses_the_exact_jitter(device):
     """The lattice's rays need the hash jitter (each sample's offsets fixed by its point)."""
     import gc
 
-    _renderer()
+    _renderer(device=device)
+    parts = _PARTS[device]
     with pytest.raises(ValueError, match="hash jitter"):
-        EarthRenderer.from_parts(_PARTS["globe"], None, _PARTS["atm"], CameraModel(),
+        EarthRenderer.from_parts(parts["globe"], None, parts["atm"], CameraModel(),
                                  backend="warp", jitter="exact", reuse="world")  # fmt: skip
     # the renderer the error left half made is held by a cycle through the traceback: freed
     # now, not by a later collection in the middle of another test's CUDA graph capture
     gc.collect()
-    torch.cuda.synchronize()
+    if device == "cuda":
+        torch.cuda.synchronize()
 
 
 def test_the_server_leaves_the_rays_to_the_reuse():
@@ -671,8 +679,8 @@ def test_the_server_leaves_the_rays_to_the_reuse():
     assert session._where(req) == "all"
 
 
-@needs_warp
-def test_a_camera_given_in_eci_has_the_frames_of_the_same_camera_in_ecef():
+@pytest.mark.parametrize("device", WARP_DEVICES)
+def test_a_camera_given_in_eci_has_the_frames_of_the_same_camera_in_ecef(device):
     """The reuse takes a camera in ECI at the frame's time (as the renderer without it): the
     frames of the sequence's cameras given in ECI are those of the same cameras in ECEF."""
     import dataclasses
@@ -684,7 +692,7 @@ def test_a_camera_given_in_eci_has_the_frames_of_the_same_camera_in_ecef():
     eci = [dataclasses.replace(c, position=m.T @ np.asarray(c.position, float),
                                rotation=m.T @ np.asarray(c.rotation, float), frame="eci")
            for c in cams]  # fmt: skip
-    a = _sequence(_renderer("world", "whole"), cams)
-    b = _sequence(_renderer("world", "whole"), eci)
+    a = _sequence(_renderer("world", "whole", device=device), cams)
+    b = _sequence(_renderer("world", "whole", device=device), eci)
     worst = max(float((x.float() - y.float()).abs().max()) for x, y in zip(a, b, strict=True))
     assert worst <= 1e-3, worst

@@ -18,8 +18,16 @@ from orbital_earth.globe import Globe, Texture
 WHEN = "2026-09-22T12:00:00Z"
 SUN = (0.8, 0.6, 0.0)  # the Sun over 0 N 37 E (ECEF)
 HAS_WARP = importlib.util.find_spec("warp") is not None
-needs_warp = pytest.mark.skipif(not (HAS_WARP and torch.cuda.is_available()),
+HAS_CUDA = torch.cuda.is_available()
+needs_warp = pytest.mark.skipif(not (HAS_WARP and HAS_CUDA),
                                 reason="needs warp-lang and a CUDA GPU")  # fmt: skip
+# the devices of the tests of the warp backend: Warp's CPU backend runs the same kernels (the
+# CI's, without a GPU: slow, hence the small images), and a CUDA GPU
+WARP_DEVICES = [pytest.param("cpu", marks=pytest.mark.skipif(not HAS_WARP,
+                                                             reason="needs warp-lang")),
+                pytest.param("cuda", marks=needs_warp)]  # fmt: skip
+DEVICES = ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not HAS_CUDA,
+                                                                reason="needs a CUDA GPU"))]
 
 
 def _globe(atm, height=90, width=180):
@@ -59,18 +67,19 @@ def test_the_backend_choice():
         _renderer("cpu", backend="vulkan")
     with pytest.raises(ValueError):
         _renderer("cpu", backend="torch", quality="realtime")
-    with pytest.raises(RuntimeError):
-        _renderer("cpu", backend="warp")  # the kernel runs on a CUDA device only
+    if not HAS_WARP:
+        with pytest.raises(RuntimeError):
+            _renderer("cpu", backend="warp")  # (asked for by name it runs on the CPU too)
     with pytest.warns(UserWarning):  # auto falling back to torch: the exact quality
         assert _renderer("cpu", backend="auto", quality="realtime").quality == "exact"
 
 
-@needs_warp
-def test_warp_matches_torch_on_a_synthetic_globe():
+@pytest.mark.parametrize("device", WARP_DEVICES)
+def test_warp_matches_torch_on_a_synthetic_globe(device):
     # the same maths: with the reference's jitter ("exact"), the two backends agree to float
     # rounding (the kernel's float32 sums in another order)
-    ref = _renderer("cuda", backend="torch")
-    fast = _renderer("cuda", backend="warp", jitter="exact")
+    ref = _renderer(device, backend="torch")
+    fast = _renderer(device, backend="warp", jitter="exact")
     assert fast.backend == "warp"
     for name, cam in _views().items():
         for sun in (SUN, (-0.8, -0.6, 0.0)):  # day and night
@@ -140,14 +149,14 @@ def _with_tiles(r, folder):
     return r
 
 
-@needs_warp
-def test_the_realtime_air_tables_converge_to_the_march():
+@pytest.mark.parametrize("device", WARP_DEVICES)
+def test_the_realtime_air_tables_converge_to_the_march(device):
     # quality "realtime" reads the air's marches and the airglow from tables of the exact march
     # made per frame: the same image from call to call, near the exact quality's and nearer
     # with finer tables; with the camera inside the air (no tables) the exact quality's image
     from orbital_earth.fast import RealtimeOptions
 
-    r = _renderer("cuda", backend="warp")
+    r = _renderer(device, backend="warp")
     fast = r._fast
     for name, cam in _views(64, 48).items():
         for sun in (SUN, (-0.8, -0.6, 0.0)):  # day, and night (the airglow)
@@ -172,13 +181,13 @@ def test_the_realtime_air_tables_converge_to_the_march():
     assert torch.equal(exact, r.render(low, WHEN, sun=SUN, as_tensor=True))
 
 
-@needs_warp
-def test_the_realtime_environment_reads_the_air_tables_near_the_march():
+@pytest.mark.parametrize("device", WARP_DEVICES)
+def test_the_realtime_environment_reads_the_air_tables_near_the_march(device):
     # quality "realtime": an environment map above the air reads the air and the airglow
     # from tables over every direction (nadir to space, every azimuth), near the exact map
     from orbital_earth.fast import RealtimeOptions
 
-    r = _renderer("cuda", backend="warp")
+    r = _renderer(device, backend="warp")
     fast = r._fast
     position = 6.8e6 * np.array([0.6, 0.8, 0.0])
     for sun in (SUN, (-0.8, -0.6, 0.0)):  # day, and night (the airglow)
@@ -194,15 +203,15 @@ def test_the_realtime_environment_reads_the_air_tables_near_the_march():
     fast.options = RealtimeOptions()
 
 
-@needs_warp
-def test_the_adaptive_supersampling_is_the_whole_frames_where_it_refines():
+@pytest.mark.parametrize("device", WARP_DEVICES)
+def test_the_adaptive_supersampling_is_the_whole_frames_where_it_refines(device):
     # quality "realtime" at supersample 2: each pixel's opposite corners, and every sub-ray
     # where they differ in a display (or a neighbour's do): those pixels are the whole
     # supersampled frame's to the bit, the others near it (nearer than one ray a pixel);
     # every pixel refined (a threshold under 0): the whole frame; the same frame twice
     from orbital_earth.fast import RealtimeOptions
 
-    r = _renderer("cuda", backend="warp", quality="realtime")
+    r = _renderer(device, backend="warp", quality="realtime")
     fast = r._fast
     some = []
     for name, cam in _views(64, 48).items():
@@ -230,15 +239,15 @@ def test_the_adaptive_supersampling_is_the_whole_frames_where_it_refines():
     fast.options = RealtimeOptions()
 
 
+@pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("kind", ["torch", "hash", "exact", "realtime"])
-def test_the_pixels_left_out_and_filled_later_are_the_renders_to_the_bit(kind):
+def test_the_pixels_left_out_and_filled_later_are_the_renders_to_the_bit(kind, device):
     # render_behind leaves out the pixels a target hid in the frame before (0 for now) and
     # fills the ones the next frame shows: each the render's own value, a map made between
     # included; once another view is rendered it fills nothing (False). The torch backend
     # renders everything (no fill)
-    if kind != "torch" and not (HAS_WARP and torch.cuda.is_available()):
-        pytest.skip("needs warp-lang and a CUDA GPU")
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    if kind != "torch" and not HAS_WARP:
+        pytest.skip("needs warp-lang")
     if kind == "torch":
         r = _renderer(device, "torch")
     else:
@@ -269,15 +278,15 @@ def test_the_pixels_left_out_and_filled_later_are_the_renders_to_the_bit(kind):
         assert not fill(need) and not out[need].any()
 
 
+@pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("backend", ["torch", "warp", "realtime"])
-def test_the_frame_does_not_depend_on_the_patch_box(tmp_path, backend):
+def test_the_frame_does_not_depend_on_the_patch_box(tmp_path, backend, device):
     # the same view through two patches of different boxes that both hold what it needs: the
     # same image. Their boxes once set the march's shell (the patch's highest top anywhere in
     # it) and where the patch's tops and clouds counted (its box, not where it has a share):
     # a patch change made the clouds jump (a pop in the video)
-    if backend != "torch" and not (HAS_WARP and torch.cuda.is_available()):
-        pytest.skip("needs warp-lang and a CUDA GPU")
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    if backend != "torch" and not HAS_WARP:
+        pytest.skip("needs warp-lang")
     kwargs = {"jitter": "exact"} if backend == "warp" else {}
     if backend == "realtime":
         backend, kwargs = "warp", {"quality": "realtime"}
@@ -378,9 +387,9 @@ def _sweep(r, needs, hidden=None):
 SWEEP = [(10.0, 12.0, lon, lon + 2.0) for lon in np.arange(10.0, 25.0, 0.5)]
 
 
-@needs_warp
+@pytest.mark.parametrize("device", WARP_DEVICES)
 @pytest.mark.parametrize("handover", ["prefetch", "single"])
-def test_a_patch_given_up_is_let_go_before_the_next_is_assembled(tmp_path, handover):
+def test_a_patch_given_up_is_let_go_before_the_next_is_assembled(tmp_path, handover, device):
     # the warp backend's Patch, the last view's fill and a fill its caller held (the server
     # holds a step's until its compose) kept the patch given up through the next one's
     # assembly: two patches in the GPU's memory where one was meant (2.5 GB more at 7168 px)
@@ -388,7 +397,7 @@ def test_a_patch_given_up_is_let_go_before_the_next_is_assembled(tmp_path, hando
 
     from orbital_earth.render import EarthRenderer
 
-    r = _with_tiles(_renderer("cuda", "warp", handover=handover), _tiled_product(tmp_path))
+    r = _with_tiles(_renderer(device, "warp", handover=handover), _tiled_product(tmp_path))
     assemble, alive = r._assemble, []
 
     def watched(box, background=False):
@@ -397,7 +406,7 @@ def test_a_patch_given_up_is_let_go_before_the_next_is_assembled(tmp_path, hando
 
     refs = []
     r._assemble = watched
-    hidden = torch.zeros((40, 64), dtype=torch.bool, device="cuda")
+    hidden = torch.zeros((40, 64), dtype=torch.bool, device=device)
     hidden[10:20, 20:40] = True
     for need in SWEEP:
         _, _, fills = _sweep(r, [need], hidden)
@@ -411,16 +420,16 @@ def test_a_patch_given_up_is_let_go_before_the_next_is_assembled(tmp_path, hando
     assert not fills[-1](hidden)  # (its patch let go since: nothing filled, and no error)
 
 
-@needs_warp
-def test_the_patch_handed_over_lets_the_one_given_up_go_at_once(tmp_path):
+@pytest.mark.parametrize("device", WARP_DEVICES)
+def test_the_patch_handed_over_lets_the_one_given_up_go_at_once(tmp_path, device):
     # the prefetch's handover gave the patch given up back to the GPU (empty_cache) while the
     # warp backend still held it: it stayed in PyTorch's pool (~3 GB at 7168 px). Let go at the
     # handover, without the garbage collector
     import gc
     import weakref
 
-    r = _with_tiles(_renderer("cuda", "warp"), _tiled_product(tmp_path))
-    hidden = torch.zeros((40, 64), dtype=torch.bool, device="cuda")
+    r = _with_tiles(_renderer(device, "warp"), _tiled_product(tmp_path))
+    hidden = torch.zeros((40, 64), dtype=torch.bool, device=device)
     hidden[10:20, 20:40] = True
     _, _, fills = _sweep(r, SWEEP[:1], hidden)
     old = weakref.ref(r.patch.top)
@@ -435,10 +444,11 @@ def test_the_patch_handed_over_lets_the_one_given_up_go_at_once(tmp_path):
     assert not fills[0](hidden)  # (another view rendered since: nothing filled)
 
 
-@needs_warp
+@pytest.mark.parametrize("device", WARP_DEVICES)
 @pytest.mark.parametrize("handover", ["prefetch", "single"])
 def test_letting_the_patch_go_leaves_the_frames_as_they_were_to_the_bit(tmp_path, monkeypatch,
-                                                                        handover):  # fmt: skip
+                                                                        handover,
+                                                                        device):  # fmt: skip
     # the same sweep with the patch given up as before (the renderer's reference alone, the
     # warp backend's kept): the same frames and the same patches; with a single patch the
     # patches change where the margin runs out
@@ -455,7 +465,7 @@ def test_letting_the_patch_go_leaves_the_frames_as_they_were_to_the_bit(tmp_path
 
             monkeypatch.setattr(FastRenderer, "release_patch", lambda self: None)
             monkeypatch.setattr(EarthRenderer, "_give_up_patch", kept)
-        r = _renderer("cuda", "warp", handover=handover)
+        r = _renderer(device, "warp", handover=handover)
         assert r.auto_prefetch is (handover == "prefetch")  # (render's own, then none here)
         runs.append(_sweep(_with_tiles(r, product), SWEEP))
     (a, boxes_a, _), (b, boxes_b, _) = runs

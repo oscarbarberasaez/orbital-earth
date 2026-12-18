@@ -460,7 +460,7 @@ class Ring:
         self.n = width * height
         self.tw, self.th = width + 2 * PAD, height + 2 * PAD
         dev = torch.device(device)
-        if dev.index is None:
+        if dev.type == "cuda" and dev.index is None:
             dev = torch.device("cuda", torch.cuda.current_device())
         n = self.n
         self.frames = torch.zeros((CLASSES, n, 3), dtype=torch.bfloat16, device=dev)
@@ -483,8 +483,11 @@ class Ring:
         self.w_cov = wp.from_torch(self.cov)
         self.w_slots = wp.from_torch(self.slots)
         self.w_cls = wp.from_torch(self.cls, dtype=wp.vec2d)
-        # on torch's stream: ordered with the renderer's launches and torch's copies
-        self.stream = wp.stream_from_torch(torch.cuda.current_stream(dev))
+        # on torch's stream: ordered with the renderer's launches and torch's copies (none on
+        # the CPU: Warp's CPU backend, for the tests)
+        self.device = wp.device_from_torch(dev)
+        self.stream = (wp.stream_from_torch(torch.cuda.current_stream(dev))
+                       if dev.type == "cuda" else None)  # fmt: skip
         self._ring_key = None
         self.set_anchor(anchor)
 
@@ -511,7 +514,7 @@ class Ring:
                   inputs=[wp.vec3d(*np.asarray(o, np.float64)),
                           wp.mat33d(*(m @ np.linalg.inv(k)).ravel()), self.ao, self.aa, self.w,
                           wp.float64(EARTH_RADIUS), self.w_u, self.w_ok, self.w_mu],
-                  stream=self.stream)  # fmt: skip
+                  device=self.device, stream=self.stream)  # fmt: skip
         self._key = key
 
     def push(self, frame, cam, c, mask=None):
@@ -529,7 +532,7 @@ class Ring:
         wp.launch(_push, dim=self.n,
                   inputs=[self.w_u, ok, wp.vec2d(float(c[0]), float(c[1])), self.ao, self.amki,
                           wp.float64(EARTH_RADIUS), PAD, self.tw, self.th, slot,
-                          self.w_tables], stream=self.stream)  # fmt: skip
+                          self.w_tables], device=self.device, stream=self.stream)  # fmt: skip
         self.ring = [r for r in self.ring if r[0] != slot] + [(slot, (float(c[0]), float(c[1])))]
         return slot
 
@@ -548,7 +551,7 @@ class Ring:
                   inputs=[wp.from_torch(self._idx), self.w_u, self.w_ok,
                           wp.vec2d(float(c[0]), float(c[1])), self.ao, self.amki,
                           wp.float64(EARTH_RADIUS), PAD, self.tw, self.th, slot,
-                          self.w_tables], stream=self.stream)  # fmt: skip
+                          self.w_tables], device=self.device, stream=self.stream)  # fmt: skip
 
     def _sync_ring_meta(self):
         n = len(self.ring)
@@ -567,7 +570,8 @@ class Ring:
         wp.launch(_resolve, dim=self.n,
                   inputs=[self.w_u, self.w_ok, self.w_frames, self.w_tables, self.w_slots,
                           self.w_cls, n, PAD, self.tw, self.th, self.w, self.h, r0,
-                          int(SCALED), self.w_out, self.w_cov], stream=self.stream)  # fmt: skip
+                          int(SCALED), self.w_out, self.w_cov],
+                  device=self.device, stream=self.stream)  # fmt: skip
         return self.out.view(self.h, self.w, 3), self.cov.view(self.h, self.w)
 
     def resolve_list(self, cam, idx, out, cov):
@@ -581,7 +585,8 @@ class Ring:
                   inputs=[wp.from_torch(idx), self.w_u, self.w_ok, self.w_frames, self.w_tables,
                           self.w_slots, self.w_cls, n, PAD, self.tw, self.th, self.w, self.h, r0,
                           int(SCALED), wp.from_torch(out.view(-1, 3), dtype=wp.vec3),
-                          wp.from_torch(cov.view(-1))], stream=self.stream)  # fmt: skip
+                          wp.from_torch(cov.view(-1))],
+                  device=self.device, stream=self.stream)  # fmt: skip
 
 
 # --- a frame ----------------------------------------------------------------------------------
@@ -702,6 +707,7 @@ class _View:
                 wp.from_torch(hid_u8),
                 wp.from_torch(image.reshape(-1, 3), dtype=wp.vec3),
             ],
+            device=self.ring.device,
             stream=self.ring.stream,
         )
         return image
@@ -762,6 +768,7 @@ class _View:
                     wp.from_torch(earth_u8),
                     wp.from_torch(self.image.reshape(-1, 3), dtype=wp.vec3),
                 ],
+                device=self.ring.device,
                 stream=self.ring.stream,
             )
         return True

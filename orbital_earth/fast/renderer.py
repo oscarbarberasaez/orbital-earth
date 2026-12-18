@@ -189,8 +189,8 @@ class FastRenderer:
 
         self.k = kernels
         self.renderer = renderer
-        if renderer.device.type != "cuda":
-            raise ValueError("FastRenderer needs a CUDA renderer")
+        if renderer.device.type not in ("cuda", "cpu"):
+            raise ValueError("FastRenderer needs a CUDA (or CPU) renderer")
         if jitter not in ("hash", "exact"):
             raise ValueError('jitter: "hash" or "exact"')
         self.jitter_mode = jitter
@@ -202,7 +202,8 @@ class FastRenderer:
         # wrapping a renderer (not its warp backend): render prefetches its tiled patches
         # by itself (EarthRenderer.prefetch), as the warp backend does
         self.auto_prefetch = True
-        self.device = f"cuda:{renderer.device.index}"
+        cuda = renderer.device.type == "cuda"  # (else Warp's CPU backend: slow, for the tests)
+        self.device = f"cuda:{renderer.device.index}" if cuda else "cpu"
         self._keep = []  # the tensors the structs point to
         dev = renderer.device
         self._stub = {
@@ -787,6 +788,8 @@ class FastRenderer:
             lt.has_glow_tab = 1
 
     def _stream(self):
+        if self.device == "cpu":
+            return None
         s = torch.cuda.current_stream(self.renderer.device)
         stream = self._streams.get(s.cuda_stream)
         if stream is None:
