@@ -135,10 +135,10 @@ class EarthRenderer:
     """The Earth from orbit: a global product, an optional regional patch and the atmosphere.
 
     `globe`: folder of `orbital_earth.data.globe`; `patch`: folder of
-    `orbital_earth.data.patch` (or None); `atmosphere`, `clouds`: dicts overriding the
-    defaults of `Atmosphere` and of the volume clouds (`globe.Globe`); `camera_model`: the
-    Sun in the camera's channels (`radiometry.CameraModel`); `shape`: "wgs84" (the ellipsoid,
-    default) or "sphere" (of the equatorial radius).
+    `orbital_earth.data.patch` (or None); the rest by keyword only. `atmosphere`, `clouds`:
+    dicts overriding the defaults of `Atmosphere` and of the volume clouds (`globe.Globe`);
+    `camera_model`: the Sun in the camera's channels (`radiometry.CameraModel`); `shape`:
+    "wgs84" (the ellipsoid, default) or "sphere" (of the equatorial radius).
 
     GPU memory (`memory.plan`): `vram_gb`, the budget of this renderer (default: what is free
     on the device; given, the process is held to it); `memory_fraction`, alternatively, a share
@@ -186,7 +186,7 @@ class EarthRenderer:
     (default: 2 of its 16 classes a frame while the current lattice serves) or "whole" (the
     16 in the frame that needs them)."""
 
-    def __init__(self, globe, patch=None, device=None, atmosphere=None, clouds=None,
+    def __init__(self, globe, patch=None, *, device=None, atmosphere=None, clouds=None,
                  camera_model=None, memory_fraction=None, shape="wgs84", vram_gb=None,
                  texture_bits=None, globe_reduce=None, tiles=None, tiled_px=None,
                  cuda_graphs=None, backend="torch", jitter=None, quality="exact",

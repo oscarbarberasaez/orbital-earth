@@ -56,6 +56,13 @@ def cpu_renderer():
     return renderer()
 
 
+def test_the_settings_are_taken_by_keyword_only():
+    """globe and patch by position, the rest by keyword: a 1.0.0 call such as
+    EarthRenderer(globe, patch, "cuda") is refused before anything is loaded."""
+    with pytest.raises(TypeError):
+        EarthRenderer("no-globe", None, "cpu")
+
+
 def test_clear_ocean_land_and_cloud_at_noon(cpu_renderer):
     r = cpu_renderer
     sea = r.render(nadir_camera(0.0, -20.0), WHEN, sun=SUN_OVER_0_0)

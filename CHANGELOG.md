@@ -35,6 +35,9 @@ two-stream model, and the engines' examples take presets.
 
 ### Changed
 
+- `EarthRenderer` takes `globe` and `patch` by position and the rest of its settings by keyword
+  only (`EarthRenderer(globe, tiles=..., backend="warp")`): 1.0.0 accepted
+  `EarthRenderer(globe, patch, "cuda")`, which now raises a `TypeError`.
 - The clouds' brightness changes most for thin clouds and for oblique views, where the two-stream model departed most from DISORT; seen from the side, thick clouds come out about 5 % darker (median over a frame). `cloud_shading="two_stream"` restores the 1.0.0 shading, for ablations.
 - The Sun's irradiance follows the Earth-Sun distance: the units (`k_rgb`) are set at 1 AU and
   the renderer lights the Earth and the Moon with `(1 AU / R)²` of the date
