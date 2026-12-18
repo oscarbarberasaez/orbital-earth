@@ -91,6 +91,13 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
     +0.03 and 0.00 with the NBAR and its BRDF (globe-2026-09-22-v9; the red's spread, MAD,
     from 0.048 to 0.034). The clear sea does not change (+0.06 and −0.05 on both). The same
     cells and geometries the pair was fitted on: not an independent check.
+  - On three hours left out of the fit, rendered on globe-2026-09-22-v9 one ray a 4 km cell
+    (1500 clear land cells each; the top of the atmosphere, median of render / ABI − 1): the
+    red +0.01 (GOES-18 at 16:00, the Sun ahead), −0.08 (GOES-18 at 21:10, the hot spot seen
+    from the west) and −0.00 (GOES-19 at 21:10), the blue +0.01, −0.04 and +0.04; the five
+    fitted hours give −0.01 and −0.01 on the same path. The hot spot's deficit lies mostly over
+    forest (−0.16 there, where the pair's g of 0.19 is below the forest's 0.31): one hour of one
+    day, provisional; an own script, not in validation/.
   - Its hemispherical mean is not the NBAR's: the white-sky albedo of the factor is 0.76 at the
     equator at a vertical Sun and 1.04 with the Sun at 75°, 1.03 and 1.42 at 50° of latitude.
     The earthshine on a plate facing the Earth from 420 km changes −7 % (red) to −3 % (blue)
