@@ -4,9 +4,10 @@ band, GIBS layer `VIIRS_Black_Marble`, level 5, ~2 km).
 The GIBS layer is a visualisation: city lights in warm white over a stylised bluish Earth. Its
 value v is the linear red less 0.6 x the blue (zero on the bluish ground, ice and desert
 included), in [0, 1]. Against the radiance the day/night band measured on a moonless night
-(GIBS `VIIRS_SNPP_DayNightBand_At_Sensor_Radiance`, `calibrate`), the visualisation saturates
-early: its saturated pixels (12 % of the lit ones; city centres and suburbs alike) measure
-~12 nW cm-2 sr-1 (their median 8, upper quartile 17, a tenth above the layer's 38 nW cap).
+(GIBS `VIIRS_SNPP_DayNightBand_At_Sensor_Radiance`, `calibrate`; an own measurement, no
+published value), the visualisation saturates early: its saturated pixels (12 % of the lit
+ones; city centres and suburbs alike) measure ~12 nW cm-2 sr-1 (their median 8, upper quartile
+17, a tenth above the layer's 38 nW cap).
 Below saturation the radiance rises as v^0.5 to v^0.85 depending on the background removed (at
 ~2 km the spill of nearby lights raises the faint pixels): taken as 8 v^0.85. The lights
 written are that radiance relative to the saturated value, resampled onto the global product's

@@ -39,7 +39,9 @@ from .radiometry import CameraModel
 
 # the night side, per unit of luminance of k_rgb (a white Lambertian panel square to the Sun):
 # city lights at the Black Marble's saturation (~12 nW cm-2 sr-1 of the VIIRS day/night band,
-# data.lights.calibrate; ~3.5e-3 cd m-2 per nW at ~350 lm W-1 in the band, against
+# an own measurement, data.lights.calibrate; ~3.5e-3 cd m-2 per nW at ~350 lm W-1 in the band,
+# an own estimate: the band's response, NOAA's, and street lamps' spectra, LICA-UCM's, give
+# 333-451 lm W-1 for high-pressure sodium and ~600 for 4000 K LEDs, our calculation; against
 # ~42 000 cd m-2: 7.5e-8 per nW), warm white; the airglow's zenith radiance (~400 R of
 # visible emission, mostly the 557.7 nm oxygen line: ~8e-5 cd m-2; Leinert et al. 1998,
 # Table 13, give ~250 R for that line), green, in a thin layer at 95 km; above it the red

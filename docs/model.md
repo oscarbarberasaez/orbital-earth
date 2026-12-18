@@ -67,7 +67,10 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
 ## Atmosphere
 
 - **Rayleigh.** Vertical optical depths 0.061, 0.106 and 0.197 at the channels' effective
-  wavelengths (~620, 540 and 465 nm), scale height 8 km.
+  wavelengths (~620, 540 and 465 nm), scale height 8 km. They follow the power law
+  0.0088 λ^−4.05 (λ in µm), Dutton et al. 1994's 0.00877 λ^−4.05 as Bodhaine et al. 1999
+  (eq. 13) quote it, rounded (Dutton's own text not read); within 0.6 % of it. Bodhaine et al.
+  1999 (Table 3, sea level) give 0.0596, 0.1046 and 0.1932: the law is 2.4, 2.0 and 1.3 % high.
 - **Aerosol.** A marine boundary layer (τ ≈ 0.08 at 550 nm over 1.2 km) and a free-tropospheric
   background (+0.04 over 4 km), with a Henyey–Greenstein phase (Henyey & Greenstein 1941) of
   g = 0.8 and single-scattering
@@ -77,7 +80,11 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   g = 0.73 (AERONET desert dust climatology: Dubovik et al. 2002, Table 1; Eck et al. 1999).
   Explicit settings (`aerosol_angstrom`, `aerosol_ssa`, the
   coefficients at the green channel) override the preset.
-- **Ozone.** The Chappuis band (300 DU) with a tent profile around 25 km.
+- **Ozone.** The Chappuis band with a tent profile around 25 km: a column of 300 DU, the global
+  mean of the WMO's ozone assessment (Salawitch et al. 2019, Q3), and cross sections of 3.5, 2.4
+  and 0.6 × 10⁻²¹ cm² in R, G and B (vertical optical depths 0.028, 0.019, 0.0048). The cross
+  sections are an own choice, not band means: those of Serdyuchenko et al. 2014's data (293 K)
+  over 580–680, 500–580 and 420–500 nm are 3.39, 2.97 and 0.40 × 10⁻²¹ cm².
 - **Single scattering.** Each view ray takes 32 mid-point samples. The transmittance to the
   Sun is integrated in 16 samples, crowded towards the point, along the refracted ray. The
   bending is found by bisection.
@@ -108,8 +115,15 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
     on 0.375° cells (~40 km). Over the sea (A ≈ 0.05) the path radiance is lower and over a
     desert (A ≈ 0.3) higher than with the Earth's mean 0.15, which is kept for rays that miss
     the ground (the limb, space) and for the clouds' own lighting.
-- **The Sun.** The Earth hides the solar disc gradually; the disc has a linear limb darkening;
-  grazing rays are refracted, so a setting Sun is flattened and reddened.
+- **The Sun.** The Earth hides the solar disc gradually; the disc has a linear limb darkening,
+  u = 0.6 in every channel: the green's (the u that keeps the disc's flux, from Neckel & Labs
+  1994, Table I, is 0.69, 0.60 and 0.53 at 465, 540 and 620 nm; Allen 1973, §81, gives 0.71,
+  0.60, 0.54). Grazing rays are refracted, so a setting Sun is flattened and reddened: 0.57° at
+  the horizon (the Astronomical Almanac adopts 34′ = 0.567°, 2019, glossary, and its formula
+  on p. B87 gives 34.1′ at 1010 mbar and 10 °C), and a ray passing at a tangent height h_t is
+  bent by 2 × 0.57° × exp(−h_t / 8 km). That exponential is an own choice: the bending of an
+  exponential atmosphere of 8 km scale height (Melbourne et al. 1994, eqs. 7.24–7.28, whose
+  exact integral gives 20.23 mrad, 1.16°, at h_t = 0).
 
 ## Clouds
 
@@ -253,8 +267,10 @@ The night side has three sources of light:
   (2026-09-13, Europe and the United States, `data.lights.calibrate`), it saturates early, at
   ~12 nW cm⁻² sr⁻¹ (median 8, upper quartile 17; 12 % of the lit pixels, suburbs and city
   centres alike), and below that rises as v^0.5–0.85 (taken as 8 v^0.85 nW). The saturated
-  value is ~9·10⁻⁷ of the luminance of a white Lambertian panel square to the Sun (~350 lm W⁻¹
-  in the band). City centres brighter than that are lost in the composite: they render as
+  value (an own measurement) is ~9·10⁻⁷ of the luminance of a white Lambertian panel square to
+  the Sun (~350 lm W⁻¹ in the band, an own estimate: the band's spectral response, NOAA's, and
+  measured street-lamp spectra, LICA-UCM's, give 333–451 lm W⁻¹ for high-pressure sodium and
+  ~600 for 4000 K LEDs; our calculation). City centres brighter than that are lost in the composite: they render as
   plateaus. The lights are seen through the clouds and the air.
 - **Moonlight.** It is a second pass of the whole model lit by the Moon. The Moon's direction and
   distance come from the Astronomical Almanac's low-precision formulae (2019, p. D22: ~0.3° in
@@ -435,7 +451,10 @@ choice; for physical images use a camera in manual mode (below).
 **A camera in manual mode** (`look.photo_look`, `EarthRenderer.to_srgb(..., settings=...)`)
 renders as a camera with an exposure time t, f-number N and ISO S would: the exposure
 E = L t S / N² of each pixel's luminance L (cd m⁻²; a white panel square to the Sun is
-133 000 / π cd m⁻²) through a camera response, nothing fitted to the image. The responses are
+133 000 / π cd m⁻²: a round value of our own for the solar illuminance at 1 AU outside the
+air; Allen 1973, §80, gives 127 000 lx, though his mean luminance of the disc gives
+~134 600 lx, and the TSIS-1 spectrum, Coddington et al. 2021, weighted by the CIE V(λ) gives
+134 600 lx, our calculation) through a camera response, nothing fitted to the image. The responses are
 the standard output sensitivity S = 10/H_m of CIPA DC-004:2020 (§3.2 and §5.5), which follows
 ISO 12232:2019 (ch. 7) ("iso": 18 % grey at E = 10/q, linear; q = 0.65 = τπ/4 for a lens
 transmittance τ = 0.828, CIPA DC-004 §5.5(4) and its Explanation 4) and

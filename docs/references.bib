@@ -483,6 +483,96 @@
 }
 
 % ---------------------------------------------------------------------------------------------
+% Sources of the model's constants (Rayleigh, ozone, limb darkening, refraction, illuminance),
+% read on 2026-12-18 (PDFs and data in orbital-earth-runs/publicacion-1218/i5_fuentes).
+
+@article{bodhaine1999,
+  author  = {Bodhaine, Barry A. and Wood, Norman B. and Dutton, Ellsworth G. and Slusser, James R.},
+  title   = {On Rayleigh Optical Depth Calculations},
+  journal = {Journal of Atmospheric and Oceanic Technology}, volume = {16}, number = {11},
+  pages   = {1854--1861}, year = {1999},
+  doi     = {10.1175/1520-0426(1999)016<1854:ORODC>2.0.CO;2},
+  note    = {Eq. 13 (Dutton's 0.00877 lambda^-4.05), eq. 30 and Table 3 read}
+}
+
+@article{dutton1994,
+  author  = {Dutton, Ellsworth G. and Reddy, P. and Ryan, S. and DeLuisi, J. J.},
+  title   = {Features and effects of aerosol optical depth observed at {Mauna Loa}, {Hawaii}: 1982--1992},
+  journal = {Journal of Geophysical Research: Atmospheres}, volume = {99}, number = {D4},
+  pages   = {8295--8306}, year = {1994},
+  doi     = {10.1029/93JD03520},
+  note    = {not verified: full text not read; its Rayleigh law is quoted from Bodhaine et al.
+             1999, eq. 13. Authors' initials from Bodhaine et al. 1999's references}
+}
+
+@article{serdyuchenko2014,
+  author  = {Serdyuchenko, A. and Gorshelev, V. and Weber, M. and Chehade, W. and Burrows, J. P.},
+  title   = {High spectral resolution ozone absorption cross-sections -- {Part} 2: Temperature dependence},
+  journal = {Atmospheric Measurement Techniques}, volume = {7}, number = {2},
+  pages   = {625--636}, year = {2014},
+  doi     = {10.5194/amt-7-625-2014},
+  note    = {Data: IUP Bremen, version of July 2013}
+}
+
+@book{salawitch2019,
+  author    = {Salawitch, R. J. and Fahey, D. W. and Hegglin, M. I. and McBride, L. A. and Tribett, W. R. and Doherty, S. J.},
+  title     = {Twenty Questions and Answers About the Ozone Layer: 2018 Update},
+  series    = {Scientific Assessment of Ozone Depletion: 2018},
+  publisher = {World Meteorological Organization}, address = {Geneva}, year = {2019},
+  isbn      = {978-1-7329317-2-5},
+  url       = {https://csl.noaa.gov/assessments/ozone/2018/downloads/twentyquestions.pdf},
+  note      = {Q3, p. 15: a global mean of about 300 DU}
+}
+
+@article{neckel1994,
+  author  = {Neckel, Heinz and Labs, Dietrich},
+  title   = {Solar limb darkening 1986--1990 ({$\lambda\lambda$}303 to 1099 nm)},
+  journal = {Solar Physics}, volume = {153}, number = {1-2}, pages = {91--114}, year = {1994},
+  doi     = {10.1007/BF00712494},
+  note    = {Eqs. 5-6 and Table I read (ADS scan)}
+}
+
+@techreport{melbourne1994,
+  author      = {Melbourne, W. G. and Davis, E. S. and Duncan, C. B. and Hajj, G. A. and Hardy, K. R. and Kursinski, E. R. and Meehan, T. K. and Young, L. E. and Yunck, T. P.},
+  title       = {The Application of Spaceborne {GPS} to Atmospheric Limb Sounding and Global Change Monitoring},
+  institution = {Jet Propulsion Laboratory}, type = {JPL Publication}, number = {94-18},
+  year        = {1994}, month = apr,
+  url         = {https://ntrs.nasa.gov/citations/19960008694},
+  note        = {Ch. 7, pp. 46-48, eqs. 7.24-7.28: an exponential atmosphere of 8 km scale height}
+}
+
+@article{coddington2021,
+  author  = {Coddington, O. M. and Richard, E. C. and Harber, D. and Pilewskie, P. and Woods, T. N. and Chance, K. and Liu, X. and Sun, K.},
+  title   = {The {TSIS}-1 Hybrid Solar Reference Spectrum},
+  journal = {Geophysical Research Letters}, volume = {48}, number = {12}, pages = {e2020GL091709},
+  year    = {2021},
+  doi     = {10.1029/2020GL091709}
+}
+
+@misc{cie2019v,
+  author       = {{CIE}},
+  title        = {{CIE} spectral luminous efficiency for photopic vision},
+  howpublished = {International Commission on Illumination (CIE), Vienna, data set},
+  year         = {2019}, doi = {10.25039/CIE.DS.dktna2s3}
+}
+
+@misc{noaa2012dnbrsr,
+  author       = {Moeller, Chris and McIntire, Jeff},
+  title        = {{VIIRS} {SNPP} Day/Night Band relative spectral response, {Government Team} ``Best'', Release 1.1},
+  howpublished = {NOAA/NESDIS, \url{https://ncc.nesdis.noaa.gov/VIIRS/VIIRSSpectralResponseFunctions.php}},
+  year         = {2012}, urldate = {2026-12-18},
+  note         = {Data and README read; used for the lm W-1 in the band of render.py and docs/model.md}
+}
+
+@misc{tapia2015lica,
+  author       = {Tapia, Carlos and S{\'a}nchez de Miguel, Alejandro and Zamorano, Jaime},
+  title        = {{LICA-UCM} lamps spectral database},
+  howpublished = {Universidad Complutense de Madrid, eprint 40930, \url{https://guaix.fis.ucm.es/lamps_spectra}},
+  year         = {2015}, urldate = {2026-12-18},
+  note         = {The spectra were read (18 files); the database declares no open licence}
+}
+
+% ---------------------------------------------------------------------------------------------
 % Software. Each entry is the reference its project asks for ("how to cite": CITATION.cff,
 % CITATION.bib or README, read on 2026-12-18); the version is the one the docs' runs used
 % (validation/results/*.json, "environment"), or, where those do not record it, the one

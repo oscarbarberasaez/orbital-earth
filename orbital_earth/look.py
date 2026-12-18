@@ -84,7 +84,9 @@ def _blur(x, sigma):
 ISO_Q = 0.65
 SOS_GREY = 0.18
 # the luminance of a white Lambertian panel square to the Sun outside the air, at 1 AU: the
-# solar illuminance ~133 000 lx / pi
+# solar illuminance ~133 000 lx / pi (an own round value: Allen 1973, sec. 80, gives 127 000 lx
+# but his disc luminance ~134 600 lx; the TSIS-1 spectrum, Coddington et al. 2021, weighted by
+# the CIE V(lambda) gives 134 600 lx, our calculation)
 SUN_PANEL_CD_M2 = 133_000.0 / math.pi
 
 
@@ -107,10 +109,11 @@ def exposure_white(exposure_time, f_number, iso, k_luminance=1.0):
 # camera responses: the photo's linear luminance Y = 0.18 (E / E18)^gamma (softly clipped at
 # 1) of the exposure E = L t S / N^2 (cd m^-2 s). "iso": the standard output sensitivity of
 # CIPA DC-004, after ISO 12232 (E18 = 10 / q, linear). "iss-catalogue-jpeg-20260922": fitted
-# (least squares, Y < 0.85) on 19 ISS photographs of 2026-09-22 (Nikon Z 9, 50 mm, 1/640 s, f/14-22, ISO 500-640, shutter
-# priority; the 640 px JPEGs of NASA's catalogue, processing unknown) against this renderer
-# (examples/validate_iss.py): E 7-53 measured, three scenes. It folds the camera's JPEG and
-# any error of the absolute radiance together (RAW files would separate them); provisional
+# (least squares, Y < 0.85) on 19 ISS photographs of 2026-09-22 (Nikon Z 9, 50 mm, 1/640 s,
+# f/14-22, ISO 500-640, shutter priority; the 640 px JPEGs of NASA's catalogue, processing
+# unknown) against this renderer (examples/validate_iss.py): E 7-53 measured, three scenes. It
+# folds the camera's JPEG and any error of the absolute radiance together (RAW files would
+# separate them); provisional
 RESPONSES = {"iso": (10.0 / ISO_Q, 1.0), "iss-catalogue-jpeg-20260922": (9.35, 1.06)}
 
 
