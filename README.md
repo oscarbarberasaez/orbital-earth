@@ -13,7 +13,8 @@ Its parts:
   - the relief of the cloud tops at a low Sun;
   - a fibrous cirrus veil.
 - **Surface.** A clear surface: a month of cloud-free VIIRS days, the Blue Marble Next
-  Generation and the ETOPO relief.
+  Generation and the ETOPO relief. With the day's MODIS NBAR the land takes its reflectance
+  and a RossThick-LiSparse-R bidirectional shape (its two parameters provisional).
 - **Atmosphere.** Rayleigh, aerosol and ozone, multiple scattering, the refraction of a low
   Sun, the twilight limb and the sun glint on the sea. The aerosol has OPAC's maritime Mie
   optics and, in a product built for an instant, the day's optical depth from GEOS-FP, with

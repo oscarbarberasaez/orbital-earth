@@ -48,6 +48,14 @@ two-stream model, and the engines' examples take presets.
   table) with the maritime clean by it, per ray. `aerosol_mix=False` keeps the maritime table.
   Only the phase is mixed (provisional).
 
+- **The land's albedo from MODIS's NBAR and its BRDF.** `download --what nbar` fetches MCD43A4
+  v6.1 (Planetary Computer, no account; an overview of the COGs by HTTP ranges, ~0.19 GB a day
+  for the globe) and the builders draw the land with it (the composite's texture below 500 m,
+  the composite scaled to it in its gaps); GIBS's enhanced colour read dark soils ~20 % too
+  bright. The renderer gives that land a RossThick-LiSparse-R shape anchored to the NBAR's
+  geometry, nadir at local noon (PyTorch, Warp exact and realtime; `surface_brdf`, on by
+  default with an NBAR product). v = 0.62, g = 0.19, provisional.
+
 ### Changed
 
 - **The aerosol's optics are OPAC's maritime clean (Hess et al. 1998), from Mie theory**: a

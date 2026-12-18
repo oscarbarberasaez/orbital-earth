@@ -50,7 +50,41 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
 ## Surface
 
 - **Albedo.** The clear surface of the global product (or of the patch) is read from a texture
-  pyramid at the ray's ground footprint, which is band-limited.
+  pyramid at the ray's ground footprint, which is band-limited. In a product built with the
+  day's MODIS NBAR (`download --what nbar`; docs/data.md) the land's is MCD43A4's Nadir
+  BRDF-Adjusted Reflectance (collection 6.1, bands 1, 4, 3: 645, 555, 469 nm): the reflectance
+  seen from the nadir with the Sun at the local solar noon of the product's day, the centre of
+  its 16-day window (the MCD43 user guide of UMass Boston, page "MCD43A4 NBAR product"). It
+  replaces GIBS's enhanced true colour, whose inversion reads dark soils ~20 % (red) too bright
+  at the nadir (Alberta, 2026-09-22: GIBS / VIIRS L1b 1.37, NBAR / L1b 0.99, in the
+  pre-implementation study). The composite keeps the texture below 500 m
+  (NBAR × clip(composite / its 500 m blur, 0.7, 1.4)) and fills the NBAR's gaps (persistent
+  clouds, the quality flag above 1), scaled to the NBAR by a gain over ~50 km around them;
+  permanent ice and sea ice keep their own path. The clouds' clear background stays the
+  composite's, in GIBS's coding, so the cloud extraction does not change.
+- **Bidirectional reflectance of the land.** With the NBAR the land is not Lambertian: its
+  light is multiplied by F(θs, θv, φ) / F(0, θs,noon), F = 1 + v K_vol + g K_geo, the MODIS
+  RossThick and LiSparse-R kernels (Lucht, Schaaf and Strahler 2000, sec. IV.A, eqs. 37–44,
+  with h/b = 2 and b/r = 1; the MODIS ATBD v5.0, eqs. 38–44). The denominator anchors it to
+  the NBAR's own geometry: at the nadir with the Sun at the local noon (θs,noon = |latitude −
+  declination of the product's day|) the factor is 1, so the texture's value is reproduced
+  there. Both zenith angles are held at 80° beyond it ("BRDF model results at angles larger
+  than 80° should be viewed with suspicion", Lucht et al. 2000, sec. IV.B, p. 982): the factor
+  keeps its 80° value towards the limb and the terminator. Applied in PyTorch and in Warp
+  (exact and realtime) to the land's direct light, before the glint, not to water; ice, sea ice
+  and the NBAR's gaps take it too. `Atmosphere({"surface_brdf": ...})`: `"auto"` (the default,
+  on when the product carries the NBAR), `True`, `False`.
+  - **Provisional: v = 0.62, g = 0.19**, one pair for the planet and the three channels, fitted
+    on 2026-09-22 to GOES-18 ABI (five geometries) and NOAA-20 VIIRS L1b (nadir, backward and
+    two forward passes) over western North America with the day's aerosol: red within ±5 % in
+    leave-one-group-out cross-validation (0.953–1.044); the blue does not meet it with any
+    aerosol, and takes the red's pair until it is measured on bright soils. Lucht et al.
+    do not tabulate v and g per cover; a pair per land-cover class
+    (forest 0.36/0.31, grass and crops 0.78/0.14) fitted better out of sample but is not
+    adopted.
+  - The checks: the kernels' white-sky integrals reproduce the ATBD's Table I (0.18919 and
+    −1.37767 against 0.189184 and −1.377622), the factor is 1 at the nadir at noon, Warp
+    matches PyTorch within 1e-4 (tests/test_brdf.py).
 - **Land.** Inside a patch, the land is shaded by its relief. The ETOPO slopes give the
   cosine to the Sun; 20 % of the flat ground's light is kept as skylight.
 - **Water.** It is detected as dark and blue, and gets a Cox–Munk sun glint: mean square slope
@@ -582,6 +616,9 @@ others, other cameras.
   renders within an hour or two of that instant (render-time motion is not applied).
 - The skylight on the surface arrives with the Sun's cosine; no polarisation; three colour
   channels.
+- The land's BRDF (with the NBAR): one provisional (v, g) for the planet and the three
+  channels; no hot spot beyond RossThick's; the skylight and the earthshine see the factor of
+  the direct beam's geometry; the NBAR is a 16-day model, not the day's surface.
 - The march's sample jitter is drawn per call: images are reproducible for the same batching
   (`chunk`, by default the memory plan's: the same budget on the same device).
 
