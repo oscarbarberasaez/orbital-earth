@@ -189,10 +189,16 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   and the multiple scattering's, which are the profile's). On 2026-09-22 22:30 UTC the share
   averages 0.58 over the globe, weighted by area and optical depth.
 - **Ozone.** The Chappuis band with a tent profile around 25 km: a column of 300 DU, the global
-  mean of the WMO's ozone assessment (Salawitch et al. 2019, Q3), and cross sections of 3.5, 2.4
-  and 0.6 × 10⁻²¹ cm² in R, G and B (vertical optical depths 0.028, 0.019, 0.0048). The cross
-  sections are an own choice, not band means: those of Serdyuchenko et al. 2014's data (293 K)
-  over 580–680, 500–580 and 420–500 nm are 3.39, 2.97 and 0.40 × 10⁻²¹ cm².
+  mean of the WMO's ozone assessment (Salawitch et al. 2019, Q3), and cross sections of 3.92,
+  2.90 and 0.295 × 10⁻²¹ cm² in R, G and B (vertical optical depths 0.0316, 0.0234, 0.00238):
+  the 293 K cross sections of Serdyuchenko et al. 2014 (the University of Bremen's file, every
+  0.01 nm) averaged over each channel's response weighted by the Sun's spectrum
+  (`orbital_earth/data/ozone.py`). The response is the camera's own, the row of the XYZ to
+  linear sRGB matrix times the CIE 1931 functions, without its negative lobes, and the Sun the
+  5772 K blackbody of `radiometry`; with the negative lobes the blue channel's cross section
+  comes out negative (−0.13 × 10⁻²¹ cm²), as no absorber's is. Plain means over 580–680,
+  500–580 and 420–500 nm are 3.37, 2.95 and 0.40 × 10⁻²¹ cm²; the model used 3.5, 2.4 and
+  0.6 × 10⁻²¹ cm² (an own choice) until 2026-12-19.
 - **Single scattering.** Each view ray takes 32 mid-point samples. The transmittance to the
   Sun is integrated in 16 samples, crowded towards the point, along the refracted ray. The
   bending is found by bisection.

@@ -179,11 +179,12 @@ class Atmosphere:
         # or "direct" (the beam alone)
         self.forward = float(config.get("aerosol_forward_fraction", 0.84))
         self.illumination = config.get("illumination", "total")
-        # ozone: a 300 DU column (tent profile, integral = peak x 15 km) with the Chappuis cross
-        # sections averaged over the camera bands (~580-680, 500-580, 420-500 nm: 3.5, 2.4,
-        # 0.6e-21 cm2): vertical optical depths 0.028 / 0.019 / 0.0048
-        self.ozone = vec(config.get("ozone_absorption", [0.028 / 15000, 0.019 / 15000,
-                                                         0.0048 / 15000]))  # fmt: skip
+        # ozone: a 300 DU column (the global mean, Salawitch et al. 2019, Q3; tent profile,
+        # integral = peak x 15 km) with the cross sections of Serdyuchenko et al. 2014 at 293 K
+        # weighted by the channels' responses times the Sun's spectrum (data/ozone.py: 3.92,
+        # 2.90, 0.295e-21 cm2): vertical optical depths 0.0316 / 0.0234 / 0.00238
+        self.ozone = vec(config.get("ozone_absorption", [0.0316 / 15000, 0.0234 / 15000,
+                                                         0.00238 / 15000]))  # fmt: skip
         self.top = float(config.get("top_m", 100_000.0))
         self.steps = int(config.get("steps", 32))
         self.sun_steps = int(config.get("sun_steps", 16))
