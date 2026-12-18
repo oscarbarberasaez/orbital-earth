@@ -11,11 +11,20 @@ the horizon), "night" (the oblique view at local midnight: lights, airglow, the 
 "environment" (the equirectangular map of the earthshine, 2048 x 1024). The images are
 1920 x 1080 unless --width/--height say otherwise. With --tiles the first render of a view
 also assembles its full-resolution patch; the steady ones reuse it.
+
+Each view's steady time is the median of --repeat renders after the first (10 by default),
+with its quartiles, minimum and every sample; the record holds the GPU, its driver and the
+package versions, so that a number can be traced to the machine that measured it.
 """
 
 import argparse
+import contextlib
 import json
+import platform
+import subprocess
+import sys
 import time
+from importlib import metadata
 
 import numpy as np
 import torch
@@ -25,6 +34,22 @@ from orbital_earth.frames import enu_axes, geodetic_to_ecef
 
 DAY = "2026-09-22T22:30:00Z"
 NIGHT = "2026-09-22T10:30:00Z"
+
+
+def environment():
+    """The machine and software that measured: GPU and driver, Python, the packages."""
+    env = {"python": sys.version.split()[0], "platform": platform.platform(), "packages": {}}
+    for name in ("orbital-earth", "torch", "warp-lang", "numpy"):
+        with contextlib.suppress(metadata.PackageNotFoundError):
+            env["packages"][name] = metadata.version(name)
+    try:
+        q = subprocess.run(["nvidia-smi", "--query-gpu=name,driver_version",
+                            "--format=csv,noheader"], capture_output=True, text=True, timeout=20,
+                           check=True)  # fmt: skip
+        env["gpu"] = q.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        env["gpu"] = None
+    return env
 
 
 def sync():
@@ -60,7 +85,7 @@ def main():
     p.add_argument("--width", type=int, default=1920)
     p.add_argument("--height", type=int, default=1080)
     p.add_argument("--views", default="nadir,oblique,limb,night,environment")
-    p.add_argument("--repeat", type=int, default=3, help="steady renders after the first")
+    p.add_argument("--repeat", type=int, default=10, help="steady renders after the first")
     p.add_argument("--memory-fraction", type=float)
     p.add_argument("--chunk", type=int, help="rays per call of the marcher (render's chunk)")
     p.add_argument("--texture-bits", type=int, help="16 or 8 (default: the memory plan's)")
@@ -70,7 +95,8 @@ def main():
     p.add_argument("--save", help="folder for the radiance of each view (.npy), to compare")
     a = p.parse_args()
     cuda = torch.cuda.is_available()
-    out = {"device": torch.cuda.get_device_name(0) if cuda else "cpu", "views": {}}
+    out = {"device": torch.cuda.get_device_name(0) if cuda else "cpu",
+           "environment": environment(), "views": {}}
     sync()
     t0 = time.perf_counter()
     r = EarthRenderer(a.globe, a.patch, memory_fraction=a.memory_fraction, vram_gb=a.vram,
@@ -101,7 +127,12 @@ def main():
             image = table[name](r)
             sync()
             steady.append(time.perf_counter() - t0)
-        rec = {"first_s": round(first, 2), "steady_s": round(min(steady), 3) if steady else None}
+        rec = {"first_s": round(first, 2)}
+        if steady:
+            q1, med, q3 = np.percentile(steady, [25, 50, 75])
+            rec.update(steady_s=round(float(med), 4), steady_iqr_s=[round(float(q1), 4),
+                       round(float(q3), 4)], steady_min_s=round(min(steady), 4),
+                       steady_samples_s=[round(t, 4) for t in steady])  # fmt: skip
         if cuda:
             rec["peak_extra_gb"] = round((torch.cuda.max_memory_allocated() - base) / 2**30, 3)
         if a.save:

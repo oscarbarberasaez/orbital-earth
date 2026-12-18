@@ -290,9 +290,11 @@ with `examples/benchmark.py` on an RTX 5080):
 | 2.5 GB | 8, 1/4, 0.45 M | 2.0 GB |
 
 Speed, measured with `examples/benchmark.py` on an NVIDIA GeForce RTX 5080 (16 GB, WSL2 on
-Windows 11, PyTorch 2.9 with Triton 3.5, Warp 1.19; 2026-12-18, at 42b772e and 364969f), the 15360 x 7680 global product and the tiled
-product, the free budget; the steady time of a view, its full-resolution patch already
-assembled (`--tiles <tiles> --backend torch|warp --quality exact|realtime`):
+Windows 11, PyTorch 2.9 with Triton 3.5, Warp 1.19; 2026-12-18, at 42b772e and 364969f), the
+15360 x 7680 global product and the tiled product, the free budget; the steady time of a view,
+its full-resolution patch already assembled (`--tiles <tiles> --backend torch|warp --quality
+exact|realtime`), here the fastest of 3 renders after the first (the script now records the
+median and quartiles of 10, and the machine):
 
 | backend | nadir | oblique | limb | night | earthshine map 2048 x 1024 |
 |---|---|---|---|---|---|
