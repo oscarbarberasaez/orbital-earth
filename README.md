@@ -16,7 +16,8 @@ Its parts:
   Generation and the ETOPO relief.
 - **Atmosphere.** Rayleigh, aerosol and ozone, multiple scattering, the refraction of a low
   Sun, the twilight limb and the sun glint on the sea. The aerosol has OPAC's maritime Mie
-  optics and, in a product built for an instant, the day's optical depth from GEOS-FP.
+  optics and, in a product built for an instant, the day's optical depth from GEOS-FP, with
+  its phase mixed toward OPAC's continental by the day's share of continental species.
 - **The Sun.** Its disc and its glare.
 - **Camera look.** An ACES curve, a daylight white balance and an automatic exposure fitted on
   International Space Station photographs.
