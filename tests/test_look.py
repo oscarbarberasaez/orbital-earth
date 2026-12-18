@@ -213,8 +213,8 @@ def test_camera_model_auto_balance():
 
 
 def test_a_camera_in_manual_mode_renders_the_iso_mid_grey_at_18_percent():
-    # ISO 12232: the luminance 10 N^2 / (q S t) renders as 18 % grey; twice the exposure
-    # time, twice the linear output (the ISO response is linear below its soft clip)
+    # CIPA DC-004 (ISO 12232): the luminance 10 N^2 / (q S t) renders as 18 % grey; twice the
+    # exposure time, twice the linear output (the ISO response is linear below its soft clip)
     from orbital_earth import look
 
     t, n, s = 1 / 640, 22.0, 640.0

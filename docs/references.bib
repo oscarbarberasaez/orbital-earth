@@ -72,7 +72,11 @@
   author = {{CIPA}},
   title  = {{CIPA} {DC}-004-Translation-2020: Sensitivity of digital cameras},
   institution = {Camera \& Imaging Products Association}, year = {2020}, month = sep,
-  url = {https://www.cipa.jp/std/documents/download_e.html?CIPA_DC-004-2020_E}
+  url = {https://www.cipa.jp/std/documents/download_e.html?CIPA_DC-004-2020_E},
+  note = {The source the docs follow for the standard output sensitivity S = 10/H_m (sec. 3.2)
+          and q = 0.65 (sec. 5.5(4), Explanation 4). Its normative reference is ISO 12232:2019,
+          whose ch. 7 gives the same SOS (the Introduction: SOS was first defined by DC-004-2004
+          and then taken into ISO 12232's 2nd edition)}
 }
 
 @article{cooper1969,
@@ -127,7 +131,8 @@
   author = {{NOAA Environmental Modeling Center}},
   title = {Global Forecast System ({GFS}) 1.0 Degree},
   howpublished = {NOAA National Centers for Environmental Information, NCEI DSI 6174}, year = {2004},
-  note = {Accessed [date]}}
+  url = {https://www.ncei.noaa.gov/access/metadata/landing-page/bin/iso?id=gov.noaa.ncdc:C00631},
+  urldate = {2026-12-18}}
 
 @article{emde2015,
   author = {Emde, Claudia and Barlakas, Vasileios and Cornet, C{\'e}line and Evans, Frank and Korkin, Sergey and Ota, Yoshifumi and Labonnote, Laurent C. and Lyapustin, Alexei and Macke, Andreas and Mayer, Bernhard and Wendisch, Manfred},
@@ -223,8 +228,11 @@
 @misc{kelso,
   author = {Kelso, T. S.},
   title = {{CelesTrak}: {NORAD} {GP} element sets},
-  howpublished = {\url{https://celestrak.org/NORAD/elements/gp.php}},
-  note = {Data from the US Space Force catalogue; accessed [date]}}
+  howpublished = {\url{https://celestrak.org/NORAD/elements/}},
+  urldate = {2026-12-18},
+  note = {Data from the US Space Force catalogue, served by the query interface
+          https://celestrak.org/NORAD/elements/gp.php (which answers only to a query, e.g.
+          ?CATNR=25544\&FORMAT=TLE)}}
 
 @article{krisciunas1991,
   author  = {Krisciunas, Kevin and Schaefer, Bradley E.},
@@ -280,7 +288,8 @@
   author = {{NOAA National Centers for Environmental Information}},
   title = {{ETOPO} 2022 15 Arc-Second Global Relief Model},
   publisher = {NOAA National Centers for Environmental Information}, year = {2022},
-  doi = {10.25921/fd45-gt74}, note = {30 arc-second surface grid; CC0-1.0. Accessed [date]}}
+  doi = {10.25921/fd45-gt74}, urldate = {2026-12-18},
+  note = {30 arc-second surface grid; CC0-1.0}}
 
 @techreport{nima2000,
   author      = {{National Imagery and Mapping Agency}},
@@ -295,7 +304,8 @@
   author = {{NOAA}},
   title = {{NOAA Global Forecast System (GFS)}, Registry of Open Data on {AWS}},
   howpublished = {\url{https://registry.opendata.aws/noaa-gfs-bdp-pds/}},
-  note = {Bucket arn:aws:s3:::noaa-gfs-bdp-pds; accessed [date]}}
+  urldate = {2026-12-18},
+  note = {Bucket arn:aws:s3:::noaa-gfs-bdp-pds}}
 
 @dataset{osisaf2005,
   author = {{EUMETSAT OSI SAF}},
@@ -470,4 +480,133 @@
   doi     = {10.1080/20014422.1929.11880498},
   note    = {Cited for the name of the exponent only. Metadata checked in Crossref; full
              text not read}
+}
+
+% ---------------------------------------------------------------------------------------------
+% Software. Each entry is the reference its project asks for ("how to cite": CITATION.cff,
+% CITATION.bib or README, read on 2026-12-18); the version is the one the docs' runs used
+% (validation/results/*.json, "environment"), or, where those do not record it, the one
+% installed in the environment of the runs, or the lower bound of pyproject.toml.
+
+@inproceedings{paszke2019,
+  author    = {Paszke, Adam and Gross, Sam and Massa, Francisco and Lerer, Adam and Bradbury, James and Chanan, Gregory and Killeen, Trevor and Lin, Zeming and Gimelshein, Natalia and Antiga, Luca and Desmaison, Alban and K{\"o}pf, Andreas and Yang, Edward and DeVito, Zach and Raison, Martin and Tejani, Alykhan and Chilamkurthy, Sasank and Steiner, Benoit and Fang, Lu and Bai, Junjie and Chintala, Soumith},
+  title     = {{PyTorch}: An Imperative Style, High-Performance Deep Learning Library},
+  booktitle = {Advances in Neural Information Processing Systems 32 (NeurIPS 2019)},
+  pages     = {8024--8035}, year = {2019},
+  eprint    = {1912.01703}, archiveprefix = {arXiv},
+  note      = {PyTorch 2.9.1 (WSL2) and 2.11.0 (Windows), CUDA 12.8 builds}
+}
+
+@inproceedings{ansel2024,
+  author    = {Ansel, Jason and Yang, Edward and He, Horace and Gimelshein, Natalia and Jain, Animesh and Voznesensky, Michael and others},
+  title     = {{PyTorch} 2: Faster Machine Learning Through Dynamic {Python} Bytecode Transformation and Graph Compilation},
+  booktitle = {Proceedings of the 29th ACM International Conference on Architectural Support for Programming Languages and Operating Systems, Volume 2 (ASPLOS '24)},
+  pages     = {929--947}, year = {2024}, publisher = {ACM},
+  doi       = {10.1145/3620665.3640366},
+  note      = {The preferred citation of PyTorch's CITATION.cff since PyTorch 2; 49 authors}
+}
+
+@misc{macklin2022,
+  author       = {Macklin, Miles},
+  title        = {Warp: A High-performance {Python} Framework for {GPU} Simulation and Graphics},
+  howpublished = {NVIDIA GPU Technology Conference (GTC), \url{https://github.com/NVIDIA/warp}},
+  year         = {2022}, month = mar,
+  note         = {warp-lang 1.19.0 (WSL2) and 1.20.1 (Windows)}
+}
+
+@article{harris2020,
+  author  = {Harris, Charles R. and Millman, K. Jarrod and van der Walt, St{\'e}fan J. and Gommers, Ralf and Virtanen, Pauli and Cournapeau, David and Wieser, Eric and Taylor, Julian and Berg, Sebastian and Smith, Nathaniel J. and Kern, Robert and Picus, Matti and Hoyer, Stephan and van Kerkwijk, Marten H. and Brett, Matthew and Haldane, Allan and Fern{\'a}ndez del R{\'i}o, Jaime and Wiebe, Mark and Peterson, Pearu and G{\'e}rard-Marchant, Pierre and Sheppard, Kevin and Reddy, Tyler and Weckesser, Warren and Abbasi, Hameer and Gohlke, Christoph and Oliphant, Travis E.},
+  title   = {Array programming with {NumPy}},
+  journal = {Nature}, volume = {585}, pages = {357--362}, year = {2020},
+  doi     = {10.1038/s41586-020-2649-2},
+  note    = {NumPy 2.5.5}
+}
+
+@article{virtanen2020,
+  author  = {Virtanen, Pauli and Gommers, Ralf and Oliphant, Travis E. and Haberland, Matt and Reddy, Tyler and Cournapeau, David and Burovski, Evgeni and Peterson, Pearu and Weckesser, Warren and Bright, Jonathan and {van der Walt}, St{\'e}fan J. and Brett, Matthew and Wilson, Joshua and Millman, K. Jarrod and Mayorov, Nikolay and Nelson, Andrew R. J. and Jones, Eric and Kern, Robert and Larson, Eric and Carey, C J and Polat, {\.I}lhan and Feng, Yu and Moore, Eric W. and {VanderPlas}, Jake and Laxalde, Denis and Perktold, Josef and Cimrman, Robert and Henriksen, Ian and Quintero, E. A. and Harris, Charles R. and Archibald, Anne M. and Ribeiro, Ant{\^o}nio H. and Pedregosa, Fabian and {van Mulbregt}, Paul and {SciPy 1.0 Contributors}},
+  title   = {{SciPy} 1.0: Fundamental Algorithms for Scientific Computing in {Python}},
+  journal = {Nature Methods}, volume = {17}, pages = {261--272}, year = {2020},
+  doi     = {10.1038/s41592-019-0686-2},
+  note    = {SciPy 1.18.1}
+}
+
+@article{bradski2000,
+  author  = {Bradski, G.},
+  title   = {The {OpenCV} Library},
+  journal = {Dr. Dobb's Journal of Software Tools}, year = {2000},
+  note    = {The citation OpenCV's wiki asks for (CiteOpenCV); opencv-python-headless 5.1.0.95}
+}
+
+@inproceedings{todorov2012,
+  author    = {Todorov, Emanuel and Erez, Tom and Tassa, Yuval},
+  title     = {{MuJoCo}: A physics engine for model-based control},
+  booktitle = {2012 IEEE/RSJ International Conference on Intelligent Robots and Systems},
+  pages     = {5026--5033}, year = {2012}, publisher = {IEEE},
+  doi       = {10.1109/IROS.2012.6386109},
+  note      = {MuJoCo 4.0.1 (the examples' environment; not recorded in validation/results)}
+}
+
+@misc{nvidia_isaacsim,
+  author       = {{NVIDIA}},
+  title        = {Isaac Sim},
+  howpublished = {\url{https://github.com/isaac-sim/IsaacSim}},
+  note         = {As its CITATION.cff gives it (type software, Apache-2.0). Isaac Sim 6.1.0-rc.26, the
+                  build the Isaac examples ran on (not recorded in validation/results)}
+}
+
+@article{mittal2025,
+  author  = {Mittal, Mayank and Roth, Pascal and Tigue, James and Richard, Antoine and Zhang, Octi and Du, Peter and Serrano-Mu{\~n}oz, Antonio and Yao, Xinjie and Zurbr{\"u}gg, Ren{\'e} and Rudin, Nikita and others},
+  title   = {Isaac {Lab}: A {GPU}-Accelerated Simulation Framework for Multi-Modal Robot Learning},
+  journal = {arXiv preprint arXiv:2511.04831}, year = {2025},
+  doi     = {10.48550/arXiv.2511.04831},
+  note    = {The preferred citation of Isaac Lab's CITATION.cff (107 authors, NVIDIA). orbital-earth
+             does not use Isaac Lab: its Isaac examples run on Isaac Sim alone (nvidia_isaacsim)}
+}
+
+@misc{ecmwf2017eccodes,
+  author       = {{ECMWF}},
+  title        = {{ecCodes}},
+  howpublished = {European Centre for Medium-Range Weather Forecasts, \url{https://confluence.ecmwf.int/display/ECC}},
+  year         = {2017},
+  note         = {As ECMWF's eLibrary lists it (record 80526); the project gives no other citation.
+                  eccodes >= 2.30 (pyproject.toml); the version that decoded the docs' GFS winds was
+                  not recorded}
+}
+
+@inproceedings{vallado2006,
+  author    = {Vallado, David A. and Crawford, Paul and Hujsak, Richard and Kelso, T. S.},
+  title     = {Revisiting Spacetrack Report \#3},
+  booktitle = {AIAA/AAS Astrodynamics Specialist Conference and Exhibit},
+  address   = {Keystone, CO}, year = {2006},
+  doi       = {10.2514/6.2006-6753},
+  note      = {The paper whose C++ code the sgp4 package compiles (its README)}
+}
+
+@software{rhodes_sgp4,
+  author = {Rhodes, Brandon},
+  title  = {sgp4: The {C++} {SGP4} routine that, given an {Earth} satellite {TLE}, computes its position},
+  url    = {https://github.com/brandon-rhodes/python-sgp4},
+  version = {2.27},
+  note   = {sgp4 2.27, installed in the environment of the runs (WSL2); not recorded in
+            validation/results}
+}
+
+@software{vankerkwijk_pyerfa,
+  author  = {van Kerkwijk, Marten and Tollerud, Erik and Woillez, Julien and Robitaille, Thomas and Bray, E. M. and Valentino, Antonio and others},
+  title   = {{PyERFA}: {Python} bindings for {ERFA}},
+  publisher = {Zenodo},
+  doi     = {10.5281/zenodo.3940699},
+  version = {2.0.1.5},
+  note    = {The DOI its README asks to cite (Zenodo, the record of v1.7.0; v2.0.1.5 is
+             doi:10.5281/zenodo.14072435). pyerfa 2.0.1.5, installed in the environment of
+             validation/frames_vs_erfa.py (not recorded in its JSON)}
+}
+
+@software{tollerud_erfa,
+  author    = {Tollerud, Erik and Pascual, Sergio and others},
+  title     = {{ERFA}: Essential Routines for Fundamental Astronomy},
+  publisher = {Zenodo},
+  doi       = {10.5281/zenodo.3564896},
+  note      = {The DOI of ERFA's README ("Cite As"; Zenodo, the record of v1.7.0). ERFA is the
+               BSD-licensed copy of the IAU SOFA library}
 }

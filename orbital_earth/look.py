@@ -76,10 +76,11 @@ def _blur(x, sigma):
     return cv2.GaussianBlur(x, (k, k), sigma)
 
 
-# a camera in manual mode (ISO 12232 standard output sensitivity, as CIPA DC-004 sec. 3.2 and
-# 5.5 give it): the sensor exposure of a scene luminance L is H = q L t / N^2, q = 0.65 =
-# tau pi / 4 with a lens transmittance tau = 0.828 (CIPA DC-004 sec. 5.5(4) and its
-# Explanation 4), and an exposure of 10 / S lux s renders as 18 % grey
+# a camera in manual mode (the standard output sensitivity S = 10 / Hm of CIPA DC-004:2020,
+# sec. 3.2 and 5.5, which follows ISO 12232:2019, ch. 7): the sensor exposure of a scene
+# luminance L is H = q L t / N^2, q = 0.65 = tau pi / 4 with a lens transmittance tau = 0.828
+# (CIPA DC-004 sec. 5.5(4) and its Explanation 4), and an exposure of 10 / S lux s renders as
+# 18 % grey
 ISO_Q = 0.65
 SOS_GREY = 0.18
 # the luminance of a white Lambertian panel square to the Sun outside the air, at 1 AU: the
@@ -97,16 +98,16 @@ def luminance_cd_m2(radiance, k_luminance=1.0):
 def exposure_white(exposure_time, f_number, iso, k_luminance=1.0):
     """The white (renderer units, 1 before the camera curve) of a camera in manual mode with
     the exposure time (s), f-number and ISO: the luminance that renders as 18 % grey is
-    10 N^2 / (q S t) cd m^-2 (ISO 12232 standard output sensitivity), the white 1 / 0.18 of
-    it. Nothing is fitted: the render is exposed as that camera would be."""
+    10 N^2 / (q S t) cd m^-2 (standard output sensitivity: CIPA DC-004, after ISO 12232), the
+    white 1 / 0.18 of it. Nothing is fitted: the render is exposed as that camera would be."""
     grey_cd_m2 = 10.0 * f_number**2 / (ISO_Q * iso * exposure_time)
     return grey_cd_m2 / SOS_GREY / SUN_PANEL_CD_M2 * k_luminance
 
 
 # camera responses: the photo's linear luminance Y = 0.18 (E / E18)^gamma (softly clipped at
-# 1) of the exposure E = L t S / N^2 (cd m^-2 s). "iso": ISO 12232's standard output sensitivity
-# (E18 = 10 / q, linear). "iss-catalogue-jpeg-20260922": fitted (least squares, Y < 0.85) on 19
-# ISS photographs of 2026-09-22 (Nikon Z 9, 50 mm, 1/640 s, f/14-22, ISO 500-640, shutter
+# 1) of the exposure E = L t S / N^2 (cd m^-2 s). "iso": the standard output sensitivity of
+# CIPA DC-004, after ISO 12232 (E18 = 10 / q, linear). "iss-catalogue-jpeg-20260922": fitted
+# (least squares, Y < 0.85) on 19 ISS photographs of 2026-09-22 (Nikon Z 9, 50 mm, 1/640 s, f/14-22, ISO 500-640, shutter
 # priority; the 640 px JPEGs of NASA's catalogue, processing unknown) against this renderer
 # (examples/validate_iss.py): E 7-53 measured, three scenes. It folds the camera's JPEG and
 # any error of the absolute radiance together (RAW files would separate them); provisional

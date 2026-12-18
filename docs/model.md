@@ -436,9 +436,9 @@ choice; for physical images use a camera in manual mode (below).
 renders as a camera with an exposure time t, f-number N and ISO S would: the exposure
 E = L t S / N² of each pixel's luminance L (cd m⁻²; a white panel square to the Sun is
 133 000 / π cd m⁻²) through a camera response, nothing fitted to the image. The responses are
-ISO 12232's standard output sensitivity as CIPA DC-004 gives it ("iso": 18 % grey at E = 10/q,
-linear; q = 0.65 = τπ/4 for a lens transmittance τ = 0.828, CIPA DC-004 §5.5 and its
-Explanation 4) and
+the standard output sensitivity S = 10/H_m of CIPA DC-004:2020 (§3.2 and §5.5), which follows
+ISO 12232:2019 (ch. 7) ("iso": 18 % grey at E = 10/q, linear; q = 0.65 = τπ/4 for a lens
+transmittance τ = 0.828, CIPA DC-004 §5.5(4) and its Explanation 4) and
 the one fitted to NASA's catalogue JPEGs of ISS photographs below ("iss-catalogue-jpeg-20260922",
 provisional).
 
@@ -462,9 +462,9 @@ the photo's own settings, E = L t S / N², is compared with the photo's luminanc
   offsets have a standard deviation of 0.17 stops; each scene evaluated on a response fitted to
   the four others, 0.24 stops (from −0.38 to +0.56); two photographs of one scene at f/14 and
   f/22 differ by up to ~0.4 stops: the exposure holds to ~0.2–0.5 stops, not better;
-- absolute: the fitted 18 % grey sits 1.0 stop below ISO 12232's (15.4): the catalogue JPEGs
-  render brighter than the standard and/or the rendered radiance is low; JPEGs cannot tell them
-  apart. The slope of the response (0.74 on all the blocks, 0.76 on the land alone) is not the
+- absolute: the fitted 18 % grey sits 1.0 stop below the standard's (CIPA DC-004 and
+  ISO 12232: E = 10/q = 15.4): the catalogue JPEGs render brighter than the standard and/or the
+  rendered radiance is low; JPEGs cannot tell them apart. The slope of the response (0.74 on all the blocks, 0.76 on the land alone) is not the
   sRGB-decoded JPEG's of a linear camera either: the camera's tone curve and the render's
   contrast are confounded;
 - the open sea against the land beside it (`--globe`: the blocks of open water in the
@@ -568,3 +568,25 @@ straightforward computation):
   average); else the global layer at 1/2 (5.2 km texels) or 1/4 (10.4 km) of its
   resolution, averaged in linear light (the clouds and the ground of the global layer then
   blur; a patch keeps its own); the rays per call fill the rest (fewer calls, faster).
+
+## Software
+
+The libraries the renderer, its data and its checks rest on, each with the reference its project
+asks for (`references.bib`), and the version the docs' runs used: the `environment` of
+`validation/results/*.json` where it records it (two environments: WSL2 Ubuntu and Windows 11),
+else the version installed where the runs were made, else `pyproject.toml`'s lower bound.
+
+| Library | Used for | Reference | Version |
+|---|---|---|---|
+| PyTorch | the renderer (`backend="torch"`) | Paszke et al. 2019 (`paszke2019`); PyTorch's CITATION.cff now prefers Ansel et al. 2024 (`ansel2024`) | 2.9.1 (WSL2), 2.11.0 (Windows), CUDA 12.8 |
+| NVIDIA Warp | the fast renderer (`backend="warp"`, `orbital_earth.fast`) | Macklin 2022 (`macklin2022`) | 1.19.0 (WSL2), 1.20.1 (Windows) |
+| NumPy | throughout | Harris et al. 2020 (`harris2020`) | 2.5.5 |
+| SciPy | the data (`data` extra) and some checks | Virtanen et al. 2020 (`virtanen2020`) | 1.18.1 |
+| OpenCV | image resampling and filters | Bradski 2000 (`bradski2000`) | 5.1.0.95 (opencv-python-headless) |
+| sgp4 | satellite orbits from TLEs (`data` extra) | Vallado et al. 2006 (`vallado2006`), the package Rhodes (`rhodes_sgp4`) | 2.27 (installed; not in the JSONs) |
+| ecCodes | decoding GFS's GRIB2 (`data` extra) | ECMWF (`ecmwf2017eccodes`) | ≥ 2.30 (`pyproject.toml`; the version used was not recorded) |
+| PyERFA / ERFA | the reference of `validation/frames_vs_erfa.py` | `vankerkwijk_pyerfa`, `tollerud_erfa` | pyerfa 2.0.1.5 (installed; not in the JSON) |
+| MuJoCo | the MuJoCo examples | Todorov et al. 2012 (`todorov2012`) | 4.0.1 (installed; not in the JSONs) |
+| Isaac Sim | the Isaac examples | NVIDIA (`nvidia_isaacsim`) | 6.1.0-rc.26 (installed; not in the JSONs) |
+| Isaac Lab | not used by orbital-earth (for an article that cites it beside Isaac Sim) | Mittal et al. 2025 (`mittal2025`) | — |
+| miepython, PythonicDISORT | the clouds' reflectance table (`table` extra) | Prahl (`prahl2026`), Ho 2024 (`ho2024`) | 3.4.0, 2.0.3 |

@@ -511,8 +511,8 @@ for the engine examples.
   f-number, ISO) is set by the camera, not the image. Against 35 ISS photographs of the data's
   day (five scenes, mostly desert, with the Mediterranean and the Levant coast) the exposure's
   scaling with the settings holds to ~0.2–0.5 stops out of sample; the absolute level is 1.0
-  stop off ISO 12232 for NASA's catalogue JPEGs (camera and radiance not separable from
-  JPEGs); the open sea renders ~0.2 stops brighter than the land beside it would have it
+  stop off the standard output sensitivity (CIPA DC-004, after ISO 12232) for NASA's catalogue
+  JPEGs (camera and radiance not separable from JPEGs); the open sea renders ~0.2 stops brighter than the land beside it would have it
   (0.05–0.5, uncertain with the JPEGs' tone curve). Provisional.
 - **Memory and time.** See GPU memory and speed: below ~2.5 GB of GPU memory with the global
   product and a 51 Mpx patch (~0.8 GB with the global product alone) the renderer refuses to

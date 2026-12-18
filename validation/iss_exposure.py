@@ -15,7 +15,7 @@ response to all (blocks of 16 px), leaving out the two 95 mm photographs whose p
 Claim (docs/model.md, "Validation against ISS photographs"; README, "Exposure"): 35
 photographs, the settings span 1.66 stops; one response for all (gamma 0.74) leaves the
 photos' offsets a standard deviation of 0.17 stops, each scene held out 0.24; the fitted 18 %
-grey 1.0 stop below ISO 12232's.
+grey 1.0 stop below the standard output sensitivity's (CIPA DC-004, after ISO 12232).
 
 Needs a CUDA GPU (~5 GB free) and a global product of the day (`--globe`; the docs' run used
 one built `--at` 11:17 UTC, the photos' time); downloads 37 x ~0.2 MB into

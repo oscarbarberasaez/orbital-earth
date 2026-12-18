@@ -12,8 +12,8 @@ then refined). The view is then rendered with that pose and compared:
   luminance (its sRGB decoded): one camera curve fitted to all photos together. If the
   rendered radiance and the exposure equation hold, every photo falls on that one curve
   whatever its settings; the spread of the photos' offsets from it (in stops) is the check;
-- that curve's mid-grey against the ISO 12232 standard output sensitivity (E = 10 / q for
-  18 % grey, q = 0.65).
+- that curve's mid-grey against the standard output sensitivity of CIPA DC-004, after
+  ISO 12232 (E = 10 / q for 18 % grey, q = 0.65).
 
     python examples/validate_iss.py --globe <globe built --at the photos' time> \\
         --photos <folder with the 640 px JPEGs and photos.json> --output <folder>

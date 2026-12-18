@@ -1,6 +1,7 @@
 """The analysis of examples/validate_iss.py: one camera curve for all the photos, each photo's
-offset from it, the curve's mid-grey against ISO 12232, and side-by-side images (the photo; the
-render exposed with the photo's own settings through the fitted curve; their difference).
+offset from it, the curve's mid-grey against CIPA DC-004 (ISO 12232), and side-by-side images
+(the photo; the render exposed with the photo's own settings through the fitted curve; their
+difference).
 
 Per photo also the open sea's offset from the land's (in stops, photo over render): the blocks
 of open water in the product (`--globe`: each pixel's ray met the ground where its surface is
@@ -23,7 +24,7 @@ import numpy as np
 
 from orbital_earth import look
 
-ISO_GREY_EXPOSURE = 10.0 / look.ISO_Q  # E = L t S / N^2 that ISO 12232 renders as 18 % grey
+ISO_GREY_EXPOSURE = 10.0 / look.ISO_Q  # E = L t S / N^2 that CIPA DC-004 renders as 18 % grey
 
 
 def srgb_to_linear(v):
