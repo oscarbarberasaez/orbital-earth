@@ -222,6 +222,7 @@ class Globe:
         self.lights = None  # night lights (Texture of one channel), see load_globe
         self.wind = None  # the surface wind speed (m/s) map of the sun glint, see load_globe
         self.aod = None  # the day's aerosol optical depth at 550 nm (map), see load_globe
+        self.aod_continental = None  # its share of continental species (map), see load_globe
         # the albedo of the multiple scattering's ground (clouds included), on a coarse grid
         level = max(0, round(math.log2(int(ground.levels[0, 2]) / MS_ALBEDO_COLUMNS)))
         self.ms_albedo = ms_albedo_map(ground, own, level)
@@ -405,7 +406,9 @@ def load_globe(folder, atm, config=None, dtype=torch.float16, reduce=1):
     wind over the sea from wind10.npy (m/s, the product's instant) when the product has it,
     else the atmosphere's uniform `wind_m_s`. The air's aerosol follows the day's optical depth
     at 550 nm from aerosol.npy (data.aerosol: GEOS-FP) when the product has it and the
-    atmosphere's `aerosol_map` (default True), else the profile's everywhere (tau550, ~0.13).
+    atmosphere's `aerosol_map` (default True), else the profile's everywhere (tau550, ~0.13);
+    its phase mixes in the continental average by the day's share of continental species
+    (aerosol.npy's third map, with the atmosphere's `aerosol_mix`).
     `dtype`: the textures' storage (float16, or
     uint8 for 8-bit sRGB codes); `reduce`: 1, 2 or 4, the layer at that fraction of its
     resolution (the images averaged in linear light; the cloud tops' maps as they are)."""
@@ -461,8 +464,11 @@ def load_globe(folder, atm, config=None, dtype=torch.float16, reduce=1):
         globe.wind = smooth_wind(torch.as_tensor(np.load(folder / "wind10.npy").astype(
             np.float32), device=device))  # fmt: skip
     if atm.aerosol_map and (folder / "aerosol.npy").exists():  # the day's aerosol
-        globe.aod = torch.as_tensor(np.load(folder / "aerosol.npy")[0].astype(np.float32),
-                                    device=device)  # fmt: skip
+        aerosol = np.load(folder / "aerosol.npy")
+        globe.aod = torch.as_tensor(aerosol[0].astype(np.float32), device=device)
+        if len(aerosol) > 2 and atm.phase_continental is not None:  # its continental share
+            globe.aod_continental = torch.as_tensor(aerosol[2].astype(np.float32),
+                                                    device=device)  # fmt: skip
     return globe
 
 

@@ -323,6 +323,11 @@ class FastRenderer:
             table = (atm.phase_table.T / (4 * math.pi)).contiguous()
             a.phase = self._array(table, dtype=wp.vec3)
             a.phase_n, a.phase_inv_step = int(table.shape[0]), 1.0 / atm.phase_step
+        # the continental average's table, mixed in by the day's share (globe.aod_continental)
+        a.has_mix = int(not a.hg and atm.phase_continental is not None)
+        a.phase_c = (self._array((atm.phase_continental.T / (4 * math.pi)).contiguous(),
+                                 dtype=wp.vec3)
+                     if a.has_mix else a.phase)  # fmt: skip
         a.tau_inv = 1.0 / atm.tau550
         a.steps = atm.steps
         a.lut_low, a.lut_high = atm._lut_low, atm._lut_high
@@ -362,6 +367,9 @@ class FastRenderer:
         aod = getattr(globe, "aod", None)  # the day's aerosol (clouds.aerosol_scale)
         s.has_aod = int(aod is not None)
         s.aod = self._array(aod if s.has_aod else torch.zeros((2, 2), device=dev))
+        share = getattr(globe, "aod_continental", None)  # its share of continental species
+        s.has_aod_c = int(s.has_aod and share is not None)
+        s.aod_c = self._array(share if s.has_aod_c else torch.zeros((2, 2), device=dev))
         return s
 
     def _lights(self):

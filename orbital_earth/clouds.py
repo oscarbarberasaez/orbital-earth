@@ -415,14 +415,20 @@ def _top_at(globe, patch, fixed, footprint=None):
 def aerosol_scale(globe, atm, origin, rays, ground, d_ground, turn):
     """Each ray's aerosol over the atmosphere's profile (N,, float32; atmosphere.march): the
     day's optical depth at 550 nm (globe.aod) where the ray meets the ground, or at its closest
-    approach to it if it misses, over the profile's `tau550`; None without the day's map."""
+    approach to it if it misses, over the profile's `tau550`; None without the day's map. With
+    the day's share of continental species (globe.aod_continental) and the atmosphere's
+    continental phase, (N, 2): the scale and that share there."""
     if getattr(globe, "aod", None) is None:
         return None
     d = torch.where(ground, d_ground, torch.clamp(-dot(rays, origin), min=0.0))
     fixed = times(origin + d[:, None] * rays, turn.T).to(torch.float32)
     lat = geodetic(torch.arcsin(torch.clamp(fixed[:, 2] / norm(fixed), -1, 1)))
     lon = torch.atan2(fixed[:, 1], fixed[:, 0])
-    return grid_bilinear(globe.aod, lat, lon) * (1.0 / atm.tau550)
+    scale = grid_bilinear(globe.aod, lat, lon) * (1.0 / atm.tau550)
+    share = getattr(globe, "aod_continental", None)
+    if share is None or atm.phase_continental is None:
+        return scale
+    return torch.stack([scale, grid_bilinear(share, lat, lon)], dim=1)
 
 
 def radiance(view, k, u, v, globe, atm, patch, k_rgb, samples=1, chunk=8_000_000, rays=None,

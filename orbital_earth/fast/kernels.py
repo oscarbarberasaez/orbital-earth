@@ -157,6 +157,8 @@ class Air:
     phase_n: int
     phase_inv_step: float  # 1 / its step (rad)
     tau_inv: float  # 1 / the profile's optical depth at 550 nm (the day's map over it)
+    has_mix: int  # the continental average's table mixed in by the day's share (1) or not
+    phase_c: wp.array(dtype=wp.vec3)  # its table, as `phase`
     top: float
     top64: wp.float64
     steps: int
@@ -196,6 +198,8 @@ class Surface:
     has_ms_albedo: int
     aod: wp.array2d(dtype=float)  # the day's aerosol optical depth at 550 nm
     has_aod: int
+    aod_c: wp.array2d(dtype=float)  # its share of continental species
+    has_aod_c: int
 
 
 @wp.struct
@@ -555,16 +559,21 @@ def extinction(air: Air, h_in: float):
 
 
 @wp.func
-def mie_phase(air: Air, mu: float):
+def mie_phase(air: Air, mu: float, mix: float):
     """Atmosphere.phase's aerosol part (per sr, per channel) at a scattering cosine: its table
-    read linearly in the angle, or the Henyey-Greenstein."""
+    read linearly in the angle, or the Henyey-Greenstein; `mix` the share of the continental
+    average's table (with has_mix)."""
     if air.hg != 0:
         g = air.g
         return wp.vec3((1.0 - g * g) / (4.0 * PI * wp.pow(1.0 + g * g - 2.0 * g * mu, 1.5)))
     x = wp.acos(wp.clamp(mu, -1.0, 1.0)) * air.phase_inv_step
     i0 = wp.min(int(x), air.phase_n - 2)
     w = x - float(i0)
-    return air.phase[i0] * (1.0 - w) + air.phase[i0 + 1] * w
+    p = air.phase[i0] * (1.0 - w) + air.phase[i0 + 1] * w
+    if air.has_mix != 0 and mix > 0.0:
+        c = air.phase_c[i0] * (1.0 - w) + air.phase_c[i0 + 1] * w
+        p = p + mix * (c - p)
+    return p
 
 
 @wp.func
@@ -602,10 +611,10 @@ def air_step(air: Air, q: float, b32: float, os32: float, rs32: float, p_r: floa
 
 @wp.func
 def air_march(air: Air, ray: wp.vec3d, origin: wp.vec3d, sun: wp.vec3d, end: wp.float64,
-              albedo: wp.vec3, aer: float):  # fmt: skip
+              albedo: wp.vec3, aer: wp.vec2):  # fmt: skip
     """Atmosphere.march (the table's path, beam=True): the in-scattered radiance per unit
     solar irradiance, the transmittance and the beam's transmittance from `origin` to `end`
-    (the aerosol times `aer`)."""
+    (the aerosol times aer[0], its phase with the continental share aer[1])."""
     b = wp.dot(ray, origin)
     c = wp.dot(origin, origin)
     rs = wp.dot(ray, sun)
@@ -621,7 +630,7 @@ def air_march(air: Air, ray: wp.vec3d, origin: wp.vec3d, sun: wp.vec3d, end: wp.
     ds = wp.float32(length / wp.float64(air.steps))
     mu = wp.float32(rs)
     p_r = 3.0 / (16.0 * PI) * (1.0 + mu * mu)
-    p_m = mie_phase(air, mu)
+    p_m = mie_phase(air, mu, aer[1])
     q = wp.float32(c - R64 * R64)
     b32 = wp.float32(b)
     rs32 = wp.float32(rs)
@@ -632,7 +641,7 @@ def air_march(air: Air, ray: wp.vec3d, origin: wp.vec3d, sun: wp.vec3d, end: wp.
     straight = wp.vec3(1.0)
     for i in range(air.steps):
         d = start32 + (float(i) + 0.5) * ds
-        light, trans, straight = air_step(air, q, b32, os32, rs32, p_r, p_m, albedo, aer, d,
+        light, trans, straight = air_step(air, q, b32, os32, rs32, p_r, p_m, albedo, aer[0], d,
                                           ds, light, trans, straight)  # fmt: skip
     return light, trans, straight
 
@@ -988,7 +997,7 @@ def aerosol_parts(l_ray: wp.vec3, l_mie: wp.vec3, l_ms: wp.vec3, l_msg: wp.vec3,
 
 @wp.func
 def air_read(lt: Light, air: Air, ray: wp.vec3d, origin: wp.vec3d, end_kind: int,
-             albedo: wp.vec3, aer: float):  # fmt: skip
+             albedo: wp.vec3, aer: wp.vec2):  # fmt: skip
     """air_march from the light's table (`end_kind`: 0 the ground, 1 space, 2 the clouds'
     shell, 3 the veil): the in-scattered light, the transmittance and the beam's; the aerosol
     times `aer` (aerosol_parts)."""
@@ -1018,7 +1027,7 @@ def air_read(lt: Light, air: Air, ray: wp.vec3d, origin: wp.vec3d, end_kind: int
     l_msg = tab_bilinear(lt.tab, base + 3, row, w00, w01, w10, w11)
     trans = tab_bilinear(lt.tab, base + 4, row, w00, w01, w10, w11)
     straight = tab_bilinear(lt.tab, base + 5, row, w00, w01, w10, w11)
-    if aer != 1.0:
+    if aer[0] != 1.0:
         l_ray0 = tab_bilinear(lt.tab, base + 6, row, w00, w01, w10, w11)
         l_ms0 = tab_bilinear(lt.tab, base + 7, row, w00, w01, w10, w11)
         l_msg0 = tab_bilinear(lt.tab, base + 8, row, w00, w01, w10, w11)
@@ -1026,10 +1035,10 @@ def air_read(lt: Light, air: Air, ray: wp.vec3d, origin: wp.vec3d, end_kind: int
         l_mie0 = tab_bilinear(lt.tab, base + 10, row, w00, w01, w10, w11)
         l_ray, l_mie, l_ms, l_msg, trans, straight = aerosol_parts(
             l_ray, l_mie, l_ms, l_msg, trans, straight, l_ray0, l_ms0, l_msg0, trans0, l_mie0,
-            aer)
+            aer[0])
     mu = wp.float32(wp.dot(ray, lt.sun))
     p_r = 3.0 / (16.0 * PI) * (1.0 + mu * mu)
-    p_m = mie_phase(air, mu)
+    p_m = mie_phase(air, mu, aer[1])
     light = (l_ray * p_r + wp.cw_mul(l_mie, p_m) + l_ms
              + wp.cw_mul(albedo - wp.vec3(air.ms_albedo), l_msg))  # fmt: skip
     return light, trans, straight
@@ -1158,15 +1167,19 @@ def lat_lon(fixed: wp.vec3, k: float):
 def aerosol_at(geo: Geo, air: Air, surf: Surface, ray: wp.vec3d, ground: bool, lat: float,
                lon: float):  # fmt: skip
     """clouds.aerosol_scale: the day's aerosol optical depth over the profile's where the ray
-    meets the ground (its lat, lon) or at its closest approach if it misses; 1 without it."""
+    meets the ground (its lat, lon) or at its closest approach if it misses (1 without it), and
+    the share of continental species there (0 without it)."""
     if surf.has_aod == 0:
-        return 1.0
+        return wp.vec2(1.0, 0.0)
     la = float(lat)
     lo = float(lon)
     if not ground:
         t = wp.max(-wp.dot(ray, geo.origin), wp.float64(0.0))
         la, lo = lat_lon(wp.vec3(geo.turn @ (geo.origin + t * ray)), geo.stretch)
-    return grid_bilinear(surf.aod, la, lo) * air.tau_inv
+    share = float(0.0)
+    if surf.has_aod_c != 0:
+        share = grid_bilinear(surf.aod_c, la, lo)
+    return wp.vec2(grid_bilinear(surf.aod, la, lo) * air.tau_inv, share)
 
 
 @wp.func
@@ -1190,7 +1203,7 @@ def veil_shadow(geo: Geo, lt: Light, air: Air, pt: Patch, ray: wp.vec3d, d: wp.f
 
 @wp.func
 def veil(geo: Geo, lt: Light, air: Air, pt: Patch, ray: wp.vec3d, final: wp.vec3,
-         albedo: wp.vec3, aer: float):  # fmt: skip
+         albedo: wp.vec3, aer: wp.vec2):  # fmt: skip
     """clouds.radiance's veil: the cirrus veil over everything at its height, composed in
     float64 (L = Lin_above + T_above [L_below + r max(L_veil - L_below, 0)])."""
     origin = geo.origin

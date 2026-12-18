@@ -132,9 +132,15 @@ class Atmosphere:
             raise ValueError(f"aerosol_phase: 'mie' or 'hg', not {self.aerosol_phase!r}")
         table = aerosol_table() if self.aerosol_phase == "mie" else None
         self.phase_table = None
+        self.phase_continental = None
         if table is not None:  # (3, n) per channel, mean 1 over the sphere, theta 0 .. 180 deg
             self.phase_table = vec(table["phase"])
             self.phase_step = math.radians(float(table["theta_step_deg"]))
+            # OPAC's continental average, mixed into the phase per ray by the day's share of
+            # continental species where the product has it (`aerosol_mix`, default True; its
+            # g, albedo and Angstrom exponent are not mixed: those of the tables above)
+            if bool(config.get("aerosol_mix", True)):
+                self.phase_continental = vec(table["continental_average"]["phase"])
         # the asymmetry: the forward peak of the delta scaling (and the Henyey-Greenstein's)
         self.g = float(config.get("mie_g", 0.8 if table is None else table["g"][1]))
         # spectral aerosol: the extinction follows an Angstrom law across the channels'
@@ -566,10 +572,11 @@ class Atmosphere:
         return ((lut[x0, y0] * (1 - fx) + lut[x0 + 1, y0] * fx) * (1 - fy)
                 + (lut[x0, y0 + 1] * (1 - fx) + lut[x0 + 1, y0 + 1] * fx) * fy)  # fmt: skip
 
-    def phase(self, mu):
+    def phase(self, mu, continental=None):
         """The phase functions (per steradian) at scattering cosines mu (N,): Rayleigh's (N,)
         and the aerosol's (N, 3), the table's read linearly in the angle (or the
-        Henyey-Greenstein's, the same in every channel)."""
+        Henyey-Greenstein's, the same in every channel); `continental` (N,): each ray's share of
+        the continental average's phase (linearly between the two tables)."""
         rayleigh = 3.0 / (16.0 * math.pi) * (1 + mu * mu)
         if self.phase_table is None:
             g = self.g
@@ -581,6 +588,10 @@ class Atmosphere:
         w = (x - i0)[:, None]
         table = self.phase_table.T  # (n, 3)
         mie = (table[i0] * (1 - w) + table[i0 + 1] * w) / (4 * math.pi)
+        if continental is not None and self.phase_continental is not None:
+            other = self.phase_continental.T
+            cont = (other[i0] * (1 - w) + other[i0 + 1] * w) / (4 * math.pi)
+            mie = mie + continental.to(mie.dtype)[:, None] * (cont - mie)
         return rayleigh, mie
 
     def march(self, origin, rays, end, sun, albedo=None, beam=False, aerosol=None):
@@ -604,7 +615,11 @@ class Atmosphere:
         disc. `aerosol` (N,): each ray's
         aerosol density times this (the day's optical depth where it goes over the profile's,
         `tau550`); the sunlight reaching each point and the multiple scattering's table keep
-        the profile's (their error: docs/model.md)."""
+        the profile's (their error: docs/model.md). (N, 2): also each ray's share of continental
+        aerosol, which mixes the phase (`phase`)."""
+        continental = None
+        if aerosol is not None and aerosol.dim() == 2:
+            aerosol, continental = aerosol[:, 0], aerosol[:, 1]
         origin = origin.to(rays.dtype)
         sun = sun.to(rays.dtype) / torch.linalg.norm(sun)
         # along a ray x = o + d r: |x|^2 = |o|^2 + d (2 o.r + d) and x.s = o.s + d r.s, so the
@@ -623,7 +638,7 @@ class Atmosphere:
         trans = torch.ones((len(rays), 3), dtype=torch.float32, device=rays.device)
         straight = torch.ones_like(trans) if beam else None
         light = torch.zeros_like(trans)
-        p_rayleigh, p_mie = self.phase(rs.to(torch.float32))
+        p_rayleigh, p_mie = self.phase(rs.to(torch.float32), continental)
         lut = self._sun_table_of(self.ms_extinction) if self.sun_lut else None
         if lut is not None:
             # the steps in float32, the height exact (see _table_step); compiled with the table

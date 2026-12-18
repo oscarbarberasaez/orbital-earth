@@ -200,6 +200,39 @@ def test_the_continental_table_is_opacs_continental_average():
     assert abs(c["angstrom_05_08"] - 1.42) <= 0.01
 
 
+def test_the_aerosol_phase_mixes_the_two_tables_by_the_continental_share():
+    atm = Atmosphere({"multiple_scattering": False}, CPU)
+    assert atm.phase_continental is not None and atm.phase_continental.shape == (3, 721)
+    mu = torch.cos(torch.linspace(0, math.pi, 37))
+    _, sea = atm.phase(mu)
+    _, none = atm.phase(mu, torch.zeros(37))
+    _, land = atm.phase(mu, torch.ones(37))
+    _, half = atm.phase(mu, torch.full((37,), 0.5))
+    assert torch.equal(none, sea) and not torch.allclose(land, sea, rtol=0.05)
+    assert torch.allclose(half, 0.5 * (sea + land), rtol=1e-6)
+    # off ("aerosol_mix": False, or "hg"): no second table, the share ignored
+    for config in ({"aerosol_mix": False}, {"aerosol_phase": "hg"}):
+        other = Atmosphere({"multiple_scattering": False, **config}, CPU)
+        assert other.phase_continental is None
+        assert torch.equal(other.phase(mu, torch.ones(37))[1], other.phase(mu)[1])
+    # march: aerosol (N, 2), the scale and the share; a share of 0 the maritime table
+    f64 = torch.float64
+    cam = torch.tensor([0.0, 0.0, R0 + 420e3], dtype=f64)
+    rays = torch.nn.functional.normalize(torch.tensor([[0.0, 0.0, -1.0], [0.5, 0.0, -1.0]],
+                                                      dtype=f64), dim=1)  # fmt: skip
+    b = rays @ cam
+    end = -b - torch.sqrt(b * b - (cam @ cam - R0 * R0))
+    sun = torch.tensor([0.6, 0.0, 0.8], dtype=f64)
+    k = torch.tensor([0.5, 2.0])
+    one = atm.march(cam, rays, end, sun, aerosol=k)
+    zero = atm.march(cam, rays, end, sun, aerosol=torch.stack([k, torch.zeros(2)], 1))
+    mixed = atm.march(cam, rays, end, sun, aerosol=torch.stack([k, torch.ones(2)], 1))
+    for x, y in zip(one, zero, strict=True):
+        assert torch.allclose(x, y, rtol=1e-6, atol=0)
+    assert not torch.allclose(mixed[0], one[0], rtol=1e-3)
+    assert torch.allclose(mixed[1], one[1], rtol=1e-6)  # the phase alone: the same extinction
+
+
 def test_the_default_aerosol_is_opacs_and_hg_is_the_model_before():
     mie = Atmosphere({"multiple_scattering": False}, CPU)
     t = mie.phase_table
