@@ -189,6 +189,17 @@ def test_the_aerosol_table_is_opacs_maritime_clean():
     assert float(p[0, 1]) * 4 * math.pi > 200 and 0.2 < float(p[-1, 1]) * 4 * math.pi < 0.6
 
 
+def test_the_continental_table_is_opacs_continental_average():
+    # the second table, against Hess et al. (1998), Table 3, continental average at 80 %
+    # relative humidity: g = 0.703, omega = 0.925, alpha (0.5-0.8 um) = 1.42
+    from orbital_earth.atmosphere import aerosol_table
+
+    c = aerosol_table()["continental_average"]["at_550nm"]
+    assert abs(c["g"] - 0.703) <= 0.002 and abs(c["g"] - c["g_opac"]) < 0.001
+    assert abs(c["ssa"] - 0.925) <= 0.002
+    assert abs(c["angstrom_05_08"] - 1.42) <= 0.01
+
+
 def test_the_default_aerosol_is_opacs_and_hg_is_the_model_before():
     mie = Atmosphere({"multiple_scattering": False}, CPU)
     t = mie.phase_table

@@ -19,7 +19,11 @@ sphere as the renderer reads it (linearly in the angle between the nodes); its a
 the same integral; the single-scattering albedo and the extinction relative to the green
 channel's (the Angstrom exponent between the red and the blue channels' middle
 wavelengths). The same at 550 nm alone, against which the tests hold Table 3 of Hess et al.
-(1998): g = 0.772 and omega = 0.997 for maritime clean at 80 %.
+(1998): g = 0.772 and omega = 0.997 for maritime clean at 80 %. Also OPAC's "continental
+average" (Table 4: 7000 water-soluble, 0.4 insoluble and 8300 soot particles per cm^3; inso00
+and soot00, which do not take up water), under the key "continental_average" (Table 3: g =
+0.703, omega = 0.925 at 80 %), which the renderer mixes in by the day's share of continental
+species (data.aerosol).
 
 Numpy only (no Mie code: OPAC's own Mie results). Run as a script:
 python orbital_earth/data/aerosol_table.py [output.json] [--opac <opac_40b.zip>]
@@ -43,6 +47,11 @@ OPAC_SHA256 = "561d95f60e7151861f0114f7e654b85fb763ed367263ba76255780fc735d110d"
 # Hess et al. (1998), Table 4: maritime clean, particles per cm^3 (their sizes at 80 % in the
 # files of that humidity)
 MARITIME_CLEAN = {"waso": 1500.0, "ssam": 20.0, "sscm": 3.2e-3}
+# continental average: 7000 water-soluble, 0.4 insoluble and 8300 soot particles per cm^3 (the
+# insoluble and soot components do not take up water: OPAC's files of 0 %)
+CONTINENTAL_AVERAGE = {"waso": 7000.0, "inso": 0.4, "soot": 8300.0}
+FILES = {"waso": "waso80", "ssam": "ssam80", "sscm": "sscm80", "inso": "inso00",
+         "soot": "soot00"}  # fmt: skip
 HUMIDITY = 80
 # the camera channels' bands (data.cloud_table.BANDS_UM)
 BANDS_UM = ((0.590, 0.620, 0.650), (0.510, 0.540, 0.570), (0.440, 0.465, 0.490))
@@ -150,13 +159,10 @@ def band_optics(mix, wavelengths_um):
     return {"ext": ext / n, "sca": sca / n, "phase": phase, "opac_mean": opac_mean}
 
 
-def build(out_path=OUTPUT, opac=None):
-    data = fetch_opac(opac)
-    with zipfile.ZipFile(io.BytesIO(data)) as z:
-        names = {Path(n).name: n for n in z.namelist()}
-        components = {c: read_component(z.read(names[f"{c}{HUMIDITY:02d}"]).decode("utf-8"))
-                      for c in MARITIME_CLEAN}  # fmt: skip
-    mix = mixture(components, MARITIME_CLEAN)
+def aerosol_type(components, densities):
+    """The table's entries of one aerosol type (phase per channel, g, omega, extinction ratios,
+    Angstrom exponent, the same at 550 nm)."""
+    mix = mixture(components, densities)
     bands = [band_optics(mix, b) for b in BANDS_UM]
     at550 = band_optics(mix, (0.55,))
     mid = [b[1] for b in BANDS_UM]
@@ -167,16 +173,8 @@ def build(out_path=OUTPUT, opac=None):
     def ext_at(w):
         return float(np.interp(w, lam, mix["ext"]))
 
-    table = {
-        "source": ("OPAC 4.0 (doi:10.5281/zenodo.7275005), maritime clean at 80 % relative "
-                   "humidity (Hess et al. 1998, Table 4), built by "
-                   "orbital_earth/data/aerosol_table.py"),
-        "opac_sha256": OPAC_SHA256,
-        "type": "maritime clean",
-        "relative_humidity": HUMIDITY,
-        "number_densities_cm3": MARITIME_CLEAN,
-        "bands_um": [list(b) for b in BANDS_UM],
-        "theta_step_deg": STEP_DEG,
+    return {
+        "number_densities_cm3": densities,
         "phase": [[round(float(x), 7) for x in b["phase"]] for b in bands],
         "g": [round(asymmetry(b["phase"]), 6) for b in bands],
         "ssa": [round(b["sca"] / b["ext"], 6) for b in bands],
@@ -192,6 +190,28 @@ def build(out_path=OUTPUT, opac=None):
                                     6),  # fmt: skip
             "phase": [round(float(x), 7) for x in at550["phase"]],
         },
+    }
+
+
+def build(out_path=OUTPUT, opac=None):
+    data = fetch_opac(opac)
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        names = {Path(n).name: n for n in z.namelist()}
+        components = {c: read_component(z.read(names[f]).decode("utf-8"))
+                      for c, f in FILES.items()}  # fmt: skip
+    table = {
+        "source": ("OPAC 4.0 (doi:10.5281/zenodo.7275005), maritime clean at 80 % relative "
+                   "humidity (Hess et al. 1998, Table 4), built by "
+                   "orbital_earth/data/aerosol_table.py"),
+        "opac_sha256": OPAC_SHA256,
+        "type": "maritime clean",
+        "relative_humidity": HUMIDITY,
+        "bands_um": [list(b) for b in BANDS_UM],
+        "theta_step_deg": STEP_DEG,
+        **aerosol_type(components, MARITIME_CLEAN),
+        # the second type, mixed in per pixel by the day's share of continental species
+        "continental_average": {"type": "continental average",
+                                **aerosol_type(components, CONTINENTAL_AVERAGE)},
     }
     Path(out_path).write_text(json.dumps(table, indent=None, separators=(",", ":")) + "\n",
                               encoding="utf-8")  # fmt: skip
@@ -209,3 +229,6 @@ if __name__ == "__main__":
     print("g", t["g"], "ssa", t["ssa"], "ext", t["extinction_ratio"], "alpha", t["angstrom"])
     print("550 nm:", {k: v for k, v in t["at_550nm"].items() if k != "phase"})
     print("OPAC's normalisation:", t["opac_normalisation"])
+    c = t["continental_average"]
+    print("continental average: g", c["g"], "ssa", c["ssa"], "alpha", c["angstrom"])
+    print("550 nm:", {k: v for k, v in c["at_550nm"].items() if k != "phase"})
