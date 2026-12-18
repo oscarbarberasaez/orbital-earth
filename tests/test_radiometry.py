@@ -1,7 +1,37 @@
 import numpy as np
 import pytest
 
-from orbital_earth.radiometry import LUMA, CameraModel, cie1931, fit_k_rgb, sun_rgb
+from orbital_earth.data import ozone
+from orbital_earth.radiometry import (
+    LUMA,
+    XYZ_TO_SRGB,
+    CameraModel,
+    cie1931,
+    fit_k_rgb,
+    sun_rgb,
+)
+
+
+def test_the_srgb_matrix_follows_from_its_primaries_and_d65():
+    # Lindbloom's XYZ to linear sRGB matrix: the inverse of the matrix whose columns are the
+    # primaries (IEC 61966-2-1: x, y of R, G, B) in XYZ, each scaled so that they add up to the
+    # D65 white (X, Y, Z = 0.95047, 1, 1.08883); his values are this, rounded to 7 decimals
+    xy = np.array([[0.64, 0.33], [0.30, 0.60], [0.15, 0.06]])
+    primaries = np.stack([xy[:, 0] / xy[:, 1], np.ones(3), (1 - xy.sum(axis=1)) / xy[:, 1]])
+    scale = np.linalg.solve(primaries, np.array([0.95047, 1.0, 1.08883]))
+    derived = np.linalg.inv(primaries * scale)
+    assert np.array_equal(np.round(derived, 7), XYZ_TO_SRGB)
+
+
+def test_the_ozone_channel_means_are_weighted_means():
+    w = np.arange(360.0, 831.0)
+    assert np.all(ozone.responses(w) >= 0) and np.any(ozone.responses(w, signed=True) < 0)
+    # a constant cross section is its own mean in every channel, with or without the lobes
+    for signed in (False, True):
+        assert np.allclose(ozone.channel_means(w, np.full(w.shape, 2e-21), signed), 2e-21)
+    # one absorbing only beyond 600 nm weighs most in the red and least in the blue
+    means = ozone.channel_means(w, np.where(w > 600.0, 1.0, 0.0))
+    assert 1 > means[0] > means[1] > means[2] >= 0
 
 
 def test_the_colour_matching_functions_have_equal_areas():
