@@ -164,9 +164,11 @@ which real clouds outlive by regenerating). The clear surface does not move.
 Check (independent review), NOAA-21 moved to the times NOAA-20 saw the same clouds (44–56 min
 later or earlier), in 339 tiles of ~250 km in six regions (tropics, mid-latitudes, the southern
 jet): the observed shift has a median of 26.5 km; after the move the median vector error is
-7.1 km with the default smoothing (5.0 km with each texel's own height and the raw wind,
-21 km with a zonal-mean wind), at a 3.9 km test resolution. Moved 9 h, the raw field folds or
-tears 15–27 % of the texture outside the tropics, the smoothed one 0.2–1.3 %. Hours away the
+8.6 km with the default smoothing (5.4 km with each texel's own height and the raw wind,
+23 km with a zonal-mean wind), at a 3.9 km test resolution, with the cloud tops of the global
+product of 2026-09-22 (`validation/advection.py`; an earlier product, whose tops were mostly
+the 2 km default, gave 7.1, 5.0 and 21 km). Moved 9 h, the raw field folds or tears 17–28 %
+of the texture outside the tropics, the smoothed one 0.4–1.3 %. Hours away the
 wind's own error dominates (~100–140 km at 12 h). Against displacements along the
 GFS winds themselves over 12 h at 250 hPa this errs by ~100–140 km (median), where a zonal
 climatology errs by ~500 km and not moving the clouds by ~750 km. Clouds do not grow, decay or

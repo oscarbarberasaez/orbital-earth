@@ -13,8 +13,10 @@ parallax). Folding: the whole region moved 9 h past its passes, the fraction of 
 the source map's Jacobian is negative (the texture folded or torn), outside the tropics.
 
 Claim (docs/model.md, "Motion"): 339 tiles; observed shift median 26.5 km; median vector
-error 7.1 km with the default smoothing, 5.0 km raw, 21 km zonal; a 3.9 km test resolution;
-moved 9 h, the raw field folds 15-27 % outside the tropics, the smoothed one 0.2-1.3 %.
+error 8.6 km with the default smoothing, 5.4 km raw, 23 km zonal; a 3.9 km test resolution;
+moved 9 h, the raw field folds 17-28 % outside the tropics, the smoothed one 0.4-1.3 %.
+(An earlier product, its tops mostly the 2 km default, gave 7.1, 5.0 and 21 km, 15-27 % and
+0.2-1.3 %.)
 
 Data: GIBS VIIRS true colour of NOAA-20 and NOAA-21 (level 7, 2 x 1251 tiles, ~120 MB) and
 the day's GFS winds (`data.winds`: downloading them is ~6 MB, decoding needs `eccodes`), into
@@ -327,28 +329,28 @@ def main():
         "tiles >= 339": (len(tiles), ">=", 339), "tiles <= 339": (len(tiles), "<=", 339),
         "observed shift median >= 26.45 km": (err["not_moved"], ">=", 26.45),
         "observed shift median <= 26.55 km": (err["not_moved"], "<=", 26.55),
-        "error, default smoothing (7.1 km)": (err["default"], "<=", 7.15),
-        "error, raw (5.0 km)": (err["raw"], "<=", 5.05),
-        "error, zonal-mean wind >= 20.5 km": (err["zonal"], ">=", 20.5),
-        "error, zonal-mean wind <= 21.5 km": (err["zonal"], "<=", 21.5),
+        "error, default smoothing (8.6 km)": (err["default"], "<=", 8.65),
+        "error, raw (5.4 km)": (err["raw"], "<=", 5.45),
+        "error, zonal-mean wind >= 22.5 km": (err["zonal"], ">=", 22.5),
+        "error, zonal-mean wind <= 23.5 km": (err["zonal"], "<=", 23.5),
         "time apart >= 43.5 min": (dt.min(), ">=", 43.5),
         "time apart <= 56.5 min": (dt.max(), "<=", 56.5),
         "resolution >= 3.85 km": (resolution, ">=", 3.85),
         "resolution <= 3.95 km": (resolution, "<=", 3.95),
-        "9 h, raw: least folded >= 14.5 %": (min(fold_raw), ">=", 0.145),
-        "9 h, raw: least folded <= 15.5 %": (min(fold_raw), "<=", 0.155),
-        "9 h, raw: most folded >= 26.5 %": (max(fold_raw), ">=", 0.265),
-        "9 h, raw: most folded <= 27.5 %": (max(fold_raw), "<=", 0.275),
-        "9 h, smoothed: least folded >= 0.15 %": (min(fold_def), ">=", 0.0015),
-        "9 h, smoothed: least folded <= 0.25 %": (min(fold_def), "<=", 0.0025),
+        "9 h, raw: least folded >= 16.5 %": (min(fold_raw), ">=", 0.165),
+        "9 h, raw: least folded <= 17.5 %": (min(fold_raw), "<=", 0.175),
+        "9 h, raw: most folded >= 27.5 %": (max(fold_raw), ">=", 0.275),
+        "9 h, raw: most folded <= 28.5 %": (max(fold_raw), "<=", 0.285),
+        "9 h, smoothed: least folded >= 0.35 %": (min(fold_def), ">=", 0.0035),
+        "9 h, smoothed: least folded <= 0.45 %": (min(fold_def), "<=", 0.0045),
         "9 h, smoothed: most folded >= 1.25 %": (max(fold_def), ">=", 0.0125),
         "9 h, smoothed: most folded <= 1.35 %": (max(fold_def), "<=", 0.0135),
     }  # fmt: skip
     return report(
         "advection",
         "NOAA-21 moved to NOAA-20's times: 339 tiles, shift 26.5 km, "
-        "error 7.1 km (5.0 raw, 21 zonal) at 3.9 km; folded at 9 h 15-27 % raw, "
-        "0.2-1.3 % smoothed (docs/model.md)",
+        "error 8.6 km (5.4 raw, 23 zonal) at 3.9 km; folded at 9 h 17-28 % raw, "
+        "0.4-1.3 % smoothed (docs/model.md)",
         checks,
         numbers,
         time.time() - t0,
