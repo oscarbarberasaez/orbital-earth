@@ -89,7 +89,7 @@ def cmd_download(a):
           + (" + TLE" if "tle" in what else "")
           + (" + OSI SAF sea ice (~17 MB)" if "sea-ice-conc" in what else "")
           + (" + GFS winds (~15 MB)" if "winds" in what else "")
-          + (" + GEOS-FP aerosol (~3 MB)" if "aerosol" in what and a.at else ""))  # fmt: skip
+          + (" + GEOS-FP aerosol (~27 MB)" if "aerosol" in what and a.at else ""))  # fmt: skip
     if not a.yes and input("download? [y/N] ").strip().lower() != "y":
         return
     for layer, date, level, matrix, ext, b in jobs:

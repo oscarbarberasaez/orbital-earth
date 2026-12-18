@@ -42,6 +42,11 @@ two-stream model, and the engines' examples take presets.
   ray by it (PyTorch, Warp exact and realtime); without it the profile's 0.127 everywhere.
   - **Accuracy:** against a Monte Carlo at τ 0.032 and 0.32, mean errors +1.6 to −3.0 % and
     −5.7 to −10.4 % (the profile's: −3.2 to −3.8 %); docs/model.md.
+- **The aerosol's type of the day.** aerosol.npy also carries GEOS-FP's share of continental
+  species (sulphate, organic, black and brown carbon, nitrate against sea salt and dust), and
+  the phase function mixes OPAC's continental average (Hess et al. 1998; g 0.703, a second
+  table) with the maritime clean by it, per ray. `aerosol_mix=False` keeps the maritime table.
+  Only the phase is mixed (provisional).
 
 ### Changed
 

@@ -122,6 +122,22 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   without clouds; provisional: a better form for the limb's rays is open). Its cost, at
   1080p on an RTX 5080: ~2 % of a frame (five views, the best of three runs, against the
   same product without the map).
+- **The aerosol's type of the day.** Over land GEOS-FP's aerosol is mostly continental
+  (sulphate and organic carbon), not maritime. The product's `aerosol.npy` carries a third
+  map: the share of continental species in the optical depth at 550 nm, (SO4 + OC + BC +
+  nitrate + brown carbon) / (those + sea salt + dust), from GEOS-FP's per-species optical
+  depths of the same mean (SUEXTTAU, OCEXTTAU, BCEXTTAU, NIEXTTAU, BREXTTAU, SSEXTTAU,
+  DUEXTTAU). A second table holds OPAC's *continental average* at 80 % relative humidity
+  (Hess et al. 1998, Table 4: water soluble 7000, insoluble 0.4 and soot 8300 cm⁻³; at
+  550 nm g = 0.7035, ω = 0.925, Ångström 1.42 between 0.5 and 0.8 µm; Table 3: 0.703, 0.925,
+  1.42). Each ray reads the share where it reads the optical depth and takes the phase
+  function linearly between the two tables (PyTorch, Warp exact and realtime;
+  `aerosol_mix=False`, or a product without the map, keeps the maritime table). Only the phase
+  is mixed: the extinction's colour, the single-scattering albedo and the delta scaling's g
+  stay the maritime ones (provisional: the continental average absorbs, ω 0.925 against
+  0.997, so a continental haze comes out too bright; mixing them changes the sunlight's tables
+  and the multiple scattering's, which are the profile's). On 2026-09-22 22:30 UTC the share
+  averages 0.58 over the globe, weighted by area and optical depth.
 - **Ozone.** The Chappuis band with a tent profile around 25 km: a column of 300 DU, the global
   mean of the WMO's ozone assessment (Salawitch et al. 2019, Q3), and cross sections of 3.5, 2.4
   and 0.6 × 10⁻²¹ cm² in R, G and B (vertical optical depths 0.028, 0.019, 0.0048). The cross
