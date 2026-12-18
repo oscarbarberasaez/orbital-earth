@@ -1,0 +1,169 @@
+{
+ "name": "half_resolution",
+ "claim": "scale 0.75: 0.3-0.6 % of luminance per pixel (0.08 % over 4 x 4 blocks); 0.5: 0.6-1.4 % (0.2-0.3 %), 4 x faster (docs/model.md)",
+ "passed": false,
+ "checks": [
+  {
+   "check": "nadir, scale 0.75: per pixel",
+   "value": 0.003211789083491739,
+   "op": "<=",
+   "bound": 0.0065,
+   "holds": true
+  },
+  {
+   "check": "nadir, scale 0.75: 4 x 4 blocks",
+   "value": 0.0007424214367528772,
+   "op": "<=",
+   "bound": 0.00085,
+   "holds": true
+  },
+  {
+   "check": "nadir, scale 0.5: per pixel",
+   "value": 0.006036319685656979,
+   "op": "<=",
+   "bound": 0.0145,
+   "holds": true
+  },
+  {
+   "check": "nadir, scale 0.5: 4 x 4 blocks",
+   "value": 0.001709259611845851,
+   "op": "<=",
+   "bound": 0.0035,
+   "holds": true
+  },
+  {
+   "check": "oblique, scale 0.75: per pixel",
+   "value": 0.007634583524341894,
+   "op": "<=",
+   "bound": 0.0065,
+   "holds": false
+  },
+  {
+   "check": "oblique, scale 0.75: 4 x 4 blocks",
+   "value": 0.001433887241301167,
+   "op": "<=",
+   "bound": 0.00085,
+   "holds": false
+  },
+  {
+   "check": "oblique, scale 0.5: per pixel",
+   "value": 0.014844213450099227,
+   "op": "<=",
+   "bound": 0.0145,
+   "holds": false
+  },
+  {
+   "check": "oblique, scale 0.5: 4 x 4 blocks",
+   "value": 0.0036867912815082907,
+   "op": "<=",
+   "bound": 0.0035,
+   "holds": false
+  },
+  {
+   "check": "night, scale 0.75: per pixel",
+   "value": 0.008999384829993738,
+   "op": "<=",
+   "bound": 0.0065,
+   "holds": false
+  },
+  {
+   "check": "night, scale 0.75: 4 x 4 blocks",
+   "value": 0.0019138518867146865,
+   "op": "<=",
+   "bound": 0.00085,
+   "holds": false
+  },
+  {
+   "check": "night, scale 0.5: per pixel",
+   "value": 0.01608702005644373,
+   "op": "<=",
+   "bound": 0.0145,
+   "holds": false
+  },
+  {
+   "check": "night, scale 0.5: 4 x 4 blocks",
+   "value": 0.004173106078979805,
+   "op": "<=",
+   "bound": 0.0035,
+   "holds": false
+  },
+  {
+   "check": "oblique: speed-up at 0.5",
+   "value": 2.4829032137324947,
+   "op": ">=",
+   "bound": 3.5,
+   "holds": false
+  }
+ ],
+ "numbers": {
+  "views": {
+   "nadir": {
+    "0.75": {
+     "per_pixel": 0.003211789083491739,
+     "blocks_4x4": 0.0007424214367528772
+    },
+    "0.5": {
+     "per_pixel": 0.006036319685656979,
+     "blocks_4x4": 0.001709259611845851
+    }
+   },
+   "oblique": {
+    "0.75": {
+     "per_pixel": 0.007634583524341894,
+     "blocks_4x4": 0.001433887241301167
+    },
+    "0.5": {
+     "per_pixel": 0.014844213450099227,
+     "blocks_4x4": 0.0036867912815082907
+    }
+   },
+   "night": {
+    "0.75": {
+     "per_pixel": 0.008999384829993738,
+     "blocks_4x4": 0.0019138518867146865
+    },
+    "0.5": {
+     "per_pixel": 0.01608702005644373,
+     "blocks_4x4": 0.004173106078979805
+    }
+   },
+   "limb": {
+    "0.75": {
+     "per_pixel": 0.023786315606356384,
+     "blocks_4x4": 0.005827328776348283
+    },
+    "0.5": {
+     "per_pixel": 0.03847803647225609,
+     "blocks_4x4": 0.012166224782929296
+    }
+   }
+  },
+  "time_s": {
+   "1": 0.2780797049999819,
+   "0.75": 0.18263595700045698,
+   "0.5": 0.11199780300012208
+  },
+  "speedup": {
+   "0.75": 1.5225901271965088,
+   "0.5": 2.4829032137324947
+  }
+ },
+ "seconds": 82.3,
+ "environment": {
+  "commit": null,
+  "dirty": null,
+  "python": "3.12.3",
+  "platform": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+  "packages": {
+   "numpy": "2.5.5",
+   "torch": "2.9.1+cu128",
+   "warp-lang": "1.19.0",
+   "scipy": "1.18.1",
+   "opencv-python-headless": "5.1.0.95"
+  },
+  "gpu": [
+   "NVIDIA GeForce RTX 5080, 621.47"
+  ],
+  "utc": "2026-12-18T15:03:28Z"
+ }
+}

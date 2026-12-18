@@ -1,0 +1,244 @@
+{
+ "name": "realtime_quality_smoke_clip",
+ "claim": "the realtime tier passes 'indistinguishable' against the PyTorch renderer on 26 stills and clips: mean ΔE00 <= 0.3, PSNR >= 42 dB, 95 % of pixels within 2 codes, flicker and pops, relaxed to the seed floor (README)",
+ "passed": true,
+ "checks": [
+  {
+   "check": "seq/day: psnr_mean",
+   "value": 50.93670893432694,
+   "op": ">=",
+   "bound": 42.0,
+   "holds": true
+  },
+  {
+   "check": "seq/day: de_mean_mean",
+   "value": 0.07174191859861215,
+   "op": "<=",
+   "bound": 0.3,
+   "holds": true
+  },
+  {
+   "check": "seq/day: de_p99_worst",
+   "value": 0.8562003970146179,
+   "op": "<=",
+   "bound": 1.5,
+   "holds": true
+  },
+  {
+   "check": "seq/day: rel_bias_mean",
+   "value": 1.1667915238197297e-07,
+   "op": "<=",
+   "bound": 0.002,
+   "holds": true
+  },
+  {
+   "check": "seq/day: flicker_rms_mean",
+   "value": 0.4183972841602261,
+   "op": "<=",
+   "bound": 0.6275722909781892,
+   "holds": true
+  },
+  {
+   "check": "seq/day: flicker_pool4_mean",
+   "value": 0.10450765326366586,
+   "op": "<=",
+   "bound": 0.15830277152738328,
+   "holds": true
+  },
+  {
+   "check": "seq/day: hf_excess",
+   "value": 0.04476177703536784,
+   "op": "<=",
+   "bound": 0.25,
+   "holds": true
+  },
+  {
+   "check": "seq/day: pop_tile_max",
+   "value": 0.1220732182264328,
+   "op": "<=",
+   "bound": 1.0,
+   "holds": true
+  },
+  {
+   "check": "seq/day: pop_global_max",
+   "value": 0.0005725100636482239,
+   "op": "<=",
+   "bound": 0.1,
+   "holds": true
+  }
+ ],
+ "numbers": {
+  "refs": "/mnt/c/Users/Oscar/Documents/orbital-earth/.claude/worktrees/agent-a617695b123e9b5b5/validation/cache/realtime_smoke_clip/manifest.json",
+  "candidate": {
+   "backend": "warp",
+   "quality": "realtime"
+  },
+  "cloud_shading": {
+   "candidate": "table",
+   "references": "table"
+  },
+  "items": 1,
+  "passed": {
+   "indistinguishable": 1,
+   "realtime": 1
+  },
+  "worst_psnr": {
+   "id": "seq/day",
+   "psnr": 50.93670893432694
+  },
+  "results": [
+   {
+    "id": "seq/day",
+    "kind": "sequence",
+    "frames": 60,
+    "metrics": {
+     "psnr_mean": 50.93670893432694,
+     "psnr_worst": 50.78269911561166,
+     "abs_mean_mean": 0.14718496774633724,
+     "abs_mean_worst": 0.1481110155582428,
+     "abs_p95_mean": 1.0,
+     "abs_p95_worst": 1.0,
+     "abs_p999_mean": 8.916666666666666,
+     "abs_p999_worst": 9.0,
+     "abs_max_mean": 90.91666666666667,
+     "abs_max_worst": 120.0,
+     "de_mean_mean": 0.07174191859861215,
+     "de_mean_worst": 0.07208326458930969,
+     "de_p99_mean": 0.8559812727471192,
+     "de_p99_worst": 0.8562003970146179,
+     "mean_code_bias_mean": 0.00037938046438625863,
+     "mean_code_bias_worst": 0.0018270962173119187,
+     "rel_p50_mean": 3.0359907001790512e-05,
+     "rel_p50_worst": 3.08256276184693e-05,
+     "rel_p95_mean": 0.001250310473163454,
+     "rel_p95_worst": 0.0012631306890398264,
+     "rel_p99_mean": 0.004763849506077047,
+     "rel_p99_worst": 0.00482319122646004,
+     "rel_p999_mean": 0.020939193974778728,
+     "rel_p999_worst": 0.021386224003511846,
+     "rel_bias_mean": 1.1667915238197297e-07,
+     "rel_bias_worst": 3.785395065632273e-06,
+     "flicker_rms_mean": 0.4183972841602261,
+     "flicker_rms_max": 0.4374062716960907,
+     "flicker_pool4_mean": 0.10450765326366586,
+     "flicker_pool4_max": 0.10995312035083771,
+     "pop_tile_max": 0.1220732182264328,
+     "pop_tile_frame": 36,
+     "pop_global_max": 0.0005725100636482239,
+     "pop_global_frame": 18,
+     "hf_energy_ratio": 0.9998363728806711,
+     "hf_excess": 0.04476177703536784
+    },
+    "candidate_timing": {
+     "first_s": 1.9619556780016865,
+     "steady_s": 0.01518718599982094
+    },
+    "verdict": {
+     "indistinguishable": {
+      "pass": true,
+      "fails": [],
+      "limits": {
+       "psnr_mean": [
+        "min",
+        42.0
+       ],
+       "de_mean_mean": [
+        "max",
+        0.3
+       ],
+       "de_p99_worst": [
+        "max",
+        1.5
+       ],
+       "rel_bias_mean": [
+        "max",
+        0.002
+       ],
+       "flicker_rms_mean": [
+        "max",
+        0.6275722909781892
+       ],
+       "flicker_pool4_mean": [
+        "max",
+        0.15830277152738328
+       ],
+       "hf_excess": [
+        "max",
+        0.25
+       ],
+       "pop_tile_max": [
+        "max",
+        1.0
+       ],
+       "pop_global_max": [
+        "max",
+        0.1
+       ]
+      }
+     },
+     "realtime": {
+      "pass": true,
+      "fails": [],
+      "limits": {
+       "psnr_mean": [
+        "min",
+        35.0
+       ],
+       "de_mean_mean": [
+        "max",
+        1.0
+       ],
+       "de_p99_worst": [
+        "max",
+        5.0
+       ],
+       "rel_bias_mean": [
+        "max",
+        0.005
+       ],
+       "flicker_rms_mean": [
+        "max",
+        1.0
+       ],
+       "flicker_pool4_mean": [
+        "max",
+        0.21107036203651106
+       ],
+       "hf_excess": [
+        "max",
+        0.5
+       ],
+       "pop_tile_max": [
+        "max",
+        2.0
+       ],
+       "pop_global_max": [
+        "max",
+        0.5
+       ]
+      }
+     }
+    }
+   }
+  ],
+  "held_out_seeds": {}
+ },
+ "seconds": 96.3,
+ "environment": {
+  "commit": null,
+  "dirty": null,
+  "python": "3.12.3",
+  "platform": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+  "packages": {
+   "numpy": "2.5.5",
+   "torch": "2.9.1+cu128",
+   "warp-lang": "1.19.0",
+   "scipy": "1.18.1",
+   "opencv-python-headless": "5.1.0.95"
+  },
+  "gpu": [
+   "NVIDIA GeForce RTX 5080, 621.47"
+  ],
+  "utc": "2026-12-18T15:17:35Z"
+ }
+}

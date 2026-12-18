@@ -1,0 +1,289 @@
+{
+ "name": "realtime_quality_smoke",
+ "claim": "the realtime tier passes 'indistinguishable' against the PyTorch renderer on 26 stills and clips: mean ΔE00 <= 0.3, PSNR >= 42 dB, 95 % of pixels within 2 codes, flicker and pops, relaxed to the seed floor (README)",
+ "passed": true,
+ "checks": [
+  {
+   "check": "still/nadir_ocean/global: psnr",
+   "value": 72.93671195593035,
+   "op": ">=",
+   "bound": 42.0,
+   "holds": true
+  },
+  {
+   "check": "still/nadir_ocean/global: de_mean",
+   "value": 0.0043803793378174305,
+   "op": "<=",
+   "bound": 0.3,
+   "holds": true
+  },
+  {
+   "check": "still/nadir_ocean/global: de_p99",
+   "value": 0.0,
+   "op": "<=",
+   "bound": 1.5,
+   "holds": true
+  },
+  {
+   "check": "still/nadir_ocean/global: abs_p95",
+   "value": 0.0,
+   "op": "<=",
+   "bound": 2.0,
+   "holds": true
+  },
+  {
+   "check": "still/nadir_ocean/global: rel_bias",
+   "value": 9.957478807283822e-07,
+   "op": "<=",
+   "bound": 0.002,
+   "holds": true
+  },
+  {
+   "check": "still/far_3000km/global: psnr",
+   "value": 51.11234793650426,
+   "op": ">=",
+   "bound": 42.0,
+   "holds": true
+  },
+  {
+   "check": "still/far_3000km/global: de_mean",
+   "value": 0.04926310107111931,
+   "op": "<=",
+   "bound": 0.3,
+   "holds": true
+  },
+  {
+   "check": "still/far_3000km/global: de_p99",
+   "value": 0.8227843046188354,
+   "op": "<=",
+   "bound": 1.5,
+   "holds": true
+  },
+  {
+   "check": "still/far_3000km/global: abs_p95",
+   "value": 1.0,
+   "op": "<=",
+   "bound": 2.0,
+   "holds": true
+  },
+  {
+   "check": "still/far_3000km/global: rel_bias",
+   "value": 1.1705292377798329e-06,
+   "op": "<=",
+   "bound": 0.002,
+   "holds": true
+  },
+  {
+   "check": "held-out seed 3, still/nadir_ocean/global: passes indistinguishable",
+   "value": 1.0,
+   "op": ">=",
+   "bound": 1.0,
+   "holds": true
+  },
+  {
+   "check": "held-out seed 3, still/far_3000km/global: passes indistinguishable",
+   "value": 1.0,
+   "op": ">=",
+   "bound": 1.0,
+   "holds": true
+  }
+ ],
+ "numbers": {
+  "refs": "/mnt/c/Users/Oscar/Documents/orbital-earth/.claude/worktrees/agent-a617695b123e9b5b5/validation/cache/realtime_smoke/manifest.json",
+  "candidate": {
+   "backend": "warp",
+   "quality": "realtime"
+  },
+  "items": 2,
+  "passed": {
+   "indistinguishable": 2,
+   "realtime": 2
+  },
+  "worst_psnr": {
+   "id": "still/far_3000km/global",
+   "psnr": 51.11234793650426
+  },
+  "results": [
+   {
+    "id": "still/nadir_ocean/global",
+    "kind": "still",
+    "frames": 1,
+    "metrics": {
+     "psnr": 72.93671195593035,
+     "abs_mean": 0.00962191354483366,
+     "abs_p95": 0.0,
+     "abs_p999": 1.0,
+     "abs_max": 1.0,
+     "de_mean": 0.0043803793378174305,
+     "de_p99": 0.0,
+     "mean_code_bias": -7.507073314627632e-05,
+     "rel_p50": 3.804351945291273e-05,
+     "rel_p95": 0.0003645900287665427,
+     "rel_p99": 0.0008012530161067843,
+     "rel_p999": 0.0015546025837539863,
+     "rel_bias": -9.957478807283822e-07
+    },
+    "candidate_timing": {
+     "first_s": 0.7153455790030421,
+     "steady_s": null
+    },
+    "verdict": {
+     "indistinguishable": {
+      "pass": true,
+      "fails": [],
+      "limits": {
+       "psnr": [
+        "min",
+        42.0
+       ],
+       "de_mean": [
+        "max",
+        0.3
+       ],
+       "de_p99": [
+        "max",
+        1.5
+       ],
+       "abs_p95": [
+        "max",
+        2.0
+       ],
+       "rel_bias": [
+        "max",
+        0.002
+       ]
+      }
+     },
+     "realtime": {
+      "pass": true,
+      "fails": [],
+      "limits": {
+       "psnr": [
+        "min",
+        35.0
+       ],
+       "de_mean": [
+        "max",
+        1.0
+       ],
+       "de_p99": [
+        "max",
+        5.0
+       ],
+       "abs_p95": [
+        "max",
+        5.0
+       ],
+       "rel_bias": [
+        "max",
+        0.005
+       ]
+      }
+     }
+    }
+   },
+   {
+    "id": "still/far_3000km/global",
+    "kind": "still",
+    "frames": 1,
+    "metrics": {
+     "psnr": 51.11234793650426,
+     "abs_mean": 0.1253751963376999,
+     "abs_p95": 1.0,
+     "abs_p999": 10.0,
+     "abs_max": 113.0,
+     "de_mean": 0.04926310107111931,
+     "de_p99": 0.8227843046188354,
+     "mean_code_bias": 5.738811887567863e-05,
+     "rel_p50": 9.176001185551286e-06,
+     "rel_p95": 0.001229741727001965,
+     "rel_p99": 0.00618606595788151,
+     "rel_p999": 0.03252846616879111,
+     "rel_bias": -1.1705292377798329e-06
+    },
+    "candidate_timing": {
+     "first_s": 0.009551405000820523,
+     "steady_s": null
+    },
+    "verdict": {
+     "indistinguishable": {
+      "pass": true,
+      "fails": [],
+      "limits": {
+       "psnr": [
+        "min",
+        42.0
+       ],
+       "de_mean": [
+        "max",
+        0.3
+       ],
+       "de_p99": [
+        "max",
+        1.5
+       ],
+       "abs_p95": [
+        "max",
+        2.0
+       ],
+       "rel_bias": [
+        "max",
+        0.002
+       ]
+      }
+     },
+     "realtime": {
+      "pass": true,
+      "fails": [],
+      "limits": {
+       "psnr": [
+        "min",
+        35.0
+       ],
+       "de_mean": [
+        "max",
+        1.0
+       ],
+       "de_p99": [
+        "max",
+        5.0
+       ],
+       "abs_p95": [
+        "max",
+        5.0
+       ],
+       "rel_bias": [
+        "max",
+        0.005
+       ]
+      }
+     }
+    }
+   }
+  ],
+  "held_out_seeds": {
+   "3": {
+    "passed": 2,
+    "of": 2
+   }
+  }
+ },
+ "seconds": 64.9,
+ "environment": {
+  "commit": null,
+  "dirty": null,
+  "python": "3.12.3",
+  "platform": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+  "packages": {
+   "numpy": "2.5.5",
+   "torch": "2.9.1+cu128",
+   "warp-lang": "1.19.0",
+   "scipy": "1.18.1",
+   "opencv-python-headless": "5.1.0.95"
+  },
+  "gpu": [
+   "NVIDIA GeForce RTX 5080, 621.47"
+  ],
+  "utc": "2026-12-18T15:11:23Z"
+ }
+}

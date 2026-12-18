@@ -1,0 +1,125 @@
+{
+ "note": "Pass/fail limits per tier and item kind. {\"max\": a, \"floor_x\": k}: the limit is max(a, k x the item's seed floor); {\"min\": a, \"floor_db\": d}: min(a, floor - d). The seed floor is the exact renderer with sample-jitter seed 2 against the reference (item['seed_floor'] in the manifest). Set from the seed floor, synthetic degradations and scale 0.5 / 0.75, then checked on a held-out seed 3 (validation/realtime_quality.py).",
+ "tiers": {
+  "indistinguishable": {
+   "still": {
+    "psnr": {
+     "min": 42.0,
+     "floor_db": 3.5
+    },
+    "de_mean": {
+     "max": 0.3,
+     "floor_x": 1.5
+    },
+    "de_p99": {
+     "max": 1.5,
+     "floor_x": 1.5
+    },
+    "abs_p95": {
+     "max": 2.0,
+     "floor_x": 1.5
+    },
+    "rel_bias": {
+     "max": 0.002
+    }
+   },
+   "sequence": {
+    "psnr_mean": {
+     "min": 42.0,
+     "floor_db": 3.5
+    },
+    "de_mean_mean": {
+     "max": 0.3,
+     "floor_x": 1.5
+    },
+    "de_p99_worst": {
+     "max": 1.5,
+     "floor_x": 1.5
+    },
+    "rel_bias_mean": {
+     "max": 0.002
+    },
+    "flicker_rms_mean": {
+     "max": 0.5,
+     "floor_x": 1.5
+    },
+    "flicker_pool4_mean": {
+     "max": 0.15,
+     "floor_x": 1.5
+    },
+    "hf_excess": {
+     "max": 0.25,
+     "floor_x": 1.5
+    },
+    "pop_tile_max": {
+     "max": 1.0,
+     "floor_x": 1.5
+    },
+    "pop_global_max": {
+     "max": 0.1,
+     "floor_x": 1.5
+    }
+   }
+  },
+  "realtime": {
+   "still": {
+    "psnr": {
+     "min": 35.0,
+     "floor_db": 6.0
+    },
+    "de_mean": {
+     "max": 1.0,
+     "floor_x": 2.0
+    },
+    "de_p99": {
+     "max": 5.0,
+     "floor_x": 2.0
+    },
+    "abs_p95": {
+     "max": 5.0,
+     "floor_x": 2.0
+    },
+    "rel_bias": {
+     "max": 0.005
+    }
+   },
+   "sequence": {
+    "psnr_mean": {
+     "min": 35.0,
+     "floor_db": 6.0
+    },
+    "de_mean_mean": {
+     "max": 1.0,
+     "floor_x": 2.0
+    },
+    "de_p99_worst": {
+     "max": 5.0,
+     "floor_x": 2.0
+    },
+    "rel_bias_mean": {
+     "max": 0.005
+    },
+    "flicker_rms_mean": {
+     "max": 1.0,
+     "floor_x": 2.0
+    },
+    "flicker_pool4_mean": {
+     "max": 0.15,
+     "floor_x": 2.0
+    },
+    "hf_excess": {
+     "max": 0.5,
+     "floor_x": 2.0
+    },
+    "pop_tile_max": {
+     "max": 2.0,
+     "floor_x": 2.0
+    },
+    "pop_global_max": {
+     "max": 0.5,
+     "floor_x": 2.0
+    }
+   }
+  }
+ }
+}
