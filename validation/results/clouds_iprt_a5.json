@@ -1,0 +1,53 @@
+{
+ "name": "clouds_iprt_a5",
+ "claim": "DISORT as the table uses it, against MYSTIC (IPRT A5): median 0.17 %, p95 0.53 %, worst 1.0 %",
+ "passed": true,
+ "checks": [
+  {
+   "check": "median relative error",
+   "value": 0.0016966126248316726,
+   "op": "<=",
+   "bound": 0.002,
+   "holds": true
+  },
+  {
+   "check": "95th percentile",
+   "value": 0.005302092806127023,
+   "op": "<=",
+   "bound": 0.006,
+   "holds": true
+  },
+  {
+   "check": "worst",
+   "value": 0.010330081910391753,
+   "op": "<=",
+   "bound": 0.011,
+   "holds": true
+  }
+ ],
+ "numbers": {
+  "points": 162,
+  "median": 0.0016966126248316726,
+  "p95": 0.005302092806127023,
+  "max": 0.010330081910391753,
+  "worst_view_deg": 130,
+  "worst_phi_deg": 180.0
+ },
+ "seconds": 0.7,
+ "environment": {
+  "commit": "58ec118fff904b15ad5dd08b7b9dfbeb7ec83828",
+  "dirty": true,
+  "python": "3.14.2",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "packages": {
+   "numpy": "2.5.5",
+   "miepython": "3.4.0",
+   "PythonicDISORT": "2.0.3",
+   "scipy": "1.18.1"
+  },
+  "gpu": [
+   "NVIDIA GeForce RTX 5080, 621.47"
+  ],
+  "utc": "2026-12-18T14:35:11Z"
+ }
+}

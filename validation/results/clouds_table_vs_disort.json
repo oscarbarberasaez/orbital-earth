@@ -1,0 +1,74 @@
+{
+ "name": "clouds_table_vs_disort",
+ "claim": "the cloud table against DISORT off its nodes: median 0.7 %, p95 4.4 %, worst 13 %; the earlier model 28 %",
+ "passed": true,
+ "checks": [
+  {
+   "check": "table: median",
+   "value": 0.006573428584517538,
+   "op": "<=",
+   "bound": 0.0075,
+   "holds": true
+  },
+  {
+   "check": "table: 95th percentile",
+   "value": 0.04409812710447953,
+   "op": "<=",
+   "bound": 0.045,
+   "holds": true
+  },
+  {
+   "check": "table: worst",
+   "value": 0.13058113893011059,
+   "op": "<=",
+   "bound": 0.135,
+   "holds": true
+  },
+  {
+   "check": "earlier model: median",
+   "value": 0.2797306254396805,
+   "op": ">=",
+   "bound": 0.25,
+   "holds": true
+  },
+  {
+   "check": "Mie rebuilt = the table's phase (max rel.)",
+   "value": 5.776252642863966e-08,
+   "op": "<=",
+   "bound": 1e-05,
+   "holds": true
+  }
+ ],
+ "numbers": {
+  "points": 2160,
+  "table": {
+   "median": 0.006573428584517538,
+   "p95": 0.04409812710447953,
+   "max": 0.13058113893011059,
+   "median_tau_ge_1": 0.0027662795637871107,
+   "median_tau_lt_1": 0.017216861452347798
+  },
+  "earlier_model": {
+   "median": 0.2797306254396805,
+   "median_tau_le_2": 0.8005576109521686
+  },
+  "phase_rebuilt_vs_shipped_max_rel": 5.776252642863966e-08
+ },
+ "seconds": 1.6,
+ "environment": {
+  "commit": "20978dd99aaab98ec266c89ad05161d69c771cee",
+  "dirty": true,
+  "python": "3.12.11",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "packages": {
+   "numpy": "2.5.5",
+   "torch": "2.11.0+cu128",
+   "warp-lang": "1.20.1",
+   "opencv-python-headless": "5.1.0.95"
+  },
+  "gpu": [
+   "NVIDIA GeForce RTX 5080, 621.47"
+  ],
+  "utc": "2026-12-18T14:44:53Z"
+ }
+}

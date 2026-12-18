@@ -137,8 +137,9 @@ def _solve(args):
     return rho, single
 
 
-def build(out_path, workers=None):
-    t_start = time.time()
+def channel_optics(workers=None):
+    """Each channel's Mie phase function, on the table's 0.25-degree grid, and its Legendre
+    moments (chi_0 = 1, chi_1 = g): (phase (3, 721), chis (3, N_MOMENTS + 1))."""
     workers = workers or max(1, (os.cpu_count() or 2) - 4)
     lams = [lam for band in BANDS_UM for lam in band]
     with ProcessPoolExecutor(min(workers, len(lams))) as ex:
@@ -151,6 +152,13 @@ def build(out_path, workers=None):
         p = np.mean([phases[3 * c + i][2] for i in range(3)], axis=0)
         chis.append(legendre_moments(mu, w, p, N_MOMENTS))
         phase.append(np.interp(np.cos(theta_p)[::-1], mu[order], p[order])[::-1])
+    return np.array(phase), np.array(chis)
+
+
+def build(out_path, workers=None):
+    t_start = time.time()
+    workers = workers or max(1, (os.cpu_count() or 2) - 4)
+    phase, chis = channel_optics(workers)
     print(f"Mie: g = {[round(float(x[1]), 4) for x in chis]} ({time.time() - t_start:.0f} s)")
     tau, theta0, theta, phi = grids()
     mus = np.cos(theta)

@@ -16,3 +16,6 @@ LOCAL_SETUP.md
 
 # the cloud reflectance table ships with the package
 !orbital_earth/cloud_table.npz
+
+# validation downloads
+validation/cache/
