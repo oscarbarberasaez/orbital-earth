@@ -25,6 +25,7 @@ import torch.nn.functional as F
 
 from ._core import EARTH_RADIUS as R0
 from ._core import LUMA, blur_edge, srgb_decode_table, texel_load, texel_store
+from .globe import own_tau_colour
 
 
 class Patch(NamedTuple):
@@ -85,8 +86,8 @@ def patch_from_arrays(arrays, meta, atm, g, texture_dtype=torch.float16, veil_wi
     the PATCH_MAPS present; NumPy arrays or tensors) on the grid of `meta` ("box_deg",
     "deg_per_px"), for the volume clouds of asymmetry `g`, with the settings of the
     atmosphere `atm`: coverage (a smooth step of the own luminance over `patch_cover`), optical
-    depth from the own reflectance (two-stream, tau = 2 r / ((1 - g)(1 - r))), the colour that
-    makes a full column reflect it, C (1 - exp(-(2 - g) tau)) = r, and its pyramid (stored as
+    depth and colour from the own reflectance (globe.own_tau_colour, with the satellite's Sun at
+    each row's latitude on meta's "day"), and the colour's pyramid (stored as
     `texture_dtype`: float16, or uint8 sRGB codes, see `_core.texel_store`). `veil_wide`: the
     cirrus veil's orientation source around the patch (cirrus_veil's `wide`), or None."""
     device = atm.device
@@ -97,6 +98,9 @@ def patch_from_arrays(arrays, meta, atm, g, texture_dtype=torch.float16, veil_wi
     colour = torch.empty((height, width, 3), dtype=texture_dtype, device=device)
     cover = torch.empty((height, width), dtype=torch.float16, device=device)
     tau_map = torch.empty((height, width), dtype=torch.float16, device=device)
+    r_own = torch.empty((height, width), dtype=torch.float16, device=device)
+    lat_max = math.radians(meta["box_deg"]["lat_max"])
+    lat_step = math.radians(meta["deg_per_px"])
     c0, c1 = atm.patch_cover
     rows = max(1, (1 << 23) // width)
     for r0 in range(0, height, rows):
@@ -105,12 +109,15 @@ def patch_from_arrays(arrays, meta, atm, g, texture_dtype=torch.float16, veil_wi
         lum = torch.clamp(own @ luma, min=1e-4)[..., None]
         tint = torch.clamp(own / lum, 1 - atm.cloud_tint, 1 + atm.cloud_tint)
         r = torch.clamp(lum, 0.02, 0.9)
-        tau = 2 * r / ((1 - g) * (1 - r))
-        white = r / (1 - torch.exp(-(2 - g) * tau))
+        n = r.shape[0]
+        lat = lat_max - (torch.arange(r0, r0 + n, dtype=torch.float32, device=device)
+                         + 0.5) * lat_step  # fmt: skip
+        tau, white = own_tau_colour(atm, r, g, lat[:, None, None], meta.get("day"))
         colour[r0 : r0 + rows] = texel_store(torch.clamp(white * tint, max=1.0), texture_dtype)
         x = torch.clamp((lum[..., 0] - c0) / (c1 - c0), 0, 1)
         cover[r0 : r0 + rows] = (x * x * (3 - 2 * x)).half()
         tau_map[r0 : r0 + rows] = tau[..., 0].half()
+        r_own[r0 : r0 + rows] = r[..., 0].half()
     del pixels
     blocks, levels, offset, level = [], [], 0, colour
     while True:
@@ -156,7 +163,7 @@ def patch_from_arrays(arrays, meta, atm, g, texture_dtype=torch.float16, veil_wi
         deg = meta["deg_per_px"]
         origin = (round((90.0 - meta["box_deg"]["lat_max"]) / deg),
                   round((meta["box_deg"]["lon_min"] + 180.0) / deg))  # fmt: skip
-        veil_map = cirrus_veil(atm, mask, tau_map, g, held, origin, veil_wide)
+        veil_map = cirrus_veil(atm, mask, r_own, held, origin, veil_wide)
         del mask
     heights = None
     if atm.cot_texture > 0 and "cot" in arrays:
@@ -168,19 +175,19 @@ def patch_from_arrays(arrays, meta, atm, g, texture_dtype=torch.float16, veil_wi
         for r0 in range(0, height, step):
             part = slice(r0, r0 + step)
             cot = cot_all[part].float()
-            x = (1 - g) * tau_map[part].float()
-            r_own = x / (2 + x)
+            r = r_own[part].float()
             # bright decks (r from ~0.45, near saturation) where the retrieval saw a cloud: the
             # tops rise and sink with its relative texture, H (1 + k ln ratio), k 0.3 x
             # `cloud_texture_cot` (a doubled thickness ~ +20 %, ~400 m on a deck)
-            w = torch.clamp((r_own - 0.45) / 0.25, 0, 1)
+            w = torch.clamp((r - 0.45) / 0.25, 0, 1)
             w = w * w * (3 - 2 * w) * (cot > 0)
             lift = 1 + 0.3 * atm.cot_texture * w * torch.log(torch.clamp(cot, min=0.25))
-            heights[part] = atm.relief_m * (x / (2 + x)) * cover[part].float() * lift
-        del cot_all, cot, x, r_own, w, lift
+            heights[part] = atm.relief_m * r * cover[part].float() * lift
+        del cot_all, cot, r, w, lift
     held = [heights]
     del heights
-    relief = relief_maps(atm, cover, tau_map, meta, held)
+    relief = relief_maps(atm, cover, r_own, meta, held)
+    del r_own
     terrain = (terrain_slopes(arrays["terrain"], meta, device)
                if atm.terrain_shading and "terrain" in arrays else None)  # fmt: skip
     box = [torch.tensor(x, dtype=torch.float64, device=device) for x in (lat0, lat1, lon0, span)]
@@ -191,12 +198,11 @@ def patch_from_arrays(arrays, meta, atm, g, texture_dtype=torch.float16, veil_wi
 VEIL_Q = 8  # the cirrus veil's orientation grid: 1/8 of the texels
 
 
-def own_tau(own, g):
-    """The cloud optical depth (float32) of linear own reflectances (..., 3): two-stream,
-    tau = 2 r / ((1 - g)(1 - r)), r the luminance clamped to [0.02, 0.9] (patch_from_arrays)."""
+def own_reflectance(own):
+    """The clouds' own reflectance r (float32) of linear own reflectances (..., 3): the
+    luminance clamped to [0.02, 0.9] (patch_from_arrays)."""
     luma = torch.tensor(LUMA, dtype=torch.float32, device=own.device)
-    r = torch.clamp(torch.clamp(own @ luma, min=1e-4), 0.02, 0.9)
-    return 2 * r / ((1 - g) * (1 - r))
+    return torch.clamp(torch.clamp(own @ luma, min=1e-4), 0.02, 0.9)
 
 
 def veil_arrays_tau(atm, arrays, device):
@@ -210,19 +216,18 @@ def veil_arrays_tau(atm, arrays, device):
     return veil_tau
 
 
-def veil_source(atm, mask, tau_map, g, veil_tau=None):
+def veil_source(atm, mask, r_own, veil_tau=None):
     """The cirrus veil's sheet before its streaks (cirrus_veil): tau_v = max(sheet, alpha
-    tau_own,ice) (float32, H x W)."""
-    rows, cols = tau_map.shape
+    tau_own,ice) (float32, H x W), r_own the own reflectance (H x W)."""
+    rows, cols = r_own.shape
     block = max(1, (1 << 22) // cols)
     alpha = blur_edge(mask.float(), 3.0)
     tau_v = torch.empty_like(alpha)
     for r0 in range(0, rows, block):
-        t = tau_map[r0 : r0 + block].float()
-        r_own = torch.clamp(((1 - g) * t) / (2 + (1 - g) * t), 0, 0.9)
-        tau_v[r0 : r0 + block] = (alpha[r0 : r0 + block] * 2 * r_own
-                                  / ((1 - r_own) * (1 - atm.cirrus_g)))  # fmt: skip
-    del alpha, t, r_own
+        r = torch.clamp(r_own[r0 : r0 + block].float(), 0, 0.9)
+        tau_v[r0 : r0 + block] = (alpha[r0 : r0 + block] * 2 * r
+                                  / ((1 - r) * (1 - atm.cirrus_g)))  # fmt: skip
+    del alpha, r
     if veil_tau is not None:
         # a continuous sheet: the retrieval is 1 km, stepped by its colormap and minutes away
         # from the image; the fibres give the detail
@@ -233,7 +238,7 @@ def veil_source(atm, mask, tau_map, g, veil_tau=None):
     return tau_v
 
 
-def veil_block_coarse(atm, arrays, g, device):
+def veil_block_coarse(atm, arrays, device):
     """One block's veil sheet (veil_source, the block on its own) averaged over VEIL_Q x VEIL_Q
     texels: the source of the streaks' orientation around a tiled patch (cirrus_veil's
     `wide`), float32 on the host; None without cirrus maps."""
@@ -242,14 +247,14 @@ def veil_block_coarse(atm, arrays, g, device):
     lut = torch.tensor(srgb_decode_table(), dtype=torch.float32, device=device)
     own = torch.as_tensor(arrays["own"], device=device)
     own = own.float() if own.is_floating_point() else lut[own.long()]
-    tau_map = own_tau(own, g).half()  # stored as patch_from_arrays stores it
+    r_own = own_reflectance(own).half()  # stored as patch_from_arrays stores it
     del own
     mask = torch.as_tensor(arrays["cirrus"], device=device)
-    tau_v = veil_source(atm, mask, tau_map, g, veil_arrays_tau(atm, arrays, device))
+    tau_v = veil_source(atm, mask, r_own, veil_arrays_tau(atm, arrays, device))
     return F.avg_pool2d(tau_v[None, None], VEIL_Q, ceil_mode=True)[0, 0].cpu().numpy()
 
 
-def cirrus_veil(atm, mask, tau_map, g, veil_tau=None, origin=(0, 0), wide=None):
+def cirrus_veil(atm, mask, r_own, veil_tau=None, origin=(0, 0), wide=None):
     """Optical depth (H, W, float16) of the cirrus as a two-dimensional ice veil with fibres.
 
     tau_v = max(veil_tau, alpha tau_own,ice): the retrieval's thin high clouds (smoothed over
@@ -275,9 +280,9 @@ def cirrus_veil(atm, mask, tau_map, g, veil_tau=None, origin=(0, 0), wide=None):
     if isinstance(veil_tau, list):  # handed over by load_patch: freed here once used
         veil_tau = veil_tau.pop()
     dev = atm.device
-    rows, cols = tau_map.shape
+    rows, cols = r_own.shape
     block = max(1, (1 << 22) // cols)
-    tau_v = veil_source(atm, mask, tau_map, g, veil_tau)
+    tau_v = veil_source(atm, mask, r_own, veil_tau)
     del veil_tau
     q = VEIL_Q  # orientation at 1/8 resolution
     h8, w8 = -(-rows // q), -(-cols // q)
@@ -510,17 +515,15 @@ def terrain_slopes(terrain, meta, device):
     return east, north
 
 
-def relief_maps(atm, cover, tau_map, meta, height=None):
+def relief_maps(atm, cover, r_own, meta, height=None):
     """Height field of the patch's cloud tops above their layer and its slopes: H =
-    `cloud_relief_m` times the cloud's reflectance r(tau) (thicker clouds stand higher), times
+    `cloud_relief_m` times the cloud's own reflectance r (thicker clouds stand higher), times
     the coverage (or the deck texture of load_patch), smoothed by one texel; slopes east and
     north (m/m) by central differences."""
     if isinstance(height, list):  # handed over by load_patch: freed here once smoothed
         height = height.pop()
     if height is None:
-        g = 0.85
-        x = (1 - g) * tau_map.float()
-        height = atm.relief_m * (x / (2 + x)) * cover.float()
+        height = atm.relief_m * r_own.float() * cover.float()
     height = blur_edge(height, 1.0)
     rows, cols = height.shape
     step = math.radians(meta["deg_per_px"]) * R0

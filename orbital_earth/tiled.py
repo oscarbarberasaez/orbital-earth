@@ -244,7 +244,7 @@ class TiledLayer:
         read = self._readers(background).map(self._veil_read, keys)
         for key, (kind, value) in zip(keys, read, strict=True):
             if kind == "arrays":
-                value = veil_block_coarse(self.atm, value, self.g, self.atm.device)
+                value = veil_block_coarse(self.atm, value, self.atm.device)
                 with self.lock:
                     self.veil_cache[key] = value
                     while len(self.veil_cache) > self.veil_cache_blocks:
@@ -410,7 +410,8 @@ class TiledLayer:
                 "box_deg": {"lat_max": 90.0 - r0 * self.block_deg,
                             "lat_min": 90.0 - (r1 + 1) * self.block_deg,
                             "lon_min": -180.0 + c0 * self.block_deg,
-                            "lon_max": -180.0 + (c1 + 1) * self.block_deg}}  # fmt: skip
+                            "lon_max": -180.0 + (c1 + 1) * self.block_deg},
+                "day": self.index.get("day")}  # fmt: skip
         if self.field is None:
             arrays = self.assemble(r0, r1, c0, c1, background)
         else:

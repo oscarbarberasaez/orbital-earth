@@ -66,7 +66,9 @@ Each pixel's ray is traced against the WGS84 ellipsoid on the GPU (PyTorch).
   - a **tiled** product: the whole globe at the imagery's ~490 m in blocks, loaded around each
     view as the camera moves (a whole orbit);
   - or a **patch** at up to ~490 m over the ground a fixed set of cameras sees.
-- The clouds' optical depth comes from their own reflectance (two-stream inversion).
+- The clouds' optical depth comes from their own reflectance, inverted with a radiative-transfer
+  table (DISORT, Mie water droplets) at the Sun the satellite saw them with; the same table gives
+  each cloud its angular reflectance (forward peak, glory, cloudbow, thin clouds at a low Sun).
 - The ray marches through the cloud column, then through the air: single scattering along the
   view ray, all higher orders from a precomputed table, the Sun's transmittance along the
   refracted ray.
