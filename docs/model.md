@@ -85,6 +85,20 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   - The checks: the kernels' white-sky integrals reproduce the ATBD's Table I (0.18919 and
     −1.37767 against 0.189184 and −1.377622), the factor is 1 at the nadir at noon, Warp
     matches PyTorch within 1e-4 (tests/test_brdf.py).
+  - Against GOES-18 ABI (2026-09-22, 16:20–22:20 UTC, ~21 000 clear land cells of 4 km; median
+    of render / ABI − 1, red C02 and blue C01): −0.24 and −0.06 on the product with the day's
+    aerosol and GIBS's land (globe-2026-09-22-v8), −0.21 and −0.08 with the NBAR alone,
+    +0.03 and 0.00 with the NBAR and its BRDF (globe-2026-09-22-v9; the red's spread, MAD,
+    from 0.048 to 0.034). The clear sea does not change (+0.06 and −0.05 on both). The same
+    cells and geometries the pair was fitted on: not an independent check.
+  - Its hemispherical mean is not the NBAR's: the white-sky albedo of the factor is 0.76 at the
+    equator at a vertical Sun and 1.04 with the Sun at 75°, 1.03 and 1.42 at 50° of latitude.
+    The earthshine on a plate facing the Earth from 420 km changes −7 % (red) to −3 % (blue)
+    over the Sahara, +1 % over Colorado and nothing over the sea (the BRDF on against off, on
+    globe-2026-09-22-v9; an own script, not in validation/).
+  - Its cost is within the timing's noise: Warp at 1080p on an RTX 5080, five views, median of
+    10 frames, four interleaved rounds against the same code without it on the same product:
+    exact −4.1 to +1.4 %, realtime −2.8 to +2.3 %, global and tiled alike.
 - **Land.** Inside a patch, the land is shaded by its relief. The ETOPO slopes give the
   cosine to the Sun; 20 % of the flat ground's light is kept as skylight.
 - **Water.** It is detected as dark and blue, and gets a Cox–Munk sun glint: mean square slope

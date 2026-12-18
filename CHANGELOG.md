@@ -54,7 +54,9 @@ two-stream model, and the engines' examples take presets.
   the composite scaled to it in its gaps); GIBS's enhanced colour read dark soils ~20 % too
   bright. The renderer gives that land a RossThick-LiSparse-R shape anchored to the NBAR's
   geometry, nadir at local noon (PyTorch, Warp exact and realtime; `surface_brdf`, on by
-  default with an NBAR product). v = 0.62, g = 0.19, provisional.
+  default with an NBAR product). v = 0.62, g = 0.19, provisional. Against GOES-18 ABI on
+  2026-09-22 the clear land's median render / ABI went from 0.76 to 1.03 (red) and from 0.94
+  to 1.00 (blue), on the cells the pair was fitted on; its cost is within the timing's noise.
 
 ### Changed
 
