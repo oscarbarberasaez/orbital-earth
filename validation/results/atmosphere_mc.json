@@ -1,0 +1,133 @@
+{
+ "name": "atmosphere_mc",
+ "claim": "the top-of-atmosphere radiance within -2.9 to -3.5 % of a Monte Carlo on average, 18 % at worst (docs/model.md)",
+ "passed": true,
+ "checks": [
+  {
+   "check": "the file's coefficients = the defaults (max rel.)",
+   "value": 0.0,
+   "op": "<=",
+   "bound": 1e-06,
+   "holds": true
+  },
+  {
+   "check": "Monte Carlo noise (max rel. std. error)",
+   "value": 0.000926769152846435,
+   "op": "<=",
+   "bound": 0.001,
+   "holds": true
+  },
+  {
+   "check": "albedo 0.0: mean error >= -3.55 %",
+   "value": -0.028879749700773224,
+   "op": ">=",
+   "bound": -0.0355,
+   "holds": true
+  },
+  {
+   "check": "albedo 0.0: mean error <= -2.85 %",
+   "value": -0.028879749700773224,
+   "op": "<=",
+   "bound": -0.0285,
+   "holds": true
+  },
+  {
+   "check": "albedo 0.0: mean |error| <= 3.85 %",
+   "value": 0.03773418387946869,
+   "op": "<=",
+   "bound": 0.0385,
+   "holds": true
+  },
+  {
+   "check": "albedo 0.05: mean error >= -3.55 %",
+   "value": -0.02920618894803451,
+   "op": ">=",
+   "bound": -0.0355,
+   "holds": true
+  },
+  {
+   "check": "albedo 0.05: mean error <= -2.85 %",
+   "value": -0.02920618894803451,
+   "op": "<=",
+   "bound": -0.0285,
+   "holds": true
+  },
+  {
+   "check": "albedo 0.05: mean |error| <= 3.85 %",
+   "value": 0.03015561108169516,
+   "op": "<=",
+   "bound": 0.0385,
+   "holds": true
+  },
+  {
+   "check": "albedo 0.15: mean error >= -3.55 %",
+   "value": -0.0353254007425268,
+   "op": ">=",
+   "bound": -0.0355,
+   "holds": true
+  },
+  {
+   "check": "albedo 0.15: mean error <= -2.85 %",
+   "value": -0.0353254007425268,
+   "op": "<=",
+   "bound": -0.0285,
+   "holds": true
+  },
+  {
+   "check": "albedo 0.15: mean |error| <= 3.85 %",
+   "value": 0.0353254007425268,
+   "op": "<=",
+   "bound": 0.0385,
+   "holds": true
+  },
+  {
+   "check": "worst |error| over every run",
+   "value": 0.18099028252080562,
+   "op": "<=",
+   "bound": 0.185,
+   "holds": true
+  }
+ ],
+ "numbers": {
+  "source": "tests\\data\\mc_toa.json",
+  "runs": 54,
+  "albedo_0.0": {
+   "mean": -0.028879749700773224,
+   "mean_abs": 0.03773418387946869,
+   "worst": -0.18099028252080562
+  },
+  "albedo_0.05": {
+   "mean": -0.02920618894803451,
+   "mean_abs": 0.03015561108169516,
+   "worst": -0.144816903951827
+  },
+  "albedo_0.15": {
+   "mean": -0.0353254007425268,
+   "mean_abs": 0.0353254007425268,
+   "worst": -0.10663239146095183
+  },
+  "worst_run_albedo_0.15": {
+   "vza": 65.0,
+   "sza": 60.0,
+   "raz": 180.0,
+   "channel": 0
+  }
+ },
+ "seconds": 4.3,
+ "environment": {
+  "commit": "5d9172ec19f949c279c0372f6864a7d76e7e8cce",
+  "dirty": true,
+  "python": "3.12.11",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "packages": {
+   "numpy": "2.5.5",
+   "torch": "2.11.0+cu128",
+   "warp-lang": "1.20.1",
+   "opencv-python-headless": "5.1.0.95"
+  },
+  "gpu": [
+   "NVIDIA GeForce RTX 5080, 621.47"
+  ],
+  "utc": "2026-12-18T14:51:50Z"
+ }
+}

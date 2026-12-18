@@ -8,8 +8,9 @@ a / b along the polar axis: the stretch maps the ellipsoid onto that sphere exac
 camera, its rays and the Sun's direction are carried into that space. There a point's
 latitude β is the ellipsoid's parametric latitude, and the textures are read at the geodetic
 latitude atan2((a / b) sin β, cos β). Path lengths, heights and cosines are distorted by at
-most a / b − 1 = 0.34 % (an independent check, rays cut with the true ellipsoid in float64 from
-LEO to GEO, recovered the ground point within 0.1 mm and its geodetic latitude within 1e-10°).
+most a / b − 1 = 0.34 % (`validation/geometry.py`: 100 000 rays from 200 km to 36 000 km,
+cut with the true ellipsoid in float64, give the renderer's ground point within 0.1 mm and its
+geodetic latitude within 1e-10°).
 Quantities exponential in height are distorted more: the optical depth along a ray grazing the
 limb is off by up to −1 % at 45° latitude and −2 % near the poles (tangent heights 20–40 km).
 `shape="sphere"` renders the sphere of radius a without the stretch.
@@ -82,12 +83,14 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
     lights: its light scattered within a few degrees blurs it by tens of metres). The solar
     disc keeps the full extinction. Checked against a backward Monte Carlo of the same
     atmosphere seen from 420 km (written independently; Sun at 30° and 60°, views at 0–65°
-    in three azimuths, ground albedo 0, 0.05 and 0.15; `tests/data/mc_toa.json`): the
-    top-of-atmosphere radiance errs by −3.5 to −4.3 % on average whatever the albedo (18 % at
-    worst: red, a view at 65° towards a Sun at 60°). Without the scaling it erred by +16 %
-    over a black ground and −1 % over 0.15 (the aerosol's excess offset a ground term too
-    small); with the scaling in the table alone, by −9 to −12 %. The table's azimuth
-    independence and its coarse quadrature (24 steps per direction) remain;
+    in three azimuths, ground albedo 0, 0.05 and 0.15; the generator is
+    `validation/_mc_shell.py`, its results `tests/data/mc_toa.json`): the top-of-atmosphere
+    radiance errs by −2.9 to −3.5 % on average whatever the albedo (3.0 to 3.8 % in absolute
+    value; 18 % at worst: red, a view at 65° towards a Sun at 60°;
+    `validation/atmosphere_mc.py`). Without the scaling the error grew over a black ground
+    (the aerosol's excess offset a ground term too small) and, with the scaling in the table
+    alone, the radiance came out too low by about 10 %. The table's azimuth independence and
+    its coarse quadrature (24 steps per direction) remain;
   - *the second order's ground is the local one.* The table is linear in the ground's albedo,
     so its ground part is kept apart and scaled, per ray, by the albedo around where the ray
     meets the ground: the clear surface under the clouds' own reflectance r, r + (1 − r) A,

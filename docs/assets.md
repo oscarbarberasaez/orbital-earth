@@ -561,7 +561,8 @@ Every step the examples scale their sun by `orbital_earth.eclipse.sunlight_appro
 sun)` (NumPy alone): the solar disc cut by the Earth and seen through the air, dimmed and
 reddened, 0 in the umbra. It reads a table of the full model (`orbital_earth.sunlight`, with
 PyTorch) and follows it to 0.013 at worst over 800 random penumbra cases from 180 km to
-40 000 km (`tests/test_eclipse.py`). `run.json` records it per frame (`sunlight_rgb`).
+40 000 km (`validation/eclipse.py`; `tests/test_eclipse.py` runs 120 of them). `run.json`
+records it per frame (`sunlight_rgb`).
 
 ### Earthshine, made in the loop
 

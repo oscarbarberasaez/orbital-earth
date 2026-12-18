@@ -254,11 +254,11 @@ The warp backend has two tiers, `quality=`:
   of the exact march made for each frame, over the range of impact parameters and azimuths
   about the nadir the frame sees (256 x 64 per end), and the night's airglow from a table of
   1024 impact parameters (it depends on nothing else). Both apply to a camera above the air.
-  Compared with the PyTorch renderer on 25 stills and clips (day, night, terminator, limb, a
-  moving camera), it passes the strictest tier of that comparison, set from what separates two
-  runs of the PyTorch renderer with different random draws: mean ΔE00 ≤ 0.3, PSNR ≥ 42 dB, 95 %
-  of the pixels within 2 levels of 8 bits, and limits on flicker and on one-frame jumps (each
-  relaxed where those two runs differ more). `orbital_earth.fast.RealtimeOptions` holds its
+  Compared with the PyTorch renderer on 26 stills and clips (22 stills and 4 clips: day,
+  night, terminator, limb, a moving camera), it passes the strictest tier of that comparison,
+  set from what separates two runs of the PyTorch renderer with different random draws: mean
+  ΔE00 ≤ 0.3, PSNR ≥ 42 dB, 95 % of the pixels within 2 levels of 8 bits, and limits on flicker
+  and on one-frame jumps (each relaxed where those two runs differ more). `orbital_earth.fast.RealtimeOptions` holds its
   settings.
 
 From the command line, `orbital-earth render` and `orbital-earth serve` take `--backend

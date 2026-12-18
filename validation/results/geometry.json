@@ -1,0 +1,53 @@
+{
+ "name": "geometry",
+ "claim": "the ground point within 0.1 mm and its geodetic latitude within 1e-10 deg (docs/model.md)",
+ "passed": true,
+ "checks": [
+  {
+   "check": "rays the sphere misses",
+   "value": 0.0,
+   "op": "<=",
+   "bound": 0.0,
+   "holds": true
+  },
+  {
+   "check": "ground point, worst (m)",
+   "value": 4.3725153762324105e-06,
+   "op": "<=",
+   "bound": 0.0001,
+   "holds": true
+  },
+  {
+   "check": "geodetic latitude, worst (deg)",
+   "value": 3.6557423754857155e-11,
+   "op": "<=",
+   "bound": 1e-10,
+   "holds": true
+  }
+ ],
+ "numbers": {
+  "rays": 100000,
+  "cameras": 2000,
+  "ground_point_median_m": 4.066212381369662e-09,
+  "ground_point_worst_m": 4.3725153762324105e-06,
+  "latitude_median_deg": 2.1316282072803006e-14,
+  "latitude_worst_deg": 3.6557423754857155e-11
+ },
+ "seconds": 20.7,
+ "environment": {
+  "commit": "5d9172ec19f949c279c0372f6864a7d76e7e8cce",
+  "dirty": false,
+  "python": "3.12.11",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "packages": {
+   "numpy": "2.5.5",
+   "torch": "2.11.0+cu128",
+   "warp-lang": "1.20.1",
+   "opencv-python-headless": "5.1.0.95"
+  },
+  "gpu": [
+   "NVIDIA GeForce RTX 5080, 621.47"
+  ],
+  "utc": "2026-12-18T14:48:24Z"
+ }
+}
