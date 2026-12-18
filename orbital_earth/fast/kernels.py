@@ -667,6 +667,7 @@ def solar_disc(air: Air, ray: wp.vec3d, sun: wp.vec3d, origin: wp.vec3d, k_rgb: 
     closest = origin + t * ray
     r_c = wp.length(closest)
     h_t = wp.float32(r_c - R64)
+    # the refraction's fall with the tangent height (8 km, as Atmosphere.refracted_sun_direction)
     delta = 2.0 * air.refraction * wp.exp(-wp.max(h_t, 0.0) / 8000.0)
     if t <= wp.float64(0.0):
         delta = 0.0

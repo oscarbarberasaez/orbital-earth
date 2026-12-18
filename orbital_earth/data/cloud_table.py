@@ -6,8 +6,9 @@ channel: Mie scattering by a gamma size distribution (effective radius `r_eff`, 
 variance `v_eff`), averaged over three wavelengths of each channel's band; its reflectance
 rho = pi I / (mu0 F) solved with DISORT (Stamnes et al. 1988; PythonicDISORT, Ho 2024,
 doi:10.21105/joss.06442: `nquad` streams, delta-M (Wiscombe 1977) with the Nakajima-Tanaka
-single-scattering correction) on a grid of optical depth, Sun and view zenith angles and
-relative azimuth. Stored as two parts:
+1988 TMS correction of the single scattering, sec. 2.4, eq. 15, p. 56; PythonicDISORT's
+`NT_cor` also applies their IMS correction, eq. 23, but to downward directions only, so not to
+this reflectance) on a grid of optical depth, Sun and view zenith angles and relative azimuth. Stored as two parts:
 
 - the single scattering of the slab, in closed form at render time from the phase function
   (`phase`, 0.25 degrees): rho_1 = P(Theta) (1 - exp(-tau (1/mu0 + 1/mu))) / (4 (mu0 + mu));
@@ -55,7 +56,8 @@ EARTH_KM = 6371.0
 
 
 def water_index(lam_um):
-    """Real refractive index of liquid water (Hale and Querry 1973, Table 1, 0.4-0.8 um)."""
+    """Real refractive index of liquid water, 0.4-0.8 um (Hale and Querry 1973, Table I, p. 557,
+    25 C; sampled every 50 nm but 750, within 0.0005 of the full table's 25 nm steps)."""
     lam = [0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.80]
     n = [1.339, 1.337, 1.335, 1.333, 1.332, 1.331, 1.331, 1.329]
     return float(np.interp(lam_um, lam, n))

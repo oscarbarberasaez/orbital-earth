@@ -111,8 +111,15 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   local wind: at 4 m/s instead of 7 its lobe is ~20 % narrower, and the tail an oblique view
   sees 30° from the mirror direction (facets tilted 15°) is half as bright, 40° away ~5 times
   fainter.
-- **Light on the ground.** It is the direct beam plus the forward-scattered light of the air,
-  exp(−(τ_abs + τ_R/2 + (1 − F) τ_aer)/μ0) (Iqbal 1983), with F = 0.84.
+- **Light on the ground.** It is the direct beam plus the light the air scatters on downwards:
+  half of the Rayleigh scattering and a fraction F = 0.84 of the aerosol's scattering (Iqbal
+  1983, §7.4, eqs. 7.4.14–7.4.15, p. 178; F = 0.84 is the constant of Bird and Hulstrom's
+  model, Iqbal's eq. 7.6.10, p. 190). Iqbal gives these first-pass diffuse irradiances on a
+  horizontal surface linear in (1 − τ); the form exp(−(τ_abs + τ_R/2 + (1 − F) τ_sca,aer)/μ0),
+  with τ_abs including the aerosol's absorption, is our own, equal to his to first order in
+  τ/μ0, and leaves out the model's factor 0.79/(1 − m_a + m_a^1.02). Iqbal's F falls with the
+  Sun's zenith angle (0.92 at 0°, 0.78 at 60°, 0.50 at 85°; Table 6.17.1, p. 150), and the
+  half of the Rayleigh holds above ~0.5 µm (p. 148).
 
 ## Atmosphere
 
@@ -329,11 +336,12 @@ so that a uniform slab sends what a radiative-transfer solution gives for it:
 - I = μ0 ρ from a table (`orbital_earth/cloud_table.npz`, built by `orbital_earth.data.cloud_table`):
   liquid water droplets, Mie scattering by a gamma size distribution (effective radius 10 µm,
   effective variance 0.1, as in the IPRT case A5 of Emde et al. 2015; Hansen & Travis 1974,
-  eq. 2.56; water index of Hale & Querry 1973), three wavelengths per camera channel;
-  a non-absorbing slab over a black surface solved with DISORT (Stamnes et al. 1988;
-  PythonicDISORT, Ho 2024, 128 streams, δ-M of Wiscombe 1977 with the Nakajima–Tanaka
-  correction) on 27 optical depths (1/16 to 512), 19 Sun and 19
-  view zenith angles and 19 relative azimuths;
+  eq. 2.56; water index of Hale & Querry 1973, Table I, p. 557), three wavelengths per camera
+  channel; a non-absorbing slab over a black surface solved with DISORT (Stamnes et al. 1988;
+  PythonicDISORT, Ho 2024, 128 streams, δ-M of Wiscombe 1977 with the TMS correction of
+  Nakajima & Tanaka 1988, §2.4, eq. 15; their IMS correction, eq. 23, which PythonicDISORT
+  also applies, touches only downward directions) on 27 optical depths (1/16 to 512), 19 Sun
+  and 19 view zenith angles and 19 relative azimuths;
 - the single scattering in closed form from the phase function at 0.25°, the rest read
   quadrilinearly;
 - τ̄ the column optical depth averaged over the march's steps with the light each gave (a

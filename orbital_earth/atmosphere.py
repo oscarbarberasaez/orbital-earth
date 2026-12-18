@@ -20,8 +20,9 @@ normal incidence has radiance k_rgb * a, so the solar irradiance is pi * k_rgb (
   by the refraction of the air it still crosses, so a low Sun lights the air under a reddened
   beam as at sunset.
 - Surface and clouds are lit by the direct beam plus the light that the air scatters forward on
-  the way (the classic global-irradiance approximation, T = exp(-(tau_abs + tau_R / 2 + (1 - F)
-  tau_aer) / mu0)) and seen through the view transmittance.
+  the way (after Iqbal 1983, eqs. 7.4.14-7.4.15 and 7.6.10; the exponential form is ours:
+  T = exp(-(tau_abs + tau_R / 2 + (1 - F) tau_sca,aer) / mu0)) and seen through the view
+  transmittance.
 - Sun glint on water (Cox and Munk 1954), the solar disc with limb darkening, and the relief
   shading of the land from a terrain model.
 - On a product whose land albedo is MODIS NBAR (data.nbar), the land's bidirectional
@@ -182,7 +183,8 @@ class Atmosphere:
         tau_green = self.mie_extinction * (self.h_mie + self.bg_ratio * self.h_bg)
         self.tau550 = tau_green * (550.0 / wavelengths[1]) ** -alpha
         self.aerosol_map = bool(config.get("aerosol_map", True))
-        # share of the aerosol scattering that goes on downwards (Iqbal's F_c), and the light on
+        # share of the aerosol scattering that goes on downwards (Iqbal's F_c, eq. 6.17.2; 0.84
+        # is the constant of his Model C, eq. 7.6.10, p. 190), and the light on
         # the surface and the clouds: "total" (direct beam plus that forward-scattered light)
         # or "direct" (the beam alone)
         self.forward = float(config.get("aerosol_forward_fraction", 0.84))
@@ -198,6 +200,10 @@ class Atmosphere:
         self.sun_steps = int(config.get("sun_steps", 16))
         # angular radius of the Sun (rad): the Earth hides it gradually
         self.sun_radius = math.radians(float(config.get("sun_radius_deg", 0.267)))
+        # the refraction at the horizon (the Astronomical Almanac adopts 34' = 0.567 deg; its
+        # formula on p. B87 gives 34.1' at 1010 mbar and 10 C); a grazing ray is bent by twice
+        # it x exp(-h_t / 8 km): an own choice, the exponential atmosphere of Melbourne et al.
+        # 1994 (JPL Publ. 94-18, eqs. 7.24-7.28, 1.16 deg at h_t = 0)
         self.refraction = math.radians(float(config.get("horizon_refraction_deg", 0.57)))
         # the solar disc's linear limb darkening I(mu) / I(1) = 1 - u (1 - mu) per channel
         # (R, G, B): u = 3 (1 - F/I), which keeps the disc's flux, with the ratio F/I of the

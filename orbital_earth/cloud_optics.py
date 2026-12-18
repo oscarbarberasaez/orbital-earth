@@ -45,7 +45,8 @@ _INV_R = 1024  # the inverse table's own reflectances, 0 .. its maximum
 
 
 def solar_declination(day):
-    """Solar declination (rad) of a date (ISO string, date or None: an equinox), Cooper 1969."""
+    """Solar declination (rad) of a date (ISO string, date or None: an equinox): Cooper's (1969,
+    eq. 8, p. 336) approximation with the present obliquity 23.44 deg in place of his 23.45."""
     if day is None:
         return 0.0
     if isinstance(day, str):
