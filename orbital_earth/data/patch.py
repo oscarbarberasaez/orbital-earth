@@ -303,10 +303,10 @@ def cloud_columns(top, tau, cloudy, deg, own_tau=None, fill_km=3.0, default_top=
     """Cloud top and geometric thickness (m) on the patch grid from a cloud retrieval of the
     same day (another satellite, minutes away), spread over the patch's own clouds by a
     mask-normalised Gaussian of `fill_km`; thicknesses by the ISCCP classes of top and optical
-    thickness (Rossow and Schiffer 1999, fig. 2: optical thickness 3.6 and 23, tops at 680 and
-    440 hPa). The classes of top are cut here at 2500 and 6500 m (440 hPa is ~6.5 km in a
-    standard atmosphere, 680 hPa ~3.2 km). Returns (top, thickness, cirrus mask: high and
-    thin)."""
+    thickness (Rossow and Schiffer 1999, fig. 2, p. 2266: optical thickness 3.6 and 23, tops at
+    680 and 440 hPa). The classes of top are cut here at 3200 and 6500 m (the heights of 680 and
+    440 hPa in the 1976 US standard atmosphere, 3.24 and 6.51 km). Returns (top, thickness,
+    cirrus mask: high and thin)."""
     sigma = fill_km * 1000 / (math.radians(deg) * 6.371e6)
 
     def spread(values):
@@ -322,7 +322,7 @@ def cloud_columns(top, tau, cloudy, deg, own_tau=None, fill_km=3.0, default_top=
     thick = np.where(
         t > 6500,
         np.where(k >= 23, t - 1000, np.where(k < 3.6, 1500, 3000)),
-        np.where(t > 2500, np.where(k >= 23, t - 800, 2000), np.clip(t - 300, 300, 1500)),
+        np.where(t > 3200, np.where(k >= 23, t - 800, 2000), np.clip(t - 300, 300, 1500)),
     )
     if own_tau is not None:
         cirrus = (t > 6500) & (k < 3.6)

@@ -267,8 +267,9 @@ Every cloud is a column with tapered top and base, standing on the day's retriev
 (VIIRS NOAA-20 Cloud Top Height) with a geometric thickness from the ISCCP classes of its top
 and optical thickness (deep convection nearly to the ground, a thin cirrus 1.5 km, a low cloud
 at most its top less 300 m). The ISCCP classes (Rossow & Schiffer 1999, fig. 2) split the
-optical thickness at 3.6 and 23 and the top at 680 and 440 hPa; here the top is split at 2500
-and 6500 m (in a standard atmosphere 680 hPa is ~3.2 km and 440 hPa ~6.5 km). Tops and
+optical thickness at 3.6 and 23 and the top at 680 and 440 hPa (p. 2266); here the top is split
+at 3200 and 6500 m, the heights of those pressures in the 1976 US standard atmosphere (3.24 and
+6.51 km; 2500 m for the lower one until 2026-12-19). Tops and
 thicknesses are spread over the clouds the retrieval missed and smoothed over 5 km, each texel
 weighted by its cloud cover, so that a jump of the top is a slope over a few km, not a wall
 (`data.patch.smooth_columns`); the global layer's maps are 4 × coarser (~10 km). Where the
