@@ -46,7 +46,7 @@ path = "orbital_earth/__init__.py"
 
 [tool.hatch.build.targets.sdist]
 # the videos stay in the repository (the README plays them from GitHub)
-exclude = ["docs/media", "ucode.elf", "LOCAL_SETUP.md"]
+exclude = ["docs/media"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["orbital_earth"]

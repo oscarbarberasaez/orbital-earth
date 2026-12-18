@@ -873,7 +873,11 @@ class Session:
         """Move to a TCP connection (see the module's docstring)."""
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
-            listener.bind((req.get("bind", "0.0.0.0"), 0))
+            # native Windows: the client is on this machine (loopback alone, see _addresses);
+            # elsewhere (WSL) a Windows client reaches the VM's address: every interface, the
+            # connection then checked by the request's one-off token
+            default = "127.0.0.1" if sys.platform == "win32" else "0.0.0.0"
+            listener.bind((req.get("bind", default), 0))
             listener.listen(4)
             self.reply({"port": listener.getsockname()[1], "hosts": _addresses(),
                         "platform": sys.platform})  # fmt: skip
