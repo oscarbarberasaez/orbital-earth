@@ -1,25 +1,32 @@
 """The clear-sky radiance at the top of the atmosphere against a backward Monte Carlo of the
 same atmosphere.
 
-The Monte Carlo (validation/_mc_shell.py; its results in tests/data/mc_toa.json, 16 M photons
-per view and channel) sees the default `orbital_earth.Atmosphere` from 420 km: the Sun at 30°
+The Monte Carlo (validation/_mc_shell.py; its results in tests/data/mc_toa.json, 24 M photons
+per view and channel; the aerosol's phase the package's table, OPAC maritime clean) sees the
+default `orbital_earth.Atmosphere` from 420 km: the Sun at 30°
 and 60°, views at 0°, 40° and 65° in three relative azimuths (0°, 90°, 180°), a Lambertian
 ground of albedo 0, 0.05 and 0.15. The renderer's side is what it draws for the ground point:
 the march with its multiple-scattering table, plus the ground lit through the air.
 
-Claim (docs/model.md, "Atmosphere"): the radiance errs by -2.9 to -3.5 % on average whatever
-the albedo (3.0 to 3.8 % in absolute value), 18 % at worst (red, a view at 65° towards a Sun at
-60°). Checked here: each albedo's mean error within [-3.55 %, -2.85 %] and its mean absolute
-error within 3.85 % (the claim, rounded), the worst within 18.5 %, and the Monte Carlo's own
-noise (its standard error) below 0.1 % of each radiance. (Until 2026-12-18 the docs said
--3.5 to -4.3 %, which no averaging of these runs gives; the code since commit 5e03429 gives
-the numbers above.) Also that
-the file's coefficients are still the package's defaults (else the reference is stale).
-CPU, seconds.
+Claim (docs/model.md, "Atmosphere"): the radiance errs by -3.2 to -3.8 % on average whatever
+the albedo (3.2 to 3.9 % in absolute value), 19 % at worst (red, a view at 65° with the Sun at
+60° behind it, raz 180°). Checked here: each albedo's mean error within [-3.85 %, -3.15 %] and
+its mean absolute error within 3.95 % (the claim, rounded), the worst within 19 %, and the
+Monte Carlo's own noise (its standard error) below 0.1 % of each radiance. (With the
+Henyey-Greenstein aerosol of g = 0.8 before 2026-12-18: -2.9 to -3.5 %, 18 % at worst.) Also
+that the file's coefficients, the aerosol's phase among them, are still the package's defaults
+(else the reference is stale). CPU, seconds.
+
+With the day's aerosol, `--aerosol-scale k` (the profile times k, the renderer's tables of
+sunlight and multiple scattering still the profile's): a Monte Carlo of that atmosphere (4 M
+photons; tests/data/mc_toa_k0.25.json and mc_toa_k2.5.json, or --regenerate's in the cache)
+against the renderer given the scale: each albedo's mean absolute error and the worst within
+the measured values (MEASURED_K), noise below 0.3 %.
 
     python validation/atmosphere_mc.py
-    python validation/atmosphere_mc.py --regenerate   # the Monte Carlo again (GPU, ~1 h),
-                                                      # then the same checks on its output
+    python validation/atmosphere_mc.py --regenerate   # the Monte Carlo again (GPU, ~10 min
+                                                      # at 24 M), then the same checks
+    python validation/atmosphere_mc.py --aerosol-scale 0.25 [--regenerate --batches 4]
 """
 
 import argparse
@@ -99,6 +106,12 @@ def renderer_errors(runs, scale=1.0):
     return {a: np.array(e) for a, e in errors.items()}
 
 
+# --aerosol-scale: the measured mean absolute error per albedo and the worst (rounded up; the
+# Monte Carlo of 2026-12-18, 4 M photons per view and channel)
+MEASURED_K = {0.25: {0.0: 0.025, 0.05: 0.0125, 0.15: 0.0305, "worst": 0.06},
+              2.5: {0.0: 0.105, 0.05: 0.0755, 0.15: 0.0575, "worst": 0.29}}  # fmt: skip
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--regenerate", action="store_true",
@@ -112,7 +125,7 @@ def main():
     a = ap.parse_args()
     t0 = time.time()
     scale = a.aerosol_scale
-    source = STORED if scale == 1.0 else CACHE / f"mc_toa_k{scale:g}.json"
+    source = STORED if scale == 1.0 else STORED.with_name(f"mc_toa_k{scale:g}.json")
     if a.regenerate:
         CACHE.mkdir(exist_ok=True)
         source = CACHE / ("mc_toa.json" if scale == 1.0 else f"mc_toa_k{scale:g}.json")
@@ -123,7 +136,8 @@ def main():
     noise = max(r[f"total_A{al}_err"] / r[f"total_A{al}"] for r in runs for al in ALBEDOS)
     errors = renderer_errors(runs, scale)
     if scale != 1.0:  # the error of the profile's tables (sunlight, multiple scattering)
-        numbers = {"source": str(source), "runs": len(runs), "aerosol_scale": scale,
+        numbers = {"source": Path(source).relative_to(HERE.parent).as_posix(), "runs": len(runs),
+                   "aerosol_scale": scale,
                    "noise_max_rel": noise}  # fmt: skip
         for al, e in errors.items():
             numbers[f"albedo_{al}"] = {"mean": float(e.mean()), "mean_abs": float(
@@ -131,9 +145,17 @@ def main():
         checks = {"the file's coefficients = the defaults (max rel.)": (stale(data["params"]),
                                                                         "<=", 1e-6),
                   "Monte Carlo noise (max rel. std. error)": (noise, "<=", 3e-3)}  # fmt: skip
+        bound = MEASURED_K.get(scale)
+        if bound is not None:
+            for al, e in errors.items():
+                checks[f"albedo {al}: mean |error| <= {bound[al]:.2%}"] = (
+                    float(np.abs(e).mean()), "<=", bound[al])
+            checks[f"worst |error| <= {bound['worst']:.0%}"] = (
+                max(float(np.abs(e).max()) for e in errors.values()), "<=", bound["worst"])
         return report(f"atmosphere_mc_k{scale:g}", "the renderer with the day's aerosol (the "
-                      "profile times k) against a Monte Carlo of it: measured, no bound",
-                      checks, numbers, time.time() - t0)  # fmt: skip
+                      "profile times k, its tables the profile's) against a Monte Carlo of it: "
+                      "within the measured errors (docs/model.md)", checks, numbers,
+                      time.time() - t0)  # fmt: skip
     checks = {"the file's coefficients = the defaults (max rel.)": (stale(data["params"]), "<=",
                                                                     1e-6),
               "Monte Carlo noise (max rel. std. error)": (noise, "<=", 1e-3)}  # fmt: skip
@@ -142,17 +164,17 @@ def main():
     worst = 0.0
     for al, e in errors.items():
         mean = float(e.mean())
-        checks[f"albedo {al}: mean error >= -3.55 %"] = (mean, ">=", -0.0355)
-        checks[f"albedo {al}: mean error <= -2.85 %"] = (mean, "<=", -0.0285)
-        checks[f"albedo {al}: mean |error| <= 3.85 %"] = (float(np.abs(e).mean()), "<=", 0.0385)
+        checks[f"albedo {al}: mean error >= -3.85 %"] = (mean, ">=", -0.0385)
+        checks[f"albedo {al}: mean error <= -3.15 %"] = (mean, "<=", -0.0315)
+        checks[f"albedo {al}: mean |error| <= 3.95 %"] = (float(np.abs(e).mean()), "<=", 0.0395)
         worst = max(worst, float(np.abs(e).max()))
         numbers[f"albedo_{al}"] = {"mean": mean, "mean_abs": float(np.abs(e).mean()),
                                    "worst": float(e[np.argmax(np.abs(e))])}  # fmt: skip
-    checks["worst |error| over every run"] = (worst, "<=", 0.185)
+    checks["worst |error| over every run"] = (worst, "<=", 0.19)
     i = int(np.argmax(np.abs(errors[0.15])))
     numbers["worst_run_albedo_0.15"] = {k: runs[i][k] for k in ("vza", "sza", "raz", "channel")}
-    return report("atmosphere_mc", "the top-of-atmosphere radiance within -2.9 to -3.5 % of a "
-                  "Monte Carlo on average, 18 % at worst (docs/model.md)", checks, numbers,
+    return report("atmosphere_mc", "the top-of-atmosphere radiance within -3.2 to -3.8 % of a "
+                  "Monte Carlo on average, 19 % at worst (docs/model.md)", checks, numbers,
                   time.time() - t0)  # fmt: skip
 
 

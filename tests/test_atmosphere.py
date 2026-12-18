@@ -382,8 +382,8 @@ def test_the_top_of_atmosphere_radiance_matches_a_monte_carlo():
     # tests/data/mc_toa.json: a backward Monte Carlo of the default atmosphere seen from 420 km
     # (written independently of the renderer); the march with its multiple-scattering table,
     # plus the ground lit through the air (as `surface`), within ~4 % on average and 20 % at
-    # worst (18 %: red, a view at 65 deg towards a Sun at 60 deg), over black, sea-like and
-    # mean-Earth grounds alike
+    # worst (measured: -3.2 to -3.8 % on average, 18.7 % at worst, red, a view at 65 deg with
+    # a Sun at 60 deg behind it), over black, sea-like and mean-Earth grounds alike
     import json
     from pathlib import Path
 

@@ -6,10 +6,13 @@ normal incidence has radiance k_rgb * a, so the solar irradiance is pi * k_rgb (
 
 - Rayleigh scattering beta_R(h) = beta_R0 exp(-h / H_R) at the camera's three bands; aerosol
   scattering and extinction in a boundary layer (scale height 1.2 km) plus a free-tropospheric
-  background (4 km), Henyey-Greenstein phase of asymmetry g (Henyey and Greenstein 1941), per
-  channel by an Angstrom law (Angstrom 1929) and a single-scattering albedo per channel
-  (`aerosol`: "maritime", grey, the default, or "dust", absorbing in the blue); ozone (Chappuis
-  band) absorption with a tent profile around 25 km.
+  background (4 km). Its phase, single-scattering albedo and spectral slope by default those of
+  OPAC's maritime clean aerosol at 80 % humidity (Hess et al. 1998, Mie theory; the tabulated
+  phase per channel of aerosol_table.json, made by data/aerosol_table.py), or with
+  `aerosol_phase` "hg" the model before: Henyey-Greenstein of asymmetry g (Henyey and
+  Greenstein 1941), grey; "dust" absorbs in the blue (HG). Its optical depth: the profile's
+  (0.127 at 550 nm), or the day's from a global product (GEOS-FP, data/aerosol.py) scaling the
+  profile along each ray. Ozone (Chappuis band) absorption with a tent profile around 25 km.
 - Single scattering of the Sun along each view ray (mid-point rule, `steps`), the transmittance
   to the Sun integrated numerically (`sun_steps`) with the samples crowded towards the point;
   all higher orders from the isotropic multiple-scattering transfer table of Hillaire (2020).
@@ -594,9 +597,11 @@ class Atmosphere:
         through the air, whose light the aerosol sends on within a few degrees (a blur of tens of
         metres from the boundary layer). Against a Monte Carlo of the same atmosphere (seen from 420
         km, Sun at 30 and 60 deg, views at 0-65 deg, ground albedo 0-0.15) the top-of-atmosphere
-        radiance errs by -3.5 to -4.3 % on average, 18 % at worst (without it +16 % over a black
-        ground and -1 % over 0.15; tests/data/mc_toa.json). `beam`: also return the transmittance of
-        a collimated beam (full extinction), for the solar disc. `aerosol` (N,): each ray's
+        radiance errs by -3.2 to -3.8 % on average, 19 % at worst (tests/data/mc_toa.json,
+        validation/atmosphere_mc.py; without the delta scaling +16 % over a black ground and -1 %
+        over 0.15, measured with the Henyey-Greenstein aerosol of before 2026-12-18). `beam`:
+        also return the transmittance of a collimated beam (full extinction), for the solar
+        disc. `aerosol` (N,): each ray's
         aerosol density times this (the day's optical depth where it goes over the profile's,
         `tau550`); the sunlight reaching each point and the multiple scattering's table keep
         the profile's (their error: docs/model.md)."""

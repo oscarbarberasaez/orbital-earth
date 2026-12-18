@@ -1,0 +1,87 @@
+{
+ "name": "atmosphere_mc_k2.5",
+ "claim": "the renderer with the day's aerosol (the profile times k, its tables the profile's) against a Monte Carlo of it: within the measured errors (docs/model.md)",
+ "passed": true,
+ "checks": [
+  {
+   "check": "the file's coefficients = the defaults (max rel.)",
+   "value": 0.0,
+   "op": "<=",
+   "bound": 1e-06,
+   "holds": true
+  },
+  {
+   "check": "Monte Carlo noise (max rel. std. error)",
+   "value": 0.0029282290296000846,
+   "op": "<=",
+   "bound": 0.003,
+   "holds": true
+  },
+  {
+   "check": "albedo 0.0: mean |error| <= 10.50%",
+   "value": 0.10451810395385358,
+   "op": "<=",
+   "bound": 0.105,
+   "holds": true
+  },
+  {
+   "check": "albedo 0.05: mean |error| <= 7.55%",
+   "value": 0.07484106676058895,
+   "op": "<=",
+   "bound": 0.0755,
+   "holds": true
+  },
+  {
+   "check": "albedo 0.15: mean |error| <= 5.75%",
+   "value": 0.05705938745246119,
+   "op": "<=",
+   "bound": 0.0575,
+   "holds": true
+  },
+  {
+   "check": "worst |error| <= 29%",
+   "value": 0.2876750930315026,
+   "op": "<=",
+   "bound": 0.29,
+   "holds": true
+  }
+ ],
+ "numbers": {
+  "source": "tests/data/mc_toa_k2.5.json",
+  "runs": 54,
+  "aerosol_scale": 2.5,
+  "noise_max_rel": 0.0029282290296000846,
+  "albedo_0.0": {
+   "mean": -0.10432946646727827,
+   "mean_abs": 0.10451810395385358,
+   "worst": -0.2876750930315026
+  },
+  "albedo_0.05": {
+   "mean": -0.07484106676058895,
+   "mean_abs": 0.07484106676058895,
+   "worst": -0.2511137940649103
+  },
+  "albedo_0.15": {
+   "mean": -0.05705938745246119,
+   "mean_abs": 0.05705938745246119,
+   "worst": -0.19923582914848936
+  }
+ },
+ "seconds": 9.8,
+ "environment": {
+  "commit": "ea360fa0683adca4a8b4dae61310bb4c84620bb7",
+  "dirty": true,
+  "python": "3.12.11",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "packages": {
+   "numpy": "2.5.5",
+   "torch": "2.11.0+cu128",
+   "warp-lang": "1.20.1",
+   "opencv-python-headless": "5.1.0.95"
+  },
+  "gpu": [
+   "NVIDIA GeForce RTX 5080, 621.47"
+  ],
+  "utc": "2026-12-18T18:26:39Z"
+ }
+}
