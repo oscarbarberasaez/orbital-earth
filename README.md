@@ -293,49 +293,50 @@ with `examples/benchmark.py` on an RTX 5080):
 | 2.5 GB | 8, 1/4, 0.45 M | 2.0 GB |
 
 Speed, measured with `examples/benchmark.py` on an NVIDIA GeForce RTX 5080 (16 GB, WSL2 on
-Windows 11, PyTorch 2.9 with Triton 3.5, Warp 1.19; 2026-12-18, at 42b772e and 364969f), the
+Windows 11, PyTorch 2.9 with Triton 3.5, Warp 1.19; 2026-12-19, at 243c579), the
 15360 x 7680 global product and the tiled product, the free budget; the steady time of a view,
 its full-resolution patch already assembled (`--tiles <tiles> --backend torch|warp --quality
-exact|realtime`), here the fastest of 3 renders after the first (the script now records the
-median and quartiles of 10, and the machine):
+exact|realtime`), the median of 10 renders after the first:
 
 | backend | nadir | oblique | limb | night | earthshine map 2048 x 1024 |
 |---|---|---|---|---|---|
-| PyTorch | 251 ms | 262 ms | 207 ms | 537 ms | 475 ms |
-| warp, exact | 18 ms | 19 ms | 14 ms | 28 ms | 18 ms |
-| warp, realtime | 16 ms | 16 ms | 11 ms | 20 ms | 12 ms |
+| PyTorch | 272 ms | 288 ms | 223 ms | 588 ms | 498 ms |
+| warp, exact | 24 ms | 20 ms | 15 ms | 30 ms | 19 ms |
+| warp, realtime | 16 ms | 17 ms | 12 ms | 21 ms | 13 ms |
 
 The views are 1920 x 1080 from 420 km over Hawaii: a 50 mm lens straight down (nadir) and
 towards the islands (oblique), a 24 mm lens along the horizon (limb), the oblique view at
-local midnight (night: city lights, airglow, the Moon). At 512 x 512 a view takes 58–116 ms
-with PyTorch, 6–9 ms with warp exact and 6–7 ms with warp realtime (nadir, oblique, night).
+local midnight (night: city lights, airglow, the Moon). At 512 x 512 a view takes 56–127 ms
+with PyTorch, 4.7–6.1 ms with warp exact and 4.5–5.5 ms with warp realtime (nadir, oblique,
+night).
 
-Loading the global and tiled products takes 4–6 s (5.2 s with PyTorch, 4.1–5.7 s with
+Loading the global and tiled products takes 4–5 s (4.1–4.8 s with PyTorch, 4.6–4.7 s with
 warp). The first view of a process also assembles its patch and, with PyTorch and Triton,
-compiles the fused kernels: 25 s with PyTorch, 2.0–2.2 s with warp, whose kernel is compiled
-once per machine and then cached on disk. The peak of PyTorch's allocator over these views was
-5.4 GB with PyTorch and 4.2 GB with warp. Without Triton (`ORBITAL_EARTH_COMPILE=0`, or Windows without
+compiles the fused kernels: 20–21 s with PyTorch, 2.0 s with warp, whose kernel is compiled
+once per machine and version and then cached on disk (155 s the first time). The peak of
+PyTorch's allocator over these views was 5.5 GB with PyTorch and 4.2 GB with warp. Without Triton (`ORBITAL_EARTH_COMPILE=0`, or Windows without
 Triton) the PyTorch backend runs eagerly: slower, with no compilation.
 
 A video, `examples/render_orbit.py` at 1920 x 1080 on the tiled product: 300 frames a 3.1 s
 step apart, from the day over North America through the dusk to the night over the Atlantic,
 9 to 24 patches assembled on the way, end to end (render, exposure, copy back, the JPEGs saved
 and the video encoded with libx264 as it goes; the frames per second sustained over the clip
-after its first frame, the Earth alone, not the speed it plays at; Linux, 2026-12-18, at 364969f):
+after its first frame, the Earth alone, not the speed it plays at; Linux, 2026-12-19, at 243c579):
 
 | renderer | frames per second | median frame | p95 | worst frame after the first |
 |---|---|---|---|---|
-| PyTorch (`--renderer exact`) | 3.9 | 245 ms | 328 ms | 0.52 s |
-| warp, exact (`--renderer fast`) | 41 | 19 ms | 40 ms | 0.21 s |
-| warp, realtime (`--renderer fast --quality realtime`) | 42 | 17 ms | 39 ms | 0.28 s |
+| PyTorch (`--renderer exact`) | 3.6 | 260 ms | 361 ms | 0.65 s |
+| warp, exact (`--renderer fast`) | 43 | 20 ms | 42 ms | 0.18 s |
+| warp, realtime (`--renderer fast --quality realtime`) | 47 | 17 ms | 38 ms | 0.27 s |
 
-The first frame compiles the kernels and assembles the first patch: 16.8 s with PyTorch,
-2.1–2.2 s with warp. The worst frames after it wait for a patch whose assembly in its thread
+The first frame compiles the kernels and assembles the first patch: 23 s with PyTorch,
+2.0 s with warp. The worst frames after it wait for a patch whose assembly in its thread
 has not finished when the view leaves the current one. With the fast renderer the JPEGs and
-the encoding set the pace: without the JPEGs and with the video encoded on the GPU
+the encoding cost a few frames a second: without the JPEGs and with the video encoded on the GPU
 (`--images none --video stream --encoder h264_nvenc`, 300 frames a 3.0 s step apart, frames 20
-onwards) the clip runs at 48 frames a second (exact) and 54 (realtime) on Linux, and at ~52
-(realtime) on Windows with the tiled product read from WSL.
+onwards) the clip runs at 44 frames a second (exact) and 49 (realtime) on Linux (2026-12-19),
+and ran at ~52 (realtime) on Windows with the tiled product read from WSL (2026-12-18, before
+the final atmosphere; not measured again).
 
 The look uses a daylight white balance by default, so sunlit clouds stay white.
 `CameraModel(white_balance="auto")` (`--white-balance auto` in the CLI) balances each image
