@@ -35,10 +35,10 @@
   "frame_median_deg": 0.0022300472620130976,
   "frame_worst_deg": 0.004222455110710984
  },
- "seconds": 1.0,
+ "seconds": 0.9,
  "environment": {
-  "commit": "6fb62c521724aca6cb7817ebb0c22226592eefda",
-  "dirty": true,
+  "commit": "3e463ff4332e612eb9f8d3c16a39c0e97a8449ac",
+  "dirty": false,
   "python": "3.12.11",
   "platform": "Windows-11-10.0.26300-SP0",
   "packages": {
@@ -50,6 +50,6 @@
   "gpu": [
    "NVIDIA GeForce RTX 5080, 621.47"
   ],
-  "utc": "2026-12-18T15:10:07Z"
+  "utc": "2026-12-18T22:47:04Z"
  }
 }

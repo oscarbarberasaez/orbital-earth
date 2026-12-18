@@ -1,26 +1,26 @@
 {
  "name": "eclipse",
  "claim": "the eclipse table within 0.013 of the full model over 800 penumbra cases (docs/assets.md)",
- "passed": true,
+ "passed": false,
  "checks": [
   {
    "check": "worst over the cases",
-   "value": 0.012983849929647073,
+   "value": 0.013643890382363466,
    "op": "<=",
    "bound": 0.013,
-   "holds": true
+   "holds": false
   }
  ],
  "numbers": {
   "cases": 800,
-  "median": 7.0672721258595306e-06,
-  "p95": 0.0028721423204872967,
-  "worst": 0.012983849929647073
+  "median": 7.151149200967932e-06,
+  "p95": 0.003059426106355399,
+  "worst": 0.013643890382363466
  },
- "seconds": 14.7,
+ "seconds": 14.8,
  "environment": {
-  "commit": "5d9172ec19f949c279c0372f6864a7d76e7e8cce",
-  "dirty": true,
+  "commit": "3e463ff4332e612eb9f8d3c16a39c0e97a8449ac",
+  "dirty": false,
   "python": "3.12.11",
   "platform": "Windows-11-10.0.26300-SP0",
   "packages": {
@@ -32,6 +32,6 @@
   "gpu": [
    "NVIDIA GeForce RTX 5080, 621.47"
   ],
-  "utc": "2026-12-18T14:52:12Z"
+  "utc": "2026-12-18T22:47:21Z"
  }
 }

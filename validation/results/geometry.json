@@ -33,9 +33,9 @@
   "latitude_median_deg": 2.1316282072803006e-14,
   "latitude_worst_deg": 3.6557423754857155e-11
  },
- "seconds": 20.7,
+ "seconds": 15.2,
  "environment": {
-  "commit": "5d9172ec19f949c279c0372f6864a7d76e7e8cce",
+  "commit": "3e463ff4332e612eb9f8d3c16a39c0e97a8449ac",
   "dirty": false,
   "python": "3.12.11",
   "platform": "Windows-11-10.0.26300-SP0",
@@ -48,6 +48,6 @@
   "gpu": [
    "NVIDIA GeForce RTX 5080, 621.47"
   ],
-  "utc": "2026-12-18T14:48:24Z"
+  "utc": "2026-12-18T22:47:02Z"
  }
 }
