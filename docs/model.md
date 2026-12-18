@@ -114,11 +114,12 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
 
 ## Atmosphere
 
-- **Rayleigh.** Vertical optical depths 0.061, 0.106 and 0.197 at the channels' effective
-  wavelengths (~620, 540 and 465 nm), scale height 8 km. They follow the power law
-  0.0088 λ^−4.05 (λ in µm), Dutton et al. 1994's 0.00877 λ^−4.05 as Bodhaine et al. 1999
-  (eq. 13) quote it, rounded (Dutton's own text not read); within 0.6 % of it. Bodhaine et al.
-  1999 (Table 3, sea level) give 0.0596, 0.1046 and 0.1932: the law is 2.4, 2.0 and 1.3 % high.
+- **Rayleigh.** Vertical optical depths 0.0596, 0.1046 and 0.1932 at the channels' effective
+  wavelengths (~620, 540 and 465 nm), scale height 8 km: those of Bodhaine et al. 1999
+  (Table 3, p. 1860; dry air with 360 ppm CO₂ at sea level, 1013.25 mb and 45° latitude),
+  scattering coefficients at the ground of 7.45, 13.08 and 24.15·10⁻⁶ m⁻¹. Until 2026-12-19 the
+  model used the power law 0.0088 λ^−4.05 (λ in µm; Dutton et al. 1994's 0.00877 λ^−4.05 as
+  Bodhaine et al. 1999, eq. 13, quote it), 2.4, 2.0 and 1.3 % higher.
 - **Aerosol.** A marine boundary layer (τ ≈ 0.08 at 550 nm over 1.2 km) and a free-tropospheric
   background (+0.04 over 4 km; τ = 0.127 in all). Its optics are those of OPAC's *maritime
   clean* aerosol at 80 % relative humidity (Hess, Koepke & Schult 1998, Tables 3 and 4: water

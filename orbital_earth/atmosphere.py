@@ -118,9 +118,11 @@ class Atmosphere:
         def vec(values):
             return torch.tensor(values, dtype=torch.float32, device=device)
 
-        # Rayleigh at the camera's bands (~620, 540, 465 nm): vertical optical depths 0.061,
-        # 0.106, 0.197 (0.0088 lambda^-4.05, lambda in um) over a scale height of 8 km
-        self.rayleigh = vec(config.get("rayleigh_scattering", [7.6e-6, 13.3e-6, 24.6e-6]))
+        # Rayleigh at the camera's bands (~620, 540, 465 nm): the vertical optical depths of
+        # Bodhaine et al. 1999 (Table 3, p. 1860: dry air with 360 ppm CO2, sea level,
+        # 1013.25 mb, 45 deg) at those wavelengths, 0.0596, 0.1046, 0.1932, over a scale
+        # height of 8 km
+        self.rayleigh = vec(config.get("rayleigh_scattering", [7.45e-6, 13.08e-6, 24.15e-6]))
         self.h_rayleigh = float(config.get("rayleigh_height_m", 8000.0))
         # marine aerosol: optical depth ~0.08 at 550 nm in a 1.2 km layer
         self.mie_scattering = float(config.get("mie_scattering", 6.5e-5))
