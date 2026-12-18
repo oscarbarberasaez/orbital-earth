@@ -9,12 +9,15 @@ Frames:
 - ECI: the J2000 mean equator and equinox (GCRF to the accuracy here). ECI -> ECEF applies
   the IAU 1976 precession and the Earth's rotation by the IAU 1982 Greenwich mean sidereal
   time; nutation (< 20 arcsec), polar motion and UT1 - UTC (< 0.9 s, < 14 arcsec) are
-  neglected: the frames agree to ~0.01 deg, which is ~1 km on the ground from 400 km and
-  much less than a pixel of most cameras that see the whole Earth.
+  neglected: against ERFA's IAU 2006/2000A rotation (UT1 = UTC, no polar motion) the
+  rotation is within 0.0042 deg for 1972-2050 (validation/frames_vs_erfa.py), and UT1 - UTC
+  adds up to 0.004 deg: ~0.01 deg in all, ~1 km on the ground from 400 km and much less
+  than a pixel of most cameras that see the whole Earth.
 
 The Sun's direction and distance come from the low-precision formulae of the Astronomical
-Almanac (p. C5; as given by the US Naval Observatory, "Computing Approximate Solar
-Coordinates": ~0.01 deg for 1950-2050). The renderer's units are set at 1 AU; the Sun's
+Almanac (p. C5, as the US Naval Observatory gives them in "Computing Approximate Solar
+Coordinates"): against ERFA (the apparent direction from `epv00`) within 0.011 deg (median
+0.002) and 8.5e-5 AU for 1950-2050. The renderer's units are set at 1 AU; the Sun's
 irradiance on the date is `sun_irradiance(when)` times that (0.967 in early July to 1.034 in
 early January).
 

@@ -6,7 +6,7 @@ environment that produced them (commit, Python, packages, GPU and driver). The J
 `results/` are the last run that was committed; rerun a script to check it on your machine.
 Downloads go to `cache/` (ignored by git).
 
-    pip install -e ".[dev]"            # and ".[table]" for the cloud scripts
+    pip install -e ".[validation]"     # and ".[table]" for the cloud scripts
     python validation/geometry.py
 
 The unit tests (`pytest`) check the same things more loosely and quickly; these scripts check
@@ -17,6 +17,7 @@ the numbers as the docs state them.
 | Claim | Where | Script | Checks | Last result | Time |
 |---|---|---|---|---|---|
 | The stretched sphere gives the WGS84 ground point within 0.1 mm and its geodetic latitude within 1e-10° | docs/model.md, Geometry | `geometry.py` | worst gap ≤ 1e-4 m, worst latitude ≤ 1e-10° over 100 000 rays, 200–36 000 km | 4.4e-6 m, 3.7e-11° | 20 s |
+| The Sun's direction within 0.011° and distance within 8.5e-5 AU (1950–2050); ECI → ECEF within 0.0042° (1972–2050), against ERFA | orbital_earth/frames.py | `frames_vs_erfa.py` | worst ≤ 0.011°, ≤ 1e-4 AU, ≤ 0.005° | 0.0101°, 8.5e-5 AU, 0.0042° | 1 s |
 | The eclipse table follows the full model within 0.013 | docs/assets.md, Eclipses | `eclipse.py` | worst ≤ 0.013 over 800 penumbra cases, 180–40 000 km | 0.01298 | 15 s |
 | The clear-sky radiance at the top errs by −2.9 to −3.5 % on average against a Monte Carlo, 18 % at worst | docs/model.md, Atmosphere | `atmosphere_mc.py` | mean per albedo in [−3.55, −2.85] %, mean \|error\| ≤ 3.85 %, worst ≤ 18.5 %; the file's coefficients = the defaults; Monte Carlo noise ≤ 0.1 % | −2.9 / −2.9 / −3.5 %; 18.1 % | 4 s |
 | The Monte Carlo itself | tests/data/mc_toa.json | `atmosphere_mc.py --regenerate` (runs `_mc_shell.py`) | as above, on a new run | — | ~1 h GPU |

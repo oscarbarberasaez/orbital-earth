@@ -1,0 +1,55 @@
+{
+ "name": "frames_vs_erfa",
+ "claim": "the Sun's direction within 0.011 deg and distance within 8.5e-5 AU for 1950-2050, the ECI -> ECEF rotation within 0.0042 deg for 1972-2050, of ERFA (orbital_earth/frames.py)",
+ "passed": true,
+ "checks": [
+  {
+   "check": "Sun direction, worst (deg)",
+   "value": 0.010136651400186535,
+   "op": "<=",
+   "bound": 0.011,
+   "holds": true
+  },
+  {
+   "check": "Earth-Sun distance, worst (AU)",
+   "value": 8.49192224710027e-05,
+   "op": "<=",
+   "bound": 0.0001,
+   "holds": true
+  },
+  {
+   "check": "ECI -> ECEF rotation, worst (deg)",
+   "value": 0.004222455110710984,
+   "op": "<=",
+   "bound": 0.005,
+   "holds": true
+  }
+ ],
+ "numbers": {
+  "sun_cases": 5217,
+  "sun_median_deg": 0.0020830683474101835,
+  "sun_worst_deg": 0.010136651400186535,
+  "distance_median_abs_au": 2.1713840209214297e-05,
+  "distance_worst_au": 8.49192224710027e-05,
+  "frame_cases": 4122,
+  "frame_median_deg": 0.0022300472620130976,
+  "frame_worst_deg": 0.004222455110710984
+ },
+ "seconds": 1.0,
+ "environment": {
+  "commit": "6fb62c521724aca6cb7817ebb0c22226592eefda",
+  "dirty": true,
+  "python": "3.12.11",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "packages": {
+   "numpy": "2.5.5",
+   "torch": "2.11.0+cu128",
+   "warp-lang": "1.20.1",
+   "opencv-python-headless": "5.1.0.95"
+  },
+  "gpu": [
+   "NVIDIA GeForce RTX 5080, 621.47"
+  ],
+  "utc": "2026-12-18T15:10:07Z"
+ }
+}
