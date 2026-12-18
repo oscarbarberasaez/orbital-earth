@@ -45,9 +45,9 @@ from .radiometry import CameraModel
 # ~42 000 cd m-2: 7.5e-8 per nW), warm white; the airglow's zenith radiance (~400 R of
 # visible emission, mostly the 557.7 nm oxygen line: ~8e-5 cd m-2; Leinert et al. 1998,
 # Table 13, give ~250 R for that line), green, in a thin layer at 95 km; above it the red
-# oxygen lines (630.0 and 636.4 nm, taken as ~150 R, where Leinert et al. 1998, Table 13, give
-# 60 + 20 = ~80 R; 0.23 times as luminous per rayleigh as the green line) in a thick layer at
-# ~250 km; the moonlight's colour (the lunar reflectance grows with the wavelength). The lines
+# oxygen lines (630.0 and 636.4 nm, ~80 R: Leinert et al. 1998, Table 13, p. 26, give 60 + 20 R;
+# 0.23 times as luminous per rayleigh as the green line; 80 / 150 of the 1.7e-10 of the ~150 R
+# taken until 2026-12-19) in a thick layer at ~250 km; the moonlight's colour (the lunar reflectance grows with the wavelength). The lines
 # lie outside the sRGB gamut: each colour is the line's own (CIE 1931 to linear sRGB) mixed with
 # white just enough to enter it, so its hue is kept (557.7 nm: yellowish green, 630 nm: red with
 # a trace of blue)
@@ -55,7 +55,7 @@ NIGHT_LIGHTS_RADIANCE = 9e-7
 NIGHT_LIGHTS_COLOUR = (1.0 / 0.824, 0.80 / 0.824, 0.55 / 0.824)
 AIRGLOW_ZENITH = 1.9e-9
 AIRGLOW_COLOUR = (0.396, 1.280, 0.0)
-AIRGLOW_RED_ZENITH = 1.7e-10
+AIRGLOW_RED_ZENITH = 9.1e-11
 AIRGLOW_RED_COLOUR = (4.60, 0.0, 0.307)
 # (zenith radiance, colour, height m, Gaussian standard deviation m) of each airglow layer
 AIRGLOW_LAYERS = ((AIRGLOW_ZENITH, AIRGLOW_COLOUR, 95e3, 5e3),

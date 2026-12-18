@@ -411,9 +411,9 @@ The night side has three sources of light:
   ray grazing the lower air sees only the near crossing of the layer, the far one being lost
   in the air. At the limb it is ~1 % of a saturated city: invisible in an exposure for the
   cities, a green band in one many times longer, as in the long exposures taken from the ISS.
-  Above it, the red lines of atomic oxygen (630.0 and 636.4 nm, taken as ~150 rayleigh,
-  1.7·10⁻¹⁰ of the white panel at the zenith, where Leinert et al. 1998, Table 13, give 60 + 20,
-  ~80 rayleigh) in a thick layer at 250 km (σ = 40 km): a diffuse red glow
+  Above it, the red lines of atomic oxygen (630.0 and 636.4 nm, ~80 rayleigh: Leinert et al.
+  1998, Table 13, p. 26, give 60 + 20; 9.1·10⁻¹¹ of the white panel at the zenith, ~150 rayleigh
+  and 1.7·10⁻¹⁰ until 2026-12-19) in a thick layer at 250 km (σ = 40 km): a diffuse red glow
   above the green band. Its intensity varies by several times with the ionosphere; this is a
   typical value.
 
