@@ -36,9 +36,20 @@ two-stream model, and the engines' examples take presets.
 - **Presets `iterate` and `production`** in the Blender, MuJoCo and Isaac Sim examples.
 - **Several vehicles in one step**: one scene in Blender and MuJoCo; Isaac Sim's stage is built with `pxr`.
 - **`examples/isaac_vehicles.py`, plus docs:** `docs/multisatellite.md`, `docs/blender-multisatellite.md` and `docs/isaac-multisatellite.md`.
+- **The day's aerosol.** `download --what aerosol --at T` fetches GEOS-FP's total aerosol
+  optical depth at 550 nm (NASA GMAO, `tavg3_2d_aer_Nx`, OPeNDAP, no account) and `globe --at T`
+  writes it into the product (`aerosol.npy`). The renderer scales the aerosol profile along each
+  ray by it (PyTorch, Warp exact and realtime); without it the profile's 0.127 everywhere.
+  - **Accuracy:** against a Monte Carlo at τ 0.032 and 0.32, mean errors +1.6 to −3.0 % and
+    −5.7 to −10.4 % (the profile's: −3.2 to −3.8 %); docs/model.md.
 
 ### Changed
 
+- **The aerosol's optics are OPAC's maritime clean (Hess et al. 1998), from Mie theory**: a
+  tabulated phase function per channel (g = 0.772 at 550 nm), ω = 0.9975, Ångström 0.09,
+  instead of Henyey–Greenstein of g = 0.8 with ω = 0.93. `aerosol_phase="hg"` restores the
+  model before. The images change slightly (the clear-sky radiance against the Monte Carlo:
+  −3.2 to −3.8 % on average, was −2.9 to −3.5 %).
 - `EarthRenderer` takes `globe` and `patch` by position and the rest of its settings by keyword
   only (`EarthRenderer(globe, tiles=..., backend="warp")`): 1.0.0 accepted
   `EarthRenderer(globe, patch, "cuda")`, which now raises a `TypeError`.

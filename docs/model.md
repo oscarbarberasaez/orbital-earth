@@ -72,14 +72,54 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   (eq. 13) quote it, rounded (Dutton's own text not read); within 0.6 % of it. Bodhaine et al.
   1999 (Table 3, sea level) give 0.0596, 0.1046 and 0.1932: the law is 2.4, 2.0 and 1.3 % high.
 - **Aerosol.** A marine boundary layer (τ ≈ 0.08 at 550 nm over 1.2 km) and a free-tropospheric
-  background (+0.04 over 4 km), with a Henyey–Greenstein phase (Henyey & Greenstein 1941) of
-  g = 0.8 and single-scattering
-  albedo 0.93, the same in every channel by default. The background gives the orange band of the
-  twilight limb. `aerosol="dust"` selects mineral dust: τ ≈ 0.35 at 550 nm over 2 km, Ångström
-  exponent (Ångström 1929) 0.3, single-scattering albedo 0.97 / 0.95 / 0.91 in R / G / B,
-  g = 0.73 (AERONET desert dust climatology: Dubovik et al. 2002, Table 1; Eck et al. 1999).
-  Explicit settings (`aerosol_angstrom`, `aerosol_ssa`, the
-  coefficients at the green channel) override the preset.
+  background (+0.04 over 4 km; τ = 0.127 in all). Its optics are those of OPAC's *maritime
+  clean* aerosol at 80 % relative humidity (Hess, Koepke & Schult 1998, Tables 3 and 4: water
+  soluble 1500, sea salt accumulation 20 and coarse 3.2·10⁻³ cm⁻³, an external mixture, Sec. 5a;
+  the Mie optics of OPAC 4.0's data files): its phase function tabulated per channel from 0° to
+  180° every 0.25° (`orbital_earth/aerosol_table.json`, made by
+  `orbital_earth/data/aerosol_table.py` from the OPAC archive, SHA-256 checked), averaged over
+  each channel's band (R 590–650, G 510–570, B 440–490 nm) and normalised as the renderer reads
+  it (linearly in the angle). Asymmetry g = 0.772 at 550 nm (Table 3: 0.772), single-scattering
+  albedo 0.9975 (0.997), Ångström exponent 0.09 between the channels (0.08 between 0.5 and
+  0.8 µm). The delta scaling below takes f = g of the table. The phase has a forward peak ~330
+  times its mean and a weak back lobe (~0.5 at 180°), where Henyey–Greenstein of g = 0.8 has
+  neither. `aerosol_phase="hg"` restores the model before 2026-12-18 (Henyey & Greenstein
+  1941, g = 0.8, grey, ω = 0.93) to reproduce earlier results. The background gives the
+  orange band of the twilight limb. `aerosol="dust"` selects mineral dust: τ ≈ 0.35 at 550 nm
+  over 2 km, Ångström exponent (Ångström 1929) 0.3, single-scattering albedo 0.97 / 0.95 /
+  0.91 in R / G / B, g = 0.73 (AERONET desert dust climatology: Dubovik et al. 2002, Table 1;
+  Eck et al. 1999), still with the Henyey–Greenstein phase (pending: a tabulated one of its
+  own). Explicit settings (`aerosol_angstrom`, `aerosol_ssa`, the coefficients at the green
+  channel) override the preset.
+- **The day's aerosol.** A product built for an instant (`globe --at`, after
+  `download --what aerosol --at`) carries the total aerosol optical depth at 550 nm of GEOS-FP
+  (NASA GMAO; `tavg3_2d_aer_Nx`, TOTEXTTAU, the 3-hour mean nearest the instant, 0.25° ×
+  0.3125°) as `aerosol.npy`. The renderer scales the profile along each ray by τ(lat, lon) /
+  0.127, read where the ray meets the ground (or at its closest approach if it misses); without
+  the map the profile's 0.127 everywhere. The sunlight reaching each point and the
+  multiple-scattering table keep the profile's optical depth. Their error, measured against the
+  Monte Carlo of the same atmosphere with the aerosol times k (`validation/atmosphere_mc.py
+  --aerosol-scale k`, 4 M photons per view and channel, the same 54 views):
+
+  | k (τ at 550 nm) | mean error, albedo 0 / 0.05 / 0.15 | worst |
+  |---|---|---|
+  | 0.25 (0.032) | +1.6 / −0.9 / −3.0 % | 5.5 % |
+  | 1 (0.127) | −3.2 / −3.2 / −3.8 % | 18.7 % |
+  | 2.5 (0.32) | −10.4 / −7.5 / −5.7 % | 28.8 % |
+
+  So a clean day (τ ≈ 0.03) is as close as the profile's, and a hazy one (τ ≈ 0.3) comes out
+  up to ~7 % darker than the profile's error over a dark sea (the multiple scattering of the
+  extra aerosol is the profile's). The Warp backend's realtime tier keeps per frame, besides
+  the air's parts, those without the aerosol and the aerosol's light without its own dimming;
+  a ray takes the transmittances exactly (optical depths linear in k) and its light as the
+  geometric mean of two spreads of the light over the aerosol's optical depth that are exact at
+  k = 0 and 1 (`kernels.aerosol_parts`). Against the march of the same ray: within 0.5 % of
+  its in-scattered light at k = 2 and 2 % at k = 4 down to the horizon (Sun at 40° and 5°);
+  rays that graze the Earth on their way to space (the limb's sky) err by up to ~4 % at
+  k = 1.5. Over the 64 × 48 test views of a synthetic Earth (`tests/test_fast.py`) the
+  per-pixel error averages 1.4·10⁻⁴ of the pixel at k = 2 and 6·10⁻⁴ at k = 4; the worst
+  pixels, on the horizon, err by ~10 % at k = 2 (provisional: a better form for the limb's
+  rays is open).
 - **Ozone.** The Chappuis band with a tent profile around 25 km: a column of 300 DU, the global
   mean of the WMO's ozone assessment (Salawitch et al. 2019, Q3), and cross sections of 3.5, 2.4
   and 0.6 × 10⁻²¹ cm² in R, G and B (vertical optical depths 0.028, 0.019, 0.0048). The cross
@@ -103,9 +143,10 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
     atmosphere seen from 420 km (written independently; Sun at 30° and 60°, views at 0–65°
     in three azimuths, ground albedo 0, 0.05 and 0.15; the generator is
     `validation/_mc_shell.py`, its results `tests/data/mc_toa.json`): the top-of-atmosphere
-    radiance errs by −2.9 to −3.5 % on average whatever the albedo (3.0 to 3.8 % in absolute
-    value; 18 % at worst: red, a view at 65° towards a Sun at 60°;
-    `validation/atmosphere_mc.py`). Without the scaling the error grew over a black ground
+    radiance errs by −3.2 to −3.8 % on average whatever the albedo (3.2 to 3.9 % in absolute
+    value; 19 % at worst: red, a view at 65° with a Sun at 60° behind it;
+    `validation/atmosphere_mc.py`; with the Henyey–Greenstein aerosol before 2026-12-18, −2.9
+    to −3.5 % and 18 %). Without the scaling the error grew over a black ground
     (the aerosol's excess offset a ground term too small) and, with the scaling in the table
     alone, the radiance came out too low by about 10 %. The table's azimuth independence and
     its coarse quadrature (24 steps per direction) remain;
@@ -500,7 +541,8 @@ the photo's own settings, E = L t S / N², is compared with the photo's luminanc
   as bright as the land, where the uniform Cox–Munk sea gives the whole lake ~1.3–1.4 times
   the land's brightness: about the mean, without the patches;
 - seen in the comparisons: the Saharan dust plume of that day is missing (the model's aerosol
-  is a background one) and its densest part was taken for a white cloud.
+  was then a background one; products built since 2026-12-18 with `--at` carry the day's
+  optical depth, with the maritime optics) and its densest part was taken for a white cloud.
 
 The exposure stays provisional. What would validate it further: scenes of other brightness
 (clouds, glint, low Sun, the limb) on other days, a response fitted on some days and tested on
