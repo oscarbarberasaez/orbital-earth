@@ -5,6 +5,7 @@
     <root>/clear/<layer>/<first>_<last>/                   clear-sky composites (data.clear)
     <root>/etopo/etopo2022-30s-surface.npy                 relief (data.terrain)
     <root>/tle/<SATELLITE>.txt                             two-line elements (data.celestrak)
+    <root>/mcd43a4/<date>/<px>/                            MODIS NBAR of the day (data.nbar)
 """
 
 import calendar
@@ -79,6 +80,13 @@ class Inputs:
         from .seaice import files
 
         return files(self.root, self.day) or None
+
+    @property
+    def nbar(self):
+        """{px: folder} of the day's MODIS NBAR downloaded (data.nbar), or None."""
+        from .nbar import downloaded
+
+        return downloaded(self.root, self.day) or None
 
     @property
     def winds(self):

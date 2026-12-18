@@ -22,6 +22,10 @@ Rb) per channel.
   + offset, one pair for the whole planet); over water a clear ocean's reflectance shaded like
   the Blue Marble's shallow seas. The Blue Marble's mappings onto the day are fitted on the
   pixels the day saw (no data, as the polar night or a gap, would pull them down).
+- With the day's MODIS NBAR (data.nbar), the land drawn is its reflectance instead (nadir
+  view, Sun at local noon: the renderer's BRDF gives it its angular shape), with the
+  composite's texture below 500 m and, in its gaps, the composite scaled to it; Rb over land
+  stays the composite's, in GIBS's own coding.
 - Permanent ice: land the Blue Marble draws bright and grey that the month's clear composite
   also sees bright and grey (where enough days saw it; poleward of 60 deg the Blue Marble
   alone where they did not). The Blue Marble is of summer, but its patches of late snow are not
@@ -622,7 +626,7 @@ def merge_seams(total, rows, cols, size, lat_max, lon_min, deg, day, tle, merge_
 def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terrain=None,
                 cloud_props=None, cloud_props_date=None, tle=None, merge_tiles=(),
                 sea_ice_tiles=None, sea_ice_conc=None,
-                merge_tles=(), strip=None, day=None, extras=True, fits=None,
+                merge_tles=(), strip=None, day=None, extras=True, fits=None, nbar=None,
                 **options):  # fmt: skip
     """Build a patch over `box` (lat_min, lat_max, lon_min, lon_max) from the day's tiles in
     `tiles_dir` (<layer>/<date>/<level>) into `output`; `clear_tiles`: the Blue Marble tiles
@@ -634,7 +638,9 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
     a fits.npz of another build (the global layer's) whose mappings of the Blue Marble onto
     the day, deep ocean and sea-ice colours are used instead of fitting them on this box: the
     blocks of a tiled product then agree at their edges. Every build writes its own fits.npz.
-    Returns the patch.json dict."""
+    `nbar`: the MODIS NBAR of the day (data.nbar; a folder of one size, or {size: folder} of
+    those downloaded, the one that suits the texel used): the land's surface is then its
+    reflectance, with the composite's texture (data.nbar.albedo). Returns the patch.json dict."""
     o = {**DEFAULTS, **options}
     unknown = set(options) - set(DEFAULTS)
     if unknown:
@@ -897,6 +903,27 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
                                * lin / np.maximum(deep, 1e-4), 0.15)  # fmt: skip
     bm_land = np.array(o["land_gain"], np.float32) * lin + np.array(o["land_offset"], np.float32)
     surface_land = bm_land if comp_ok is None else mix * comp + (1 - mix) * bm_land
+    nbar_meta = None
+    if nbar:
+        # the land's level and colour from MODIS's NBAR (GIBS's enhanced true colour is biased
+        # over dark soils); the composite's texture below 500 m, and the composite scaled to
+        # it in its gaps. The clouds' background (rb, above) keeps GIBS's own coding
+        from . import nbar as modis
+
+        km = deg * math.pi / 180 * modis.R_SPHERE / 1000
+        source = modis.choose(nbar, km) if isinstance(nbar, dict) else Path(nbar)
+        if source is not None:
+            grid = modis.grid(source, lat_max, lon_min, h, w, deg)
+            surface_land, stats = modis.albedo(surface_land, grid, km, o["composite_feather"])
+            ok = np.isfinite(grid).all(axis=-1)
+            nbar_meta = {"source": str(source), "product": modis.product_id(day.date()),
+                         "px": int(Path(source).name), "pixel_km":
+                         round(modis.pixel_km(int(Path(source).name)), 4),
+                         "land_valid_fraction": float(ok[land][::7].mean()) if land.any() else 0.0,
+                         "texture_km": modis.TEXTURE_KM, "texture_clip": list(modis.TEXTURE_CLIP),
+                         "gap_gain_km": modis.GAIN_KM, "attribution": modis.ATTRIBUTION,
+                         **stats}  # fmt: skip
+            del grid, ok
     ice_fit = None
     ice_table = None
     if ice.any():
@@ -1034,6 +1061,7 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
         "sea_ice_concentration_fraction": sea_ice_conc_fraction,
         "clear_composite": str(clear_composite) if clear_composite else None,
         "composite_land_fraction": composite_fraction,
+        "nbar": nbar_meta,
         "terrain": str(terrain) if terrain else None,
         "cloud_props": str(cloud_props) if cloud_props else None,
         "seams": None if seam_fraction is None else {
@@ -1041,7 +1069,8 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
             "share_from_others": seam_fraction},
         "cloud_columns": columns,
         "attribution": ATTRIBUTION + "; NASA Earth Observatory Blue Marble"
-                       + ("; NOAA NCEI ETOPO 2022" if terrain else ""),
+                       + ("; NOAA NCEI ETOPO 2022" if terrain else "")
+                       + (f"; {nbar_meta['attribution']}" if nbar_meta else ""),
         "command": sys.argv, "orbital_earth": __version__,
     }  # fmt: skip
     (output / "patch.json").write_text(json.dumps(meta, indent=1) + "\n")

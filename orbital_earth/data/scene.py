@@ -115,7 +115,8 @@ def build_scene_patch(views, inputs, output, max_mpx=90.0, step_px=16, margin_de
                        clear_composite=inputs.clear, terrain=inputs.terrain,
                        cloud_props=inputs.cloud_props, cloud_props_date=inputs.day, tle=tle,
                        merge_tiles=merge_tiles, merge_tles=merge_tles, day=inputs.day,
-                       tile_px=px, sea_ice_tiles=inputs.sea_ice, **options)  # fmt: skip
+                       tile_px=px, sea_ice_tiles=inputs.sea_ice, nbar=inputs.nbar,
+                       **options)  # fmt: skip
     scene = {"region": region, "box_deg": box, "tiles": [rows, cols], "tile_px": px,
              "texel_km": span / px * 111.2}  # fmt: skip
     (Path(output) / "scene.json").write_text(json.dumps(scene, indent=1) + "\n")

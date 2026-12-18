@@ -89,7 +89,9 @@ def cmd_download(a):
           + (" + TLE" if "tle" in what else "")
           + (" + OSI SAF sea ice (~17 MB)" if "sea-ice-conc" in what else "")
           + (" + GFS winds (~15 MB)" if "winds" in what else "")
-          + (" + GEOS-FP aerosol (~27 MB)" if "aerosol" in what and a.at else ""))  # fmt: skip
+          + (" + GEOS-FP aerosol (~27 MB)" if "aerosol" in what and a.at else "")
+          + (f" + MODIS NBAR at {a.nbar_px} px (~0.2 GB at 600, ~0.8 GB at 1200)"
+             if "nbar" in what else ""))  # fmt: skip
     if not a.yes and input("download? [y/N] ").strip().lower() != "y":
         return
     for layer, date, level, matrix, ext, b in jobs:
@@ -124,6 +126,12 @@ def cmd_download(a):
             print("GEOS-FP aerosol", aerosol.download(root, a.at))
         else:
             print("aerosol: the day's optical depth is that of the renders' instant (--at)")
+    if "nbar" in what:
+        from .data import nbar
+
+        for px in a.nbar_px:
+            print(f"MODIS NBAR {nbar.product_id(a.date)} at {px} px",
+                  nbar.download(root, a.date, px))
     del Inputs
 
 
@@ -180,7 +188,7 @@ def cmd_patch(a):
                        cloud_props=inputs.cloud_props, cloud_props_date=inputs.day, tle=tle,
                        merge_tiles=merge_tiles, merge_tles=merge_tles, day=inputs.day,
                        tile_px=a.tile_px, sea_ice_tiles=inputs.sea_ice,
-                       sea_ice_conc=inputs.sea_ice_conc)  # fmt: skip
+                       sea_ice_conc=inputs.sea_ice_conc, nbar=inputs.nbar)  # fmt: skip
     print(json.dumps({k: meta[k] for k in ("box_deg", "shape", "deg_per_px")}))
 
 
@@ -304,9 +312,9 @@ def main(argv=None):
     p.add_argument("--date", required=True)
     p.add_argument("--what",
                    default="viirs,bluemarble,cloudprops,sea-ice,sea-ice-conc,night-lights,"
-                   "clear-days,etopo,tle,winds,aerosol",
+                   "clear-days,etopo,tle,winds,aerosol,nbar",
                    help="comma-separated: viirs,bluemarble,cloudprops,sea-ice,sea-ice-conc,"
-                   "night-lights,clear-days,etopo,tle,winds,aerosol (with --at)")  # fmt: skip
+                   "night-lights,clear-days,etopo,tle,winds,aerosol (with --at),nbar")  # fmt: skip
     p.add_argument("--satellites", nargs="+", default=["NOAA21", "NOAA20", "SNPP"])
     p.add_argument("--clear-span", nargs=2, metavar=("FIRST", "LAST"))
     p.add_argument("--box", type=float, nargs=4, metavar=("LAT_MIN", "LAT_MAX", "LON_MIN",
@@ -315,6 +323,9 @@ def main(argv=None):
     p.add_argument("--at", help="UTC instant of the renders: with viirs, also the strip of the "
                    "next or previous day that moves the mosaic's jump of a day to the night side; "
                    "with aerosol, the GEOS-FP mean nearest it")
+    p.add_argument("--nbar-px", type=int, nargs="+", default=[600], choices=(300, 600, 1200, 2400),
+                   help="MODIS NBAR overviews per sinusoidal tile: 600 (1.85 km, the global "
+                   "product), 1200 (926 m, the tiled one), 2400 (463 m, the full resolution)")
     p.add_argument("--yes", action="store_true", help="do not ask")
     p.set_defaults(func=cmd_download)
 

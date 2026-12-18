@@ -126,7 +126,7 @@ def build_tiles(inputs, output, globe, at=None, workers=4, build_tiles=8, margin
           "merge_tiles": merge_tiles, "merge_tles": merge_tles, "day": inputs.day,
           "tile_px": TILE_PX, "sea_ice_tiles": inputs.sea_ice,
           "sea_ice_conc": inputs.sea_ice_conc, "strip": strip, "fits": globe / "fits.npz",
-          "extras": True}  # fmt: skip
+          "nbar": inputs.nbar, "extras": True}  # fmt: skip
     n_rows, n_cols = ROWS // build_tiles, COLS // build_tiles
     threads = max(1, (os.cpu_count() or 1) // max(1, workers))
     todo = []
