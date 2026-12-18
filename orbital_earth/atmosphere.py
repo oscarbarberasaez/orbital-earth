@@ -61,14 +61,16 @@ from ._core import (
 # aerosol presets (overridden by explicit settings). "dust": mineral dust over deserts, from
 # the AERONET climatology of desert dust (Dubovik et al. 2002; Eck et al. 1999): optical depth
 # ~0.35 at 550 nm (0.31 in a 2 km layer plus the background), Angstrom exponent ~0.3 (coarse
-# particles), single-scattering albedo 0.97 / 0.95 / 0.91 at the red, green and blue channels
-# (iron oxides absorb the blue), asymmetry 0.73, with the Henyey-Greenstein phase of that
-# asymmetry (pending: a tabulated phase of its own). "maritime" scatters with the Mie phase
+# particles), single-scattering albedo 0.95 / 0.94 / 0.92 at the red, green and blue channels
+# (iron oxides absorb the blue) and asymmetry 0.68: the median of Dubovik et al. 2002's three
+# dust sites (Bahrain, Solar Village, Cape Verde; Table 1, pp. 596-597) at 440 and 670 nm,
+# interpolated linearly to 620 / 540 / 465 nm (until 2026-12-19: 0.97 / 0.95 / 0.91 and 0.73),
+# with the Henyey-Greenstein phase of that asymmetry (pending: a tabulated phase of its own). "maritime" scatters with the Mie phase
 # function of OPAC's maritime clean aerosol (aerosol_table.json, below)
 AEROSOLS = {
     "maritime": {},
     "dust": {"mie_extinction": 1.55e-4, "mie_scattering": 0.95 * 1.55e-4, "mie_height_m": 2000.0,
-             "mie_g": 0.73, "aerosol_angstrom": 0.3, "aerosol_ssa": [0.97, 0.95, 0.91],
+             "mie_g": 0.68, "aerosol_angstrom": 0.3, "aerosol_ssa": [0.95, 0.94, 0.92],
              "aerosol_phase": "hg"},
 }
 

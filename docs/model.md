@@ -137,11 +137,14 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   neither. `aerosol_phase="hg"` restores the model before 2026-12-18 (Henyey & Greenstein
   1941, g = 0.8, grey, ω = 0.93) to reproduce earlier results. The background gives the
   orange band of the twilight limb. `aerosol="dust"` selects mineral dust: τ ≈ 0.35 at 550 nm
-  over 2 km, Ångström exponent (Ångström 1929) 0.3, single-scattering albedo 0.97 / 0.95 /
-  0.91 in R / G / B, g = 0.73 (AERONET desert dust climatology: Dubovik et al. 2002, Table 1;
-  Eck et al. 1999), still with the Henyey–Greenstein phase (pending: a tabulated one of its
-  own). Explicit settings (`aerosol_angstrom`, `aerosol_ssa`, the coefficients at the green
-  channel) override the preset.
+  over 2 km, Ångström exponent (Ångström 1929) 0.3, single-scattering albedo 0.95 / 0.94 /
+  0.92 in R / G / B and g = 0.68: the median of the three dust sites of the AERONET
+  climatology (Bahrain, Solar Village, Cape Verde: Dubovik et al. 2002, Table 1, pp. 596–597)
+  at 440 and 670 nm, interpolated linearly to 620 / 540 / 465 nm (until 2026-12-19: 0.97 /
+  0.95 / 0.91 and g = 0.73; Eck et al. 1999 for the depth and the exponent),
+  still with the Henyey–Greenstein phase (pending: a tabulated one of its own). Explicit
+  settings (`aerosol_angstrom`, `aerosol_ssa`, the coefficients at the green channel) override
+  the preset.
 - **The day's aerosol.** A product built for an instant (`globe --at`, after
   `download --what aerosol --at`) carries the total aerosol optical depth at 550 nm of GEOS-FP
   (NASA GMAO; `tavg3_2d_aer_Nx`, TOTEXTTAU, the 3-hour mean nearest the instant, 0.25° ×

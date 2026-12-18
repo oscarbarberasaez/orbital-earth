@@ -291,12 +291,12 @@ def test_the_days_aerosol_scales_the_profile_along_each_ray():
 def test_dust_absorbs_the_blue():
     grey = Atmosphere({"multiple_scattering": False}, CPU)
     dust = Atmosphere({"aerosol": "dust", "multiple_scattering": False}, CPU)
-    assert dust.aerosol_phase == "hg" and dust.g == 0.73  # (pending: a table of its own)
+    assert dust.aerosol_phase == "hg" and dust.g == 0.68  # (pending: a table of its own)
     # Angstrom law across the channels (620, 540, 465 nm) and the albedo per channel
     ratio = float(dust.ext_rgb[2] / dust.ext_rgb[0])
     assert math.isclose(ratio, (465.0 / 620.0) ** -0.3, rel_tol=1e-5)
     ssa = dust.sca_rgb / dust.ext_rgb
-    assert torch.allclose(ssa, torch.tensor([0.97, 0.95, 0.91]), atol=1e-6)
+    assert torch.allclose(ssa, torch.tensor([0.95, 0.94, 0.92]), atol=1e-6)
     # vertical optical depth at 550 nm ~0.35 with the background
     tau = float(dust.ext_rgb[1]) * (dust.h_mie + dust.bg_ratio * dust.h_bg)
     assert 0.3 < tau < 0.4
