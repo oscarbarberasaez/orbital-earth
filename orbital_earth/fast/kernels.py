@@ -1109,13 +1109,14 @@ def glow_read(lt: Light, air: Air, ray: wp.vec3d, origin: wp.vec3d, end: wp.floa
 
 @wp.func
 def glint(ray: wp.vec3, normal: wp.vec3, sun: wp.vec3, w_in: float):
-    """Atmosphere.glint: Cox and Munk with the Schlick Fresnel reflectance."""
+    """Atmosphere.glint: Cox and Munk with the Schlick Fresnel reflectance (the 10 m wind
+    `w_in` taken to their 12.5 m, x 1.03: atmosphere.COX_MUNK_WIND)."""
     view = -ray
     half = wp.normalize(view + sun)
     cos_beta = wp.clamp(wp.dot(half, normal), 1.0e-3, 1.0)
     cb2 = cos_beta * cos_beta
     tan2 = (1.0 - cb2) / cb2
-    s2 = 0.003 + 0.00512 * w_in
+    s2 = 0.003 + 0.00512 * 1.03 * w_in
     slope = wp.exp(-tan2 / s2) / (PI * s2)
     cos_w = wp.clamp(wp.dot(half, sun), 0.0, 1.0)
     f = 1.0 - cos_w

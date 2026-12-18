@@ -40,6 +40,12 @@ from pathlib import Path
 import torch
 
 from ._core import EARTH_RADIUS as R0
+
+# Cox and Munk measured the wind 12.5 m (41 ft) above the sea; the winds given (GFS's, the
+# default `wind_m_s`) are 10 m ones, taken to 12.5 m by a logarithmic profile: U(12.5 m) =
+# U(10 m) ln(12.5 / z0) / ln(10 / z0), 1.03 for a roughness length z0 ~ 6 mm (1.02 for the
+# open sea's ~0.1 mm)
+COX_MUNK_WIND = 1.03
 from ._core import (
     _compile_enabled,
     dot,
@@ -1072,14 +1078,15 @@ class Atmosphere:
         isotropic Cox and Munk (1954) slope distribution of mean square slope 0.003 + 0.00512 W
         for the wind speed W (m/s; `wind`, per point, else `wind_m_s`; at least 0.5 m/s, the
         calm sea's capillary waves) and the Schlick Fresnel reflectance of water. Cox and Munk
-        measured W 12.5 m (41 ft) above the sea; the wind given here is GFS's at 10 m."""
+        measured W 12.5 m (41 ft) above the sea; the wind given here is a 10 m one (GFS's),
+        times COX_MUNK_WIND (1.03)."""
         view = -rays
         half = view + sun
         half = half / torch.linalg.norm(half, dim=1, keepdim=True)
         cos_beta = torch.clamp((half * normal).sum(dim=1), 1e-3, 1.0)
         tan2 = (1 - cos_beta**2) / cos_beta**2
         w = self.wind if wind is None else torch.clamp(wind, min=0.5)
-        s2 = 0.003 + 0.00512 * w
+        s2 = 0.003 + 0.00512 * COX_MUNK_WIND * w
         slope = torch.exp(-tan2 / s2) / (math.pi * s2)
         cos_w = torch.clamp((half * sun).sum(dim=1), 0.0, 1.0)
         fresnel = 0.02 + 0.98 * (1 - cos_w) ** 5

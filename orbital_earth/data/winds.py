@@ -15,7 +15,8 @@ wind 10 m above the ground, by byte ranges from its .idx (~0.7 MB a time, ~6 MB 
 `prepare` decodes them (needs the ecCodes Python bindings, `eccodes`) into one compact
 winds-<day>.npz that the builder reads. The 10 m wind sets the sea's roughness, hence the
 width and the peak of the sun glint (Cox and Munk 1954, who measured the wind 12.5 m above the
-sea; the 10 m wind is used as it is): `Winds.surface_speed`.
+sea; the renderer takes the 10 m wind there, x 1.03: `atmosphere.COX_MUNK_WIND`):
+`Winds.surface_speed`.
 
 Against displacements along the GFS winds themselves over 12 h at 250 hPa, this frozen-in-
 time-interpolated field errs by ~100-140 km (median) where a zonal climatology errs by ~500 km

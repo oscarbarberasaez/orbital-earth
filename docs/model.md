@@ -102,8 +102,10 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
 - **Land.** Inside a patch, the land is shaded by its relief. The ETOPO slopes give the
   cosine to the Sun; 20 % of the flat ground's light is kept as skylight.
 - **Water.** It is detected as dark and blue, and gets a Cox–Munk sun glint: mean square slope
-  0.003 + 0.00512 W for the wind speed W (Cox and Munk measured it 12.5 m above the sea; the
-  model takes GFS's 10 m wind as it is). A global product built for an
+  0.003 + 0.00512 W for the wind speed W 12.5 m above the sea, where Cox and Munk measured it;
+  the 10 m winds (GFS's, the default) are taken there by a logarithmic profile, W = 1.03 W10
+  (the ratio ln(12.5/z0)/ln(10/z0) for a roughness length z0 ≈ 6 mm; ~1.02 for the open sea's
+  ~0.1 mm). Until 2026-12-19 the 10 m wind was used as it is. A global product built for an
   instant (`globe --at`) with the day's GFS winds carries that instant's wind (wind10.npy,
   1° cells); otherwise W = 7 m/s everywhere. The width and the peak of the glint follow the
   local wind: at 4 m/s instead of 7 its lobe is ~20 % narrower, and the tail an oblique view
