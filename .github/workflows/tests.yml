@@ -89,4 +89,5 @@ jobs:
           restore-keys: warp-cpu-${{ runner.os }}-
       - run: >-
           python -m pytest -q --durations=15 tests/test_fast.py tests/test_reuse.py
-          tests/test_look.py -k "not lattice_drifted and not camera_rolling"
+          tests/test_look.py tests/test_reference_images.py
+          -k "not lattice_drifted and not camera_rolling"

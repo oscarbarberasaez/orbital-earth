@@ -505,6 +505,24 @@ others, other cameras.
 - The march's sample jitter is drawn per call: images are reproducible for the same batching
   (`chunk`, by default the memory plan's: the same budget on the same device).
 
+How far an image repeats, measured on 2026-12-18 on five 64 x 48 views of a synthetic Earth
+(day with clouds, the terminator, night with city lights, the limb, a tiled patch;
+`tests/test_reference_images.py`), as |difference| over the view's brightest pixel, worst pixel
+and mean, on one i7-14700KF (Windows 11 and Ubuntu 24.04 under WSL2):
+
+- **The same machine, chunk and device:** bit for bit, torch and Warp, CPU and CUDA.
+- **Another `chunk`:** another jitter through the clouds: 4e-2 at worst, 5e-4 mean.
+- **Windows against Linux, torch on the CPU:** not bit for bit, within 3.7e-5 (1.5e-6 mean),
+  the same with torch 2.9.1 on both; the jitter drawn is the same. On Windows torch 2.9.1 and
+  2.11 give the same image to the bit; on Linux 2.1, 2.9.1 and 2.16 agree within 1.2e-5.
+- **CPU against CUDA:** each device's generator draws its own jitter: 2.3e-2 at worst (5e-4
+  mean) through the clouds, 1.5e-5 in clear air.
+- **torch against Warp** (`jitter="exact"`): within 2.1e-4 (2.7e-5 mean) on the CPU and on
+  CUDA; Warp's CPU backend within 5e-5 between Windows and Linux.
+
+The test holds the CPU renders of every CI job to three times these (tests/data/references.npz,
+made by `tests/data/make_references.py`, which records the commit and the versions).
+
 ## Computation
 
 What the speed and the memory cost in accuracy (each measured on 1920 x 1080 views against the

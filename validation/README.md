@@ -30,6 +30,7 @@ Covered by the unit tests as stated (synthetic inputs, CPU, seconds):
 |---|---|---|
 | The earthshine map against a direct quadrature over the sphere: 0.5 % (Sun overhead), 1 % (five plates), the solar disc left out, night lights 1 % | docs/model.md, Earthshine | `pytest tests/test_render.py -k environment_map` |
 | The sunlight table against the integral (3e-3) | docs/model.md | `pytest tests/test_atmosphere.py -k sunlight_table` |
+| Images repeat across machines: CPU renders of five views against stored references, torch within 1.1e-4 at worst (4.5e-6 mean) and Warp within 6.3e-4 (8.1e-5) of the peak; measured 3.7e-5 and 2.1e-4 | docs/model.md, Declared approximations | `pytest tests/test_reference_images.py` |
 
 ## With the data of 2026-09-22 (GPU)
 

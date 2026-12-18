@@ -29,6 +29,10 @@ two-stream model, and the engines' examples take presets.
   - reuse of the composed Earth's rays from frame to frame (`--reuse world`);
   - patch handover (`--handover prefetch|single`);
   - `--tiled-px`.
+- **Reference images** (`tests/test_reference_images.py`): five small CPU views of a synthetic
+  Earth held to stored float32 radiance in every CI job, torch and Warp each with its own
+  tolerance; `tests/data/make_references.py` rebuilds them. docs/model.md gives what was
+  measured between runs, operating systems, dependency versions, CPU and GPU, torch and Warp.
 - **Presets `iterate` and `production`** in the Blender, MuJoCo and Isaac Sim examples.
 - **Several vehicles in one step**: one scene in Blender and MuJoCo; Isaac Sim's stage is built with `pxr`.
 - **`examples/isaac_vehicles.py`, plus docs:** `docs/multisatellite.md`, `docs/blender-multisatellite.md` and `docs/isaac-multisatellite.md`.

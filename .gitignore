@@ -14,6 +14,8 @@ __pycache__/
 
 # the cloud reflectance table ships with the package
 !orbital_earth/cloud_table.npz
+# the reference images of tests/test_reference_images.py
+!tests/data/references.npz
 
 # validation downloads
 validation/cache/
