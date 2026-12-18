@@ -398,10 +398,10 @@ The night side has three sources of light:
   distance come from the Astronomical Almanac's low-precision formulae (2019, p. D22: ~0.3° in
   ecliptic longitude, 0.2 Earth radii, ~0.3 %, in distance; checked on the 2026
   lunar and solar eclipses, < 1°). Its irradiance is 2.5·10⁻⁶ of the Sun's at full Moon and mean
-  distance (14.0 magnitudes fainter, −12.74 against −26.74; Allen 1973, §66, gives −12.73 for
-  the full Moon), dimmed with the phase by Allen's law (§66) and with the distance squared. Its
-  colour is
-  slightly redder than the Sun's. The pass runs only when some ground in view is at night with
+  distance (14.01 magnitudes fainter: Allen 1973 gives −12.73 for the Moon at opposition, §66,
+  p. 144, and −26.74 for the Sun, §75; −12.74 until 2026-12-19), dimmed with the phase by
+  Allen's law (§66) and with the distance squared. Its colour is slightly redder than the
+  Sun's. The pass runs only when some ground in view is at night with
   the Moon up.
 - **Airglow.** A layer of volume emission at 95 km (Gaussian, σ = 5 km), green (mostly the
   557.7 nm line of atomic oxygen, outside the sRGB gamut, so desaturated), with a zenith

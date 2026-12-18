@@ -147,15 +147,15 @@ def moon_position(when, frame="ecef"):
 
 def moonlight(when):
     """The Moon's irradiance at the Earth relative to the Sun's: 2.5e-6 at full Moon and mean
-    distance (a difference of 14.0 magnitudes, -12.74 against -26.74; Allen 1973, sec. 66,
-    gives -12.73 for the full Moon and sec. 75 -26.74 for the Sun), dimmed with the phase
+    distance (a difference of 14.01 magnitudes: Allen 1973 gives V = -12.73 for the Moon at
+    opposition, sec. 66, p. 144, and -26.74 for the Sun, sec. 75), dimmed with the phase
     angle alpha (deg) by Allen's law 0.026 alpha + 4e-9 alpha^4 magnitudes and by the distance
     squared."""
     moon, distance = moon_position(when)
     sun = sun_direction(when)
     alpha = math.degrees(math.acos(float(np.clip(-moon @ sun, -1, 1))))  # Sun-Moon-Earth
     magnitude = 0.026 * alpha + 4e-9 * alpha**4
-    return 10 ** (-0.4 * (14.0 + magnitude)) * (384_400e3 / distance) ** 2
+    return 10 ** (-0.4 * (14.01 + magnitude)) * (384_400e3 / distance) ** 2
 
 
 def spherical_to_ecef(lat_deg, lon_deg, altitude_m=0.0):
