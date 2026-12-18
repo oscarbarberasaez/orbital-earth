@@ -186,12 +186,13 @@ so that a uniform slab sends what a radiative-transfer solution gives for it:
 - μ0, μ and φ where the ray reaches the cloud.
 
 Checks: the reference pipeline (Mie and DISORT) against MYSTIC in the IPRT case A5 (water
-cloud, τ = 5, Sun at 50°): median 0.17 %, 95th percentile 0.53 %, worst 1.0 % (the glory).
-The table against DISORT at 2160 geometries that are not nodes of it: median 0.7 %, 95th
-percentile 4.4 %, worst 13 % (a thin cloud seen at 85°). At the same points the earlier model
-(two-stream inversion and the march's closed form, the same τ) errs by a median of 28 % (80 %
-for τ ≤ 2, 12 % for thick clouds seen from above under a high Sun). Costs ≤ 0.4 ms of a
-1920 × 1080 view on the Warp backend (within the timing noise).
+cloud, τ = 5, Sun at 50°): median 0.17 %, 95th percentile 0.53 %, worst 1.0 % (the glory;
+`validation/clouds_iprt_a5.py`). The table against DISORT at 2160 geometries that are not nodes
+of it: median 0.7 %, 95th percentile 4.4 %, worst 13 % (a thin cloud seen at 85°;
+`validation/clouds_table_vs_disort.py`). At the same points the earlier model (two-stream
+inversion and the march's closed form, the same τ) errs by a median of 28 % (80 % for τ ≤ 2,
+12 % for thick clouds seen from above under a high Sun). Costs ≤ 0.4 ms of a 1920 × 1080 view
+on the Warp backend (within the timing noise).
 
 **Relief at a low Sun.** Inside a patch, a height field (r(τ) times 2 km, textured by the
 retrieved optical thickness on bright decks) shades the cloud tops by their slope and casts

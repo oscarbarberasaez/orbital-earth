@@ -1,0 +1,53 @@
+# Validation
+
+One script per number the docs give. Each holds its number to a stated tolerance, prints
+`ok`/`FAIL` per check and writes `results/<name>.json`: the numbers, the tolerances, and the
+environment that produced them (commit, Python, packages, GPU and driver). The JSON files in
+`results/` are the last run that was committed; rerun a script to check it on your machine.
+Downloads go to `cache/` (ignored by git).
+
+    pip install -e ".[dev]"            # and ".[table]" for the cloud scripts
+    python validation/geometry.py
+
+The unit tests (`pytest`) check the same things more loosely and quickly; these scripts check
+the numbers as the docs state them.
+
+## Without data (CPU)
+
+| Claim | Where | Script | Checks | Last result | Time |
+|---|---|---|---|---|---|
+| The stretched sphere gives the WGS84 ground point within 0.1 mm and its geodetic latitude within 1e-10° | docs/model.md, Geometry | `geometry.py` | worst gap ≤ 1e-4 m, worst latitude ≤ 1e-10° over 100 000 rays, 200–36 000 km | 4.4e-6 m, 3.7e-11° | 20 s |
+| The eclipse table follows the full model within 0.013 | docs/assets.md, Eclipses | `eclipse.py` | worst ≤ 0.013 over 800 penumbra cases, 180–40 000 km | 0.01298 | 15 s |
+| The clear-sky radiance at the top errs by −2.9 to −3.5 % on average against a Monte Carlo, 18 % at worst | docs/model.md, Atmosphere | `atmosphere_mc.py` | mean per albedo in [−3.55, −2.85] %, mean \|error\| ≤ 3.85 %, worst ≤ 18.5 %; the file's coefficients = the defaults; Monte Carlo noise ≤ 0.1 % | −2.9 / −2.9 / −3.5 %; 18.1 % | 4 s |
+| The Monte Carlo itself | tests/data/mc_toa.json | `atmosphere_mc.py --regenerate` (runs `_mc_shell.py`) | as above, on a new run | — | ~1 h GPU |
+| The cloud table's solver matches MYSTIC (IPRT case A5): median 0.17 %, p95 0.53 %, worst 1.0 % | docs/model.md, Angular reflectance | `clouds_iprt_a5.py` | median ≤ 0.2 %, p95 ≤ 0.6 %, worst ≤ 1.1 % | 0.170 / 0.530 / 1.033 % | seconds |
+| The cloud table against DISORT off its nodes: median 0.7 %, p95 4.4 %, worst 13 %; the earlier model 28 % | docs/model.md, Angular reflectance | `clouds_table_vs_disort.py` | median ≤ 0.75 %, p95 ≤ 4.5 %, worst ≤ 13.5 %; earlier ≥ 25 %; Mie rebuilt = the shipped phase | 0.66 / 4.41 / 13.1 %; 28.0 % | ~10 min (24 cores) |
+
+Covered by the unit tests as stated (synthetic inputs, CPU, seconds):
+
+| Claim | Where | Command |
+|---|---|---|
+| The earthshine map against a direct quadrature over the sphere: 0.5 % (Sun overhead), 1 % (five plates), the solar disc left out, night lights 1 % | docs/model.md, Earthshine | `pytest tests/test_render.py -k environment_map` |
+| The sunlight table against the integral (3e-3) | docs/model.md | `pytest tests/test_atmosphere.py -k sunlight_table` |
+
+## With the data of 2026-09-22 (GPU)
+
+These need the global product (and the tiled one), passed as `--globe` / `--tiles` or
+`ORBITAL_EARTH_GLOBE`. The data are public (NASA, NOAA, EUMETSAT OSI SAF) and are built with
+`orbital-earth fetch` and `orbital-earth globe`; their SHA-256 manifests are in docs/data.md.
+
+| Claim | Where | Script | Last result |
+|---|---|---|---|
+| warp `exact` against PyTorch: relative p99 < 1e-3 | README, Fast renderer | `exact_vs_torch.py` | pending |
+| `realtime` against PyTorch on 26 stills and clips: the strictest tier | README, Fast renderer | `realtime_quality.py` | pending |
+| Half resolution (scale 0.75 and 0.5) | docs/model.md, README | `half_resolution.py` | pending |
+| Exposure against 35 ISS photographs (NASA, public) | docs/model.md, Exposure | `iss_exposure.py` | pending |
+| Cloud advection against NOAA-20 | docs/model.md, Clouds in time | `advection.py` | pending |
+
+## Measured, not checked here
+
+Speeds (frames a second, ms a frame), memory, and the earthshine each engine receives depend on
+the machine and the engines installed; the docs give them with the machine (RTX 5080,
+i7-14700KF) and the date. `examples/benchmark.py` measures the renderer;
+`examples/{blender,mujoco,isaac}_render_target.py --check-earthshine` (Isaac writes
+`earthshine_check` into `run.json`) the earthshine per engine.

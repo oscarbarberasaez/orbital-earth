@@ -457,11 +457,12 @@ for the engine examples.
 ## Validation
 
 - **Unit tests.** `pytest`; GPU tests run when CUDA is present.
-- **Reference renders.** The renderer was checked against an independent reference
-  implementation of the same model on five views: over the ocean, the Alps, a sunset, a
-  hurricane with the limb, and the whole disc from 6000 km. With identical inputs, the radiance
-  is bit-identical or within 4e-7 relative (≤ 1 sRGB level). The data builder reproduces that
-  implementation's products byte for byte.
+- **The numbers in these docs.** `validation/` holds one script per number the docs give (the
+  geometry, the eclipse table, the clear sky against a Monte Carlo, the clouds against DISORT
+  and against MYSTIC in the IPRT case A5, the fast renderer against PyTorch, the exposure
+  against ISS photographs, ...). Each checks it against a stated tolerance and records the
+  result with the environment that produced it; `validation/README.md` lists them with their
+  last results.
 
 ## Limits
 
