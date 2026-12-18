@@ -41,12 +41,6 @@ from pathlib import Path
 import torch
 
 from ._core import EARTH_RADIUS as R0
-
-# Cox and Munk measured the wind 12.5 m (41 ft) above the sea; the winds given (GFS's, the
-# default `wind_m_s`) are 10 m ones, taken to 12.5 m by a logarithmic profile: U(12.5 m) =
-# U(10 m) ln(12.5 / z0) / ln(10 / z0), 1.03 for a roughness length z0 ~ 6 mm (1.02 for the
-# open sea's ~0.1 mm)
-COX_MUNK_WIND = 1.03
 from ._core import (
     _compile_enabled,
     dot,
@@ -59,6 +53,12 @@ from ._core import (
     times,
 )
 
+# Cox and Munk measured the wind 12.5 m (41 ft) above the sea; the winds given (GFS's, the
+# default `wind_m_s`) are 10 m ones, taken to 12.5 m by a logarithmic profile: U(12.5 m) =
+# U(10 m) ln(12.5 / z0) / ln(10 / z0), 1.03 for a roughness length z0 ~ 6 mm (1.02 for the
+# open sea's ~0.1 mm)
+COX_MUNK_WIND = 1.03
+
 # aerosol presets (overridden by explicit settings). "dust": mineral dust over deserts, from
 # the AERONET climatology of desert dust (Dubovik et al. 2002; Eck et al. 1999): optical depth
 # ~0.35 at 550 nm (0.31 in a 2 km layer plus the background), Angstrom exponent ~0.3 (coarse
@@ -66,8 +66,9 @@ from ._core import (
 # (iron oxides absorb the blue) and asymmetry 0.68: the median of Dubovik et al. 2002's three
 # dust sites (Bahrain, Solar Village, Cape Verde; Table 1, pp. 596-597) at 440 and 670 nm,
 # interpolated linearly to 620 / 540 / 465 nm (until 2026-12-19: 0.97 / 0.95 / 0.91 and 0.73),
-# with the Henyey-Greenstein phase of that asymmetry (pending: a tabulated phase of its own). "maritime" scatters with the Mie phase
-# function of OPAC's maritime clean aerosol (aerosol_table.json, below)
+# with the Henyey-Greenstein phase of that asymmetry (pending: a tabulated phase of its own).
+# "maritime" scatters with the Mie phase function of OPAC's maritime clean aerosol
+# (aerosol_table.json, below)
 AEROSOLS = {
     "maritime": {},
     "dust": {"mie_extinction": 1.55e-4, "mie_scattering": 0.95 * 1.55e-4, "mie_height_m": 2000.0,
@@ -964,7 +965,8 @@ class Atmosphere:
         irradiance pi k_rgb spread over the disc of angular radius `sun_radius_deg`, k_rgb / r^2
         on average, with a linear limb darkening per channel (`limb_darkening`: u = 0.53, 0.60,
         0.69 in R, G, B; Neckel and Labs 1994, Table I, give 0.53, 0.60, 0.69 at 620, 540 and
-        465 nm keeping the disc's flux) and the edge smoothed over 4 % of the radius. With `origin`, a grazing ray comes from a direction bent towards the Earth by
+        465 nm keeping the disc's flux) and the edge smoothed over 4 % of the radius. With
+        `origin`, a grazing ray comes from a direction bent towards the Earth by
         delta = 2 x the horizon refraction x exp(-h_tangent / 8 km) (~1.1 deg at the limb), so
         a Sun just below the geometric horizon still shows, flattened. The caller multiplies it
         by the view transmittance and leaves it out where the Earth hides it."""

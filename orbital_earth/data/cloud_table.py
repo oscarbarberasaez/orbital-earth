@@ -8,7 +8,8 @@ rho = pi I / (mu0 F) solved with DISORT (Stamnes et al. 1988; PythonicDISORT, Ho
 doi:10.21105/joss.06442: `nquad` streams, delta-M (Wiscombe 1977) with the Nakajima-Tanaka
 1988 TMS correction of the single scattering, sec. 2.4, eq. 15, p. 56; PythonicDISORT's
 `NT_cor` also applies their IMS correction, eq. 23, but to downward directions only, so not to
-this reflectance) on a grid of optical depth, Sun and view zenith angles and relative azimuth. Stored as two parts:
+this reflectance) on a grid of optical depth, Sun and view zenith angles and relative azimuth.
+Stored as two parts:
 
 - the single scattering of the slab, in closed form at render time from the phase function
   (`phase`, 0.25 degrees): rho_1 = P(Theta) (1 - exp(-tau (1/mu0 + 1/mu))) / (4 (mu0 + mu));

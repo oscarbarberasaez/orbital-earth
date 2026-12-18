@@ -47,7 +47,8 @@ from .radiometry import CameraModel
 # Table 13, give ~250 R for that line), green, in a thin layer at 95 km; above it the red
 # oxygen lines (630.0 and 636.4 nm, ~80 R: Leinert et al. 1998, Table 13, p. 26, give 60 + 20 R;
 # 0.23 times as luminous per rayleigh as the green line; 80 / 150 of the 1.7e-10 of the ~150 R
-# taken until 2026-12-19) in a thick layer at ~250 km; the moonlight's colour (the lunar reflectance grows with the wavelength). The lines
+# taken until 2026-12-19) in a thick layer at ~250 km; the moonlight's colour (the lunar
+# reflectance grows with the wavelength). The lines
 # lie outside the sRGB gamut: each colour is the line's own (CIE 1931 to linear sRGB) mixed with
 # white just enough to enter it, so its hue is kept (557.7 nm: yellowish green, 630 nm: red with
 # a trace of blue)
