@@ -387,7 +387,30 @@ class FastRenderer:
         c.mie_scattering = atm.mie_scattering
         c.early_exit = self.early_exit
         c.skip_empty = 1
+        self._cloud_table(c, atm)
         return c
+
+    def _cloud_table(self, c, atm):
+        """The reflectance table's arrays on the Clouds struct (has_table 0 without it)."""
+        wp = self.wp
+        optics = atm.cloud_optics
+        c.has_table = int(optics is not None)
+        if optics is None:
+            dev = self.renderer.device
+            c.tab_phase = self._array(torch.zeros((2, 3), device=dev), dtype=wp.vec3)
+            c.tab_ms = self._array(torch.zeros((16, 3), dtype=torch.float16, device=dev),
+                                   dtype=wp.vec3h)  # fmt: skip
+            c.tab_nt = c.tab_n0 = c.tab_nv = c.tab_np = 2
+            return
+        c.tab_phase = self._array(optics.phase.T, dtype=wp.vec3)
+        c.tab_inv_phase_step = 1.0 / optics.phase_step
+        # float16: half the reads (the radiance to ~5e-4, the table's interpolation ~1e-2)
+        c.tab_ms = self._array(optics.ms.reshape(3, -1).T.half(), dtype=wp.vec3h)
+        c.tab_log2_lo, c.tab_inv_log2_step = optics.log2_lo, 1.0 / optics.log2_step
+        c.tab_tau_lo = 2.0**optics.log2_lo
+        c.tab_nt, c.tab_n0, c.tab_nv, c.tab_np = optics.n_tau, optics.n0, optics.nv, optics.np
+        c.tab_x0_scale = (optics.n0 - 1) / optics.theta0_max
+        c.tab_xv_scale = (optics.nv - 1) / optics.theta_max
 
     def _top_shell(self, c, top_m):
         """The shell of the highest cloud (clouds.radiance's top_r) and its height."""

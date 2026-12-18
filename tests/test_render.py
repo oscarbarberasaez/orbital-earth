@@ -681,12 +681,13 @@ def test_the_cirrus_veil_is_a_function_of_the_place_not_of_the_patch():
     coarse = torch.rand((1, 1, n // 256, n // 256), generator=gen, device="cuda")
     field = torch.nn.functional.interpolate(coarse, size=(n, n), mode="bicubic")[0, 0]
     mask = field > 0.55  # cirrus where the field is high
-    tau = (field * 6).clamp(0, 8).half()
+    r_own = (field * 6).clamp(0, 8)
+    r_own = (0.15 * r_own / (2 + 0.15 * r_own)).half()  # the own reflectance of tau = field x 6
     veil_tau = (field - 0.4).clamp(min=0) * 2
 
     def veil(r0, c0, size=4608):
         part = (slice(r0, r0 + size), slice(c0, c0 + size))
-        return cirrus_veil(atm, mask[part], tau[part], 0.85, veil_tau[part].clone(),
+        return cirrus_veil(atm, mask[part], r_own[part], veil_tau[part].clone(),
                            origin=(r0, c0)).float()
 
     a, b = veil(0, 0), veil(1536, 1536)
