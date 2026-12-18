@@ -191,3 +191,20 @@ def test_look_at_along_the_vertical_takes_the_earths_axis_for_up():
     np.testing.assert_allclose(-r[:, 1], [0, 0, 1], atol=1e-12)
     r = look_at((0, 0, 7e6), (0, 0, 6e6))  # over the pole
     np.testing.assert_allclose(r.T @ r, np.eye(3), atol=1e-12)
+
+
+def test_the_earth_sun_distance_over_2026():
+    # the orbit's eccentricity 0.0167: nearest in the first days of January, farthest in the
+    # first days of July, 1 AU on average
+    from datetime import timedelta
+
+    from orbital_earth.frames import sun_distance, sun_irradiance
+
+    days = [datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(hours=6 * i)
+            for i in range(4 * 365)]  # fmt: skip
+    r = np.array([sun_distance(d) for d in days])
+    near, far = days[int(r.argmin())], days[int(r.argmax())]
+    assert near.month == 1 and near.day <= 6 and r.min() == pytest.approx(0.9833, abs=3e-4)
+    assert far.month == 7 and far.day <= 8 and r.max() == pytest.approx(1.0167, abs=3e-4)
+    assert r.mean() == pytest.approx(1.0001, abs=2e-4)
+    assert sun_irradiance(days[0]) == pytest.approx(1 / sun_distance(days[0]) ** 2)

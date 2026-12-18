@@ -12,8 +12,11 @@ Frames:
   neglected: the frames agree to ~0.01 deg, which is ~1 km on the ground from 400 km and
   much less than a pixel of most cameras that see the whole Earth.
 
-The Sun's direction comes from the low-precision formulae of the Astronomical Almanac
-(~0.01 deg for 1950-2050).
+The Sun's direction and distance come from the low-precision formulae of the Astronomical
+Almanac (p. C5; as given by the US Naval Observatory, "Computing Approximate Solar
+Coordinates": ~0.01 deg for 1950-2050). The renderer's units are set at 1 AU; the Sun's
+irradiance on the date is `sun_irradiance(when)` times that (0.967 in early July to 1.034 in
+early January).
 
 Cameras use the computer-vision convention: optical axes x right, y down, z forward, pixel
 (0, 0) at the top-left corner of the top-left pixel; `K` the 3 x 3 intrinsic matrix.
@@ -94,6 +97,19 @@ def sun_direction(when, frame="ecef"):
     if frame == "eci":
         return precession(when).T @ of_date
     raise ValueError(f"unknown frame {frame!r}")
+
+
+def sun_distance(when):
+    """The Earth-Sun distance (AU) at `when`: R = 1.00014 - 0.01671 cos g - 0.00014 cos 2g,
+    g the Sun's mean anomaly (the Astronomical Almanac's low-precision formula)."""
+    n = julian_date(when) - J2000
+    anomaly = math.radians((357.528 + 0.9856003 * n) % 360.0)
+    return 1.00014 - 0.01671 * math.cos(anomaly) - 0.00014 * math.cos(2 * anomaly)
+
+
+def sun_irradiance(when):
+    """The Sun's irradiance at `when` relative to its value at 1 AU: (1 AU / R)^2."""
+    return 1.0 / sun_distance(when) ** 2
 
 
 def moon_position(when, frame="ecef"):

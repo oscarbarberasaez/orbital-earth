@@ -30,8 +30,12 @@ patch replaces them.
 ## Units
 
 The radiance unit is set by the camera model (`radiometry.CameraModel`). A Lambertian surface of
-albedo *a*, lit by the Sun at normal incidence and seen through no air, has radiance
-*k_rgb · a*, so the solar irradiance is *π k_rgb*. Every output is linear in *k_rgb*.
+albedo *a*, lit by the Sun at normal incidence from 1 AU and seen through no air, has
+radiance *k_rgb · a*, so the solar irradiance at 1 AU is *π k_rgb*. Every output is linear in
+*k_rgb*. On a given date the Sun's irradiance is *(1 AU / R)²* times that
+(`frames.sun_irradiance`; R by the Astronomical Almanac's low-precision formula, p. C5):
+0.967 in early July to 1.034 in early January, 0.9925 on 2026-09-22. The renderer lights the
+Earth (and the Moon) with it; the engines' examples scale their sun by it.
 
 The default camera has the linear sRGB (Rec. 709) channels of the CIE 1931 observer:
 - the Sun is a 5772 K blackbody: *k_rgb* = (1.110, 0.976, 0.912), luminance 1;

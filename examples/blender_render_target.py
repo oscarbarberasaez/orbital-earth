@@ -123,7 +123,7 @@ sys.path.insert(0, str(ROOT))
 
 from orbital_earth.client import EarthLightLoop, EarthServer  # noqa: E402
 from orbital_earth.eclipse import sunlight_approx  # noqa: E402
-from orbital_earth.frames import as_utc, intrinsics  # noqa: E402
+from orbital_earth.frames import as_utc, intrinsics, sun_irradiance  # noqa: E402
 from orbital_earth.stage import RunWriter, look_at_gl  # noqa: E402
 from orbital_earth.steps import ObjectRoster, Step, demo_steps, read_steps, reply  # noqa: E402
 
@@ -1627,8 +1627,9 @@ for step in each(steps):
                              supersample=args.compose_supersample,
                              supersample_where=args.compose_supersample_where)  # fmt: skip
     point_sun(stage.sun(when))
-    # the Earth's shadow: the sun lamp dimmed and reddened in the penumbra, off in the umbra
-    shine = sunlight_approx(stage.origin, stage.axes @ stage.sun(when))
+    # the Earth's shadow: the sun lamp dimmed and reddened in the penumbra, off in the umbra;
+    # its strength set at 1 AU, scaled to the date's Earth-Sun distance (as the Earth's light)
+    shine = sunlight_approx(stage.origin, stage.axes @ stage.sun(when)) * sun_irradiance(when)
     peak = float(shine.max())
     sun_data.color = tuple(float(c) for c in shine / peak) if peak > 0 else (1.0, 1.0, 1.0)
     map_path = None

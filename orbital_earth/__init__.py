@@ -15,7 +15,7 @@ import importlib
 _LAZY = {
     "Atmosphere": "atmosphere",
     "Camera": "frames", "eci_to_ecef": "frames", "enu_axes": "frames", "look_at": "frames",
-    "spherical_to_ecef": "frames", "sun_direction": "frames",
+    "spherical_to_ecef": "frames", "sun_direction": "frames", "sun_irradiance": "frames",
     "CameraModel": "radiometry", "fit_k_rgb": "radiometry",
     "EarthRenderer": "render", "composite_hdr": "render", "composite_ldr": "render",
     "sunlight": "render", "write_hdr": "render",
@@ -44,5 +44,6 @@ __all__ = [
     "look_at",
     "spherical_to_ecef",
     "sun_direction",
+    "sun_irradiance",
     "write_hdr",
 ]

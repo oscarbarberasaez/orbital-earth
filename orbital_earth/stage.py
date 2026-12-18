@@ -26,7 +26,9 @@ point below it (``StageFrame.enu``: X east, Y north, Z up, metres), or the orbit
 nadir are directions in it; at metres from its origin the Earth's curvature does not show.
 
 The Earth's shadow: `orbital_earth.eclipse.sunlight_approx` (NumPy alone) scales the engine's
-sun in an eclipse.
+sun in an eclipse. The engine's sun is set for 1 AU, as the renderer's units are; times
+`orbital_earth.frames.sun_irradiance(when)` it follows the Earth-Sun distance (±3.4 % over the
+year), as the Earth's light does.
 
 The Earth's light (earthshine) changes along the orbit and with time: what is below, day or
 night. A single map (`orbital-earth environment`) holds near the place and instant it was made

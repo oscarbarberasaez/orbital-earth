@@ -578,17 +578,18 @@ class FastRenderer:
     def _lights_of(self, when, sun, night, moon, disc):
         """The Sun's Light and the Moon's (EarthRenderer._passes)."""
         from ..frames import moon_position, moonlight, sun_direction
-        from ..render import MOON_COLOUR
+        from ..render import MOON_COLOUR, sun_k
 
         r = self.renderer
         sun = sun_direction(when, "ecef") if sun is None else np.asarray(sun, np.float64)
-        sun_light = self._light(self._space(np.zeros(3), None, sun)[2], r.camera_model.k, disc,
+        k_sun = sun_k(r.camera_model.k, when)  # the Sun on the date (the units: at 1 AU)
+        sun_light = self._light(self._space(np.zeros(3), None, sun)[2], k_sun, disc,
                                 night)  # fmt: skip
         moon_light = sun_light
         if moon:
             direction, _ = moon_position(when)
             ratio = moonlight(when)
-            k_moon = tuple(k * ratio * c for k, c in zip(r.camera_model.k, MOON_COLOUR,
+            k_moon = tuple(k * ratio * c for k, c in zip(k_sun, MOON_COLOUR,
                                                           strict=True))  # fmt: skip
             moon_light = self._light(self._space(np.zeros(3), None, direction)[2], k_moon, False,
                                      False)  # fmt: skip

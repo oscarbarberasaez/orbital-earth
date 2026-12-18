@@ -1,8 +1,9 @@
 """Camera model: the Sun's light in the camera's three channels (`k_rgb`).
 
 The renderer works in units where a Lambertian surface of albedo a, lit by the Sun at normal
-incidence and seen through no air, has radiance k_rgb * a in each channel; the solar
-irradiance is then pi * k_rgb, and every radiance it returns is linear in k_rgb.
+incidence from 1 AU and seen through no air, has radiance k_rgb * a in each channel; the solar
+irradiance at 1 AU is then pi * k_rgb, and every radiance it returns is linear in k_rgb. On a
+date the Sun is `frames.sun_irradiance(when)` times that, and the renderer lights with it.
 
 The default camera has the linear sRGB (Rec. 709 primaries) channels of the CIE 1931 standard
 observer, and the Sun outside the atmosphere is a blackbody of 5772 K (its effective

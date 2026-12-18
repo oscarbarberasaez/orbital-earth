@@ -86,7 +86,7 @@ sys.path.insert(0, str(ROOT))
 
 from orbital_earth.client import EarthLightLoop, EarthServer  # noqa: E402
 from orbital_earth.eclipse import sunlight_approx  # noqa: E402
-from orbital_earth.frames import intrinsics, latlong_directions  # noqa: E402
+from orbital_earth.frames import intrinsics, latlong_directions, sun_irradiance  # noqa: E402
 from orbital_earth.stage import RunWriter, look_at_gl, read_hdr  # noqa: E402
 from orbital_earth.steps import (  # noqa: E402
     ObjectRoster,
@@ -1128,7 +1128,8 @@ def main():
                                  scale=a.compose_scale, supersample=a.compose_supersample,
                                  supersample_where=a.compose_supersample_where)  # fmt: skip
         sun_stage = stage.sun(when)
-        shine = sunlight_approx(stage.origin, stage.axes @ sun_stage)  # the Earth's shadow
+        # the Earth's shadow; the Sun's strength set at 1 AU, scaled to the date's distance
+        shine = sunlight_approx(stage.origin, stage.axes @ sun_stage) * sun_irradiance(when)
         model.light_dir[sun_id] = -sun_stage
         map_path = None
         if server:  # the Earth's light for this step's state

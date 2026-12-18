@@ -24,7 +24,15 @@ from ._core import (
     tensor,
 )
 from .atmosphere import Atmosphere
-from .frames import Camera, as_utc, latlong_directions, moon_position, moonlight, sun_direction
+from .frames import (
+    Camera,
+    as_utc,
+    latlong_directions,
+    moon_position,
+    moonlight,
+    sun_direction,
+    sun_irradiance,
+)
 from .globe import load_globe
 from .patch import load_patch
 from .radiometry import CameraModel
@@ -833,12 +841,13 @@ class EarthRenderer:
         """The lighting passes: (view, k_rgb, solar disc, lights, airglow) lit by the Sun with
         the night side's emissions if `night`, plus one lit by the Moon if `moon`."""
         lights, airglow = self._night() if night else (None, None)
-        passes = [(view, self.camera_model.k, sun_disc, lights, airglow)]
+        k_sun = sun_k(self.camera_model.k, when)  # the Sun on the date (the units: at 1 AU)
+        passes = [(view, k_sun, sun_disc, lights, airglow)]
         if moon:
             # moonlight: the same Earth lit by the Moon, its irradiance relative to the Sun's
             direction, _ = moon_position(when)
             ratio = moonlight(when)
-            k_moon = tuple(k * ratio * c for k, c in zip(self.camera_model.k, MOON_COLOUR,
+            k_moon = tuple(k * ratio * c for k, c in zip(k_sun, MOON_COLOUR,
                                                           strict=True))  # fmt: skip
             passes.append((self.view(camera, when, direction), k_moon, False, None, None))
         return passes
@@ -954,6 +963,13 @@ class EarthRenderer:
             white = self.white(radiance, camera, when, alpha, sun)
         balance = self.balance(radiance, alpha)
         return look.camera_look(radiance, white, exposure, toe, balance, blur)
+
+
+def sun_k(k_rgb, when):
+    """The camera model's units `k_rgb` (a white Lambertian panel square to the Sun at 1 AU)
+    scaled to the Sun's irradiance on the date."""
+    f = sun_irradiance(when)
+    return tuple(float(k) * f for k in k_rgb)
 
 
 @functools.lru_cache(maxsize=1)

@@ -11,7 +11,7 @@ import torch
 from orbital_earth import Camera, CameraModel, EarthRenderer, composite_hdr, composite_ldr
 from orbital_earth.atmosphere import Atmosphere
 from orbital_earth.clouds import profile, profile_integral
-from orbital_earth.frames import spherical_to_ecef
+from orbital_earth.frames import spherical_to_ecef, sun_irradiance
 from orbital_earth.globe import Globe, Texture
 from orbital_earth.patch import load_patch
 
@@ -229,7 +229,7 @@ def _map_irradiance(env, normal):
 def _sphere_irradiance(observer, sun, normal, albedo, radius=6378137.0, n=1500):
     """Irradiance on a plate of unit `normal` at `observer` (m) from a Lambertian sphere of
     `albedo` lit by a unit irradiance from `sun` (radiance albedo cos / pi x pi = albedo cos with
-    k = 1), by a direct quadrature over the sphere's visible cap."""
+    k = 1, the Sun at 1 AU), by a direct quadrature over the sphere's visible cap."""
     import math as m
 
     o = np.asarray(observer, float)
@@ -263,6 +263,7 @@ def test_the_environment_map_gives_the_earth_irradiance_of_a_lambertian_sphere()
     env = r.environment(position, WHEN, axes=axes, width=512, sun=SUN_OVER_0_0)
     e_map = _map_irradiance(env, [0.0, 0.0, -1.0])[1]
     e_ref = _sphere_irradiance(position, SUN_OVER_0_0, axes @ [0.0, 0.0, -1.0], albedo)
+    e_ref *= sun_irradiance(WHEN)  # the Sun on the date (1.0037 AU)
     assert e_map == pytest.approx(e_ref, rel=0.005)
     assert env[:100].max() < 1e-6  # space above: black
 
@@ -285,7 +286,7 @@ def test_the_environment_map_points_each_part_of_the_earth_where_it_is():
                          ("south", [0, -1, 0]), ("down", [0, 0, -1])):  # fmt: skip
         normal = np.asarray(normal, float)
         e_map = _map_irradiance(env, normal)[1]
-        e_ref = _sphere_irradiance(position, sun, axes @ normal, albedo)
+        e_ref = _sphere_irradiance(position, sun, axes @ normal, albedo) * sun_irradiance(WHEN)
         assert e_map == pytest.approx(e_ref, rel=0.01), name
         seen[name] = e_map
     assert seen["east"] > 1.1 * seen["west"] and seen["north"] > 1.05 * seen["south"]
@@ -349,6 +350,22 @@ def test_the_ground_is_where_its_geodetic_coordinates_say():
         fractions[shape] = (float(lum.max() / lum.min()), float(bright.mean()))
     assert fractions["wgs84"][0] > 3 and 0.3 < fractions["wgs84"][1] < 0.7  # the edge, centred
     assert fractions["sphere"][0] < 1.2  # one side of the edge only
+
+
+def test_the_sunlit_earth_follows_the_earth_sun_distance_and_the_night_does_not():
+    # the units are set at 1 AU: on 2026-01-03 (perihelion, 0.9833 AU) the sunlit ground is
+    # (1.0167 / 0.9833)^2 = 6.9 % brighter than on 2026-07-06 (aphelion); with the Sun given as
+    # a direction the rest of the scene is the same on both dates
+    atm = Atmosphere({"multiple_scattering": False, "steps": 8, "sun_steps": 4}, "cpu")
+    r = EarthRenderer.from_parts(synthetic_globe(atm), None, atm, shape="sphere")
+    cam = nadir_camera(0.0, 20.0, spherical=True)
+    near, far = "2026-01-03T12:00:00Z", "2026-07-06T12:00:00Z"
+    day = [r.render(cam, w, sun=(0.9, 0.3, 0.1), night=False) for w in (near, far)]
+    ratio = float(day[0].mean() / day[1].mean())
+    assert ratio == pytest.approx(sun_irradiance(near) / sun_irradiance(far), rel=1e-5)
+    assert 1.068 < ratio < 1.071
+    night = [r.render(cam, w, sun=(-1.0, 0.0, 0.0)) for w in (near, far)]
+    assert float(night[0].mean() / night[1].mean()) == pytest.approx(1.0, abs=1e-6)
 
 
 def test_the_night_side_lights_and_airglow():

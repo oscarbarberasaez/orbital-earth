@@ -321,7 +321,7 @@ from pxr import Gf, Sdf, UsdGeom, UsdLux, UsdShade  # noqa: E402
 
 from orbital_earth.client import EarthLightLoop, EarthServer, covered_box  # noqa: E402
 from orbital_earth.eclipse import sunlight_approx  # noqa: E402
-from orbital_earth.frames import latlong_directions  # noqa: E402
+from orbital_earth.frames import latlong_directions, sun_irradiance  # noqa: E402
 from orbital_earth.stage import RunWriter, look_at_gl, read_hdr  # noqa: E402
 
 errors.install()  # again: Kit's start may have set a hook of its own
@@ -1098,7 +1098,8 @@ for step in steps:
         earth = _request_earth(step, stage)
     # the Sun along the ephemeris, dimmed and reddened by the Earth's shadow
     sun = stage.sun(when)
-    shine = sunlight_approx(stage.origin, stage.axes @ sun)
+    # (its intensity set at 1 AU, scaled to the date's Earth-Sun distance, as the Earth's light)
+    shine = sunlight_approx(stage.origin, stage.axes @ sun) * sun_irradiance(when)
     peak = float(shine.max())
     new = False
     if earth_light:  # the Earth's light for this step's state

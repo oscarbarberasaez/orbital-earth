@@ -36,6 +36,11 @@ two-stream model, and the engines' examples take presets.
 ### Changed
 
 - The clouds' brightness changes most for thin clouds and for oblique views, where the two-stream model departed most from DISORT; seen from the side, thick clouds come out about 5 % darker (median over a frame). `cloud_shading="two_stream"` restores the 1.0.0 shading, for ablations.
+- The Sun's irradiance follows the Earth-Sun distance: the units (`k_rgb`) are set at 1 AU and
+  the renderer lights the Earth and the Moon with `(1 AU / R)²` of the date
+  (`orbital_earth.frames.sun_irradiance`, new; `sun_distance` in AU), 0.967 to 1.034 over the
+  year. The engines' examples scale their sun by it, so the earthshine keeps its ratio to the
+  Sun. On 2026-09-22 the images are 0.75 % darker than with 1.0.0.
 - A camera that looks straight down gets the north up instead of an error.
 - A tiled patch given up at a handover returns to the GPU memory pool.
 
