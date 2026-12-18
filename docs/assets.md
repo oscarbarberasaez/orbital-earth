@@ -182,15 +182,28 @@ the engine rather than across WSL2:
    and 8-sample world-probe refreshes under `--drop-raw`.
 
 **Measured (native Windows server + SharedMemory + pipelining + fused Warp look).** NVIDIA GeForce
-RTX 5080 (16 GB), Windows 11, PyTorch 2.11+cu128, Warp 1.20.1, 1920 × 1080, 40° FOV, `--compose
---drop-raw --tiles` on the 15360 × 7680 global product and full tiled product (63 steady steps of
-`demo_steps` after 3 warm-up steps):
+RTX 5080 (16 GB), Windows 11, the server's PyTorch 2.11+cu128 and Warp 1.20.1, a model of Jason-3,
+1920 × 1080, 40° FOV, `--compose --drop-raw --tiles` on the 15360 × 7680 global product and the
+full tiled product read from WSL (`\\wsl.localhost\...`), 300 steps of `demo_steps` (10 s of an
+approach by day over Hawaii at 30 steps a second), the first 3 left out; at 42b772e, 2026-12-18.
+Each value is the median of 4 runs in a closed loop and of the last 3 of 4 with the steps in
+advance (the first, cold, ran at 16–72 fps), the presets and engines alternated; the frames a
+second are sustained over the run (p95 of the step in brackets). *Steps in advance*: the batch run of the
+examples, pipelined. *Closed loop*: `--steps -`, each step written to the engine only after the
+previous one's reply, as a simulation would:
 
-| engine | `iterate` median / sustained | `iterate` p95 | `production` median / sustained | `production` p95 | vs WSL2 baseline (med / sust) |
-|---|---|---|---|---|---|
-| **MuJoCo** | **69.0 / 60.9 fps** (14.5 ms) | 23.1 ms | **35.7 / 33.5 fps** (28.0 ms) | 40.7 ms | +56% / +73% (`iterate`) · +41% / +52% (`production`) |
-| **Blender (EEVEE)** | **48.0 / 37.3 fps** (20.8 ms) | 44.9 ms | **31.3 / 27.8 fps** (31.9 ms) | 58.4 ms | +44% / +26% (`iterate`) · +42% / +35% (`production`) |
-| **Isaac Sim (RTX)** | **44.4 / 39.4 fps** (22.5 ms) | 43.7 ms | **27.1 / 23.1 fps** (36.9 ms) | 52.9 ms | +71% / +77% (`iterate`) · +29% / +30% (`production`) |
+| engine | steps in advance, `iterate` | steps in advance, `production` | closed loop, `iterate` | closed loop, `production` |
+|---|---|---|---|---|
+| **MuJoCo** | **75 fps** (18 ms) | **42 fps** (26 ms) | **54 fps** (25 ms) | **31 fps** (39 ms) |
+| **Blender (EEVEE)** | **59 fps** (31 ms) | **35 fps** (32 ms) | **45 fps** (28 ms) | **28 fps** (45 ms) |
+| **Isaac Sim (RTX)** | **41 fps** (32 ms) | **28 fps** (38 ms) | **28 fps** (39 ms) | **20 fps** (57 ms) |
+
+The runs spread: in a closed loop the first of MuJoCo's and Blender's `iterate` runs was ~1.3–1.6
+times faster than the three after it (77 and 58 fps against 48–55 and 44–46), the Earth's server
+and not the engine taking the difference; the cause was not found. `production` costs more than
+`iterate` by design: its reuse gives the Earth ~16 rays a pixel over 16 frames for one a frame,
+but it adds the carrying of the earlier frames' samples, 2 × 2 rays where they are missing and a
+larger patch ([Reuse](#reuse)).
 
 *(In Isaac Sim `iterate`, passing `--subframes 1` pushes past 50 fps; in Blender `iterate`,
 keeping `--render-scale 1.0` is faster than `0.5` on an RTX 5080 because CPU bicubic upscaling
