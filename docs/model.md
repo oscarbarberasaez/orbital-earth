@@ -330,8 +330,14 @@ a field of cumulus leaves clear gaps). Until 2026-12-19 the test was the saturat
 day's own colour (0.08–0.25): a pixel 30 % covered by cumulus over sand keeps the sand's
 orange (saturation ~0.3), and the fields of cumulus smaller than the 490 m pixel, as over the
 Levant at 11:17 UTC on 2026-09-22, lost ~80 % of their reflectance (the 3 × 3 maximum of the
-background, against misregistered edges, another ~20 %). On ISS075-E-150533 over land the
-render's cloud cover went from 3.3 % to 12 % (the photograph's 12 %). The new test also
+background, against misregistered edges, another ~20 %). With the tiles rebuilt so, over land
+on ISS075-E-150533 (60 m pixels) the render's cloud cover (excess over the local background
+> 0.25) went from 3.3 % to 12.5 % (the photograph's 12 %), the gap of the cloud field's spectrum
+to the photograph's from 0.95 to 0.35 decades, and the cloudy 4 km blocks kept 81 % of the
+photograph's cloud excess instead of 28 %. Over the Nile delta (ISS075-E-150524, 400 m pixels)
+the cover went from 2.2 % to 3.6 % against the photograph's 1.0 % and the gap from 0.31 to
+0.51 decades (the blocks kept 84 % of the excess instead of 70 %): its cumulus are smaller
+than the 490 m texel, and with their reflectance kept more texels pass the threshold. The new test also
 takes for cloud late snow on peaks and the edges of salt flats when they differ from the
 month's composite (Salar de Uyuni's shore, the Andes): the old test did too, a little less.
 From it come:
