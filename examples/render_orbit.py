@@ -11,7 +11,7 @@ one planned over the whole sequence (`look.plan_exposure`, from a fast metering 
 frame at `--meter-scale` of the size): smooth, without the lag of a camera that follows it,
 the night darker than the day (`--night-white`), metered on the ground only (an Earth
 camera: the limb's glow and the rising Sun burn out rather than black out the ground) and
-with its brightest 3 % kept below twice the white (`look.sequence_meter`).
+with its brightest 3 % kept below 1.2 times the white (`look.sequence_meter`).
 
 Nothing but the render waits on the GPU's loop: each frame's 8-bit image is copied to the host
 asynchronously and handed to writer threads, which save it (`--images`, JPEG by default, one

@@ -571,7 +571,7 @@ photograph from orbit does, instead of being brought up to the brightness of a d
 exposure is `to_srgb(..., exposure=k)`.
 
 With a target in the image (`alpha`), the night's exposure also closes until the target's 99th
-percentile is at 0.8 of the white (`look.TARGET_LEVEL`, as over space). A satellite in the
+percentile is at 0.48 of the white (`look.TARGET_LEVEL`, as over space). A satellite in the
 Earth's shadow is lit only by the night Earth, yet in a Blender frame over a moonlit night its
 highlights were 9.5 times the city lights' white and it rendered as a white block. Exposed for
 it, its faces keep their colour and the night Earth behind it goes ~3.6 stops darker. The rule
@@ -584,7 +584,11 @@ published JPEG decoded as sRGB): with this exposure no city burns (0 % of the li
 clip; the photograph 0.6 %) and the airglow is a faint line, as in the photograph. The lit
 pixels' median is 0.23 of their 99th percentile against the photograph's 0.07, and they are
 fewer (5 % of the lower image against 23 %): the composite's 2 km blur and its saturation flatten
-the cities, and the curve's toe crushes the faintest. The airglow's brightness against the
+the cities, and the curve's toe crushed the faintest. That comparison was made with the former
+curve (a toe and ACES per channel); the night's white was kept when the toe was removed (see
+Camera look), and the night has not been compared with the photograph again since: in the
+gallery's view of northern Italy at night (06) the moonlit ground and the faint lights come up
+(the median code of the image from 10 to 68), no city burns either way. The airglow's brightness against the
 cities cannot be checked this way: in the photograph a lit pixel is a lamp-lit street at a few
 hundred metres, here an average over 2 km.
 
@@ -639,7 +643,6 @@ reddening, light refracted into the geometric umbra, and a monotonic sunset.
 
 `look.camera_look` divides by an exposure white and the white balance, then applies:
 
-- a soft toe;
 - glare: a bloom, and veiling-glare wings for the Sun;
   - its sources are split by luminance (`look.glare_parts`): the part of a pixel above the
     white is the pixel's own colour scaled by its luminance's excess over 1, and the excess
@@ -651,7 +654,9 @@ reddening, light refracted into the geometric umbra, and a monotonic sunset.
     orange limb; it is now the limb's colour (80, 70, 67). The Sun's disc, white, has the
     same wings as before;
 - 18 % vignetting in the corners;
-- the ACES filmic curve (Narkowicz 2016's fit), then sRGB;
+- the ACES filmic curve (Narkowicz 2016's fit) applied to the luminance with the chromaticity
+  kept (`look.tone`: x · aces(Y)/Y, Y = x · (0.2126, 0.7152, 0.0722), clipped to [0, 1]), then
+  sRGB;
 - 8-bit codes with a fixed triangular dither of ±1 code (`look.dither`: two uniform values
   of a hash of the pixel's index, the same in every frame and in the NumPy, torch and Warp
   looks), faded to nothing within a code of 0 and 255 so that black space and saturated
@@ -661,14 +666,37 @@ reddening, light refracted into the geometric umbra, and a monotonic sunset.
   glare over space (codes 0-15) the runs of one code down a column shorten from 12.7 to
   2.5 px on average: the rings are gone, for noise of at most a code.
 
+**The curve, since 2026-12-19.** Until then a soft toe x² / (x + 0.7) · 1.7 came first and the
+ACES curve was applied to each channel, with the lit median metered to 0.30 of the white.
+Against an ISS photograph of the Nile delta (ISS075-E-150524, the render at its fitted pose)
+the shadows' log-log slope of display against radiance was 2.5–2.9, where the camera's is
+~0.9: the toe crushed the sea, the valley and the desert's shade. Per channel the curve also
+compresses the leading channel of a saturated colour most, so an orange or a blue went toward
+white as it brightened. The curve is now the ACES curve on the luminance with the
+chromaticity kept and no toe (`look.TOE` = 0; `toe` remains an option), and every daytime
+exposure 0.6 times as bright as before. Compared side by side with the photograph that curve
+was accepted (a visual judgement, not a fit).
+
+The 0.6 is put in the levels, not in the curve: every level that sets a lit scene's exposure
+is the former one times 0.6, `MID_GREY` 0.30 → 0.18, `TARGET_LEVEL` 0.8 → 0.48,
+`COLOUR_LEVEL` 1.3 → 0.78 (and the band's threshold `COLOUR_FLOOR` 1 → 0.6),
+`SEQUENCE_LEVEL` and `sequence_meter`'s level 2.0 → 1.2, and `SUN_WHITE` over 0.6. Each rule
+of the automatic exposure (metered, capped, the target's, the twilight's, a sequence's) then
+gives a white 1/0.6 times the former, and the rules meet where they met (a live dawn's
+exposure still only rises). The night's whites (`NIGHT_WHITE`, `SEQUENCE_NIGHT_WHITE`),
+calibrated on a night photograph, and the glare's threshold (the white, `GLARE_KNEE`) are
+unchanged. On the photograph's render the new look and the accepted one (the former automatic
+white times 1/0.6, the curve on the luminance, with the same vignetting) have the same median
+code (136.3), no pixel more than one code apart.
+
 The automatic exposure (`look.earth_white`) works as follows:
 
-- it meters the median of the lit background to mid-grey;
+- it meters the median of the lit background to 0.18 of the white (`look.MID_GREY`);
 - it is capped at 1.45 times a white proportional to the Sun's cosine at the ground, so a
   sunlit overcast stays white;
 - it is spared for a wide band of saturated colour (twilight);
 - at night it never opens beyond the city lights' white (`look.NIGHT_WHITE`), nor beyond the
-  target's 99th percentile at 0.8 of the white.
+  target's 99th percentile at 0.48 of the white.
 
 The white balance is by default "daylight", so sunlit clouds come out neutral white.
 `CameraModel(white_balance="auto")` balances each image instead, as a camera's automatic white
@@ -682,7 +710,7 @@ A video's exposure is planned over the whole sequence from a fast metering pass 
 (metered on the WGS84 ground alone: the limb's glow and a rising Sun do not set it), not
 followed frame after frame: the whites' log2 are smoothed by a centred Gaussian of 2 frames
 (no lag: a camera that follows its metering left dusks black and dawns burnt). The brightest
-3 % of a frame stays below twice its white, so a dusk's lit band keeps the exposure until it
+3 % of a frame stays below 1.2 times its white, so a dusk's lit band keeps the exposure until it
 is small. The night is held at a white of 2e-6 (moonlit clouds below the white, the cities
 seen; darker than a still's night of 9e-7, where the airglow shows). Between day and night the
 exposure follows only part of the darkening: the whites' log2 drop *t* (0 at day, 1 at night)
@@ -698,7 +726,8 @@ ground-only metering of `render_orbit.py`), the image going black or burnt in on
 live metering is instead one continuous function of the ground, of the air seen beyond it
 and of the target:
 
-- the ground's median at mid-grey, with its brightest 3 % below twice the white (as offline);
+- the ground's median at `MID_GREY`, with its brightest 3 % below 1.2 times the white (as
+  offline);
 - by day, a band around the sunlit Earth's exposure for the *mean* Sun cosine over the ground
   seen (not the centre's): at most 1.45 times it (an overcast stays white) and at most
   `open_ev` = 1 EV more open (a dark sea is not lifted to mid-grey, so the day does not
@@ -706,13 +735,13 @@ and of the target:
   still's cap does;
 - the night floor of 2e-6 and the dusk's *t*^1.3, as offline;
 - the brightest 0.5 % of the Earth and its air (the rays through the atmosphere that miss the
-  ground: the limb's glow) below twice the white, up to the top of the day's band at the lowest
+  ground: the limb's glow) below 1.2 times the white, up to the top of the day's band at the lowest
   Sun, a bound that falls to the band's bottom as the band fades in (so by day the band alone
   sets the exposure). Before an orbital dawn the arc of the air lit beyond the limb is already
   as bright as the day while the ground below is night: it closes the exposure step by step as
   it brightens (the night ground fades out behind it, the arc is not burnt), and the ground
   then brightens into that exposure; a dusk is the same backwards;
-- a target brighter than that (its 99th percentile at 0.8 of the white) closes the exposure by
+- a target brighter than that (its 99th percentile at 0.48 of the white) closes the exposure by
   its share of the Earth seen, all the way at a quarter of it or more (or with no Earth seen),
   as a camera's average metering counts it by its area, and only where the band has not faded
   in. A small satellite in front of the Earth then burns for the twilight (about as much as by
