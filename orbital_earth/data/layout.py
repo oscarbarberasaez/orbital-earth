@@ -4,6 +4,7 @@
     <root>/gibs/colormaps/<name>.xml                       colormaps of the cloud retrievals
     <root>/clear/<layer>/<first>_<last>/                   clear-sky composites (data.clear)
     <root>/etopo/etopo2022-30s-surface.npy                 relief (data.terrain)
+    <root>/etopo/etopo2022-30s-ocean.npy                   its ocean (data.terrain)
     <root>/tle/<SATELLITE>.txt                             two-line elements (data.celestrak)
     <root>/mcd43a4/<date>/<px>/                            MODIS NBAR of the day (data.nbar)
 """

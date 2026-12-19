@@ -370,6 +370,25 @@ def terrain_patch(path, lat_max, lon_min, height, width, deg):
     return np.maximum(out, 0.0)
 
 
+def inland_water(terrain, lat_max, lon_min, height, width, deg):
+    """Where water would be inland (bool, the patch grid): off the ocean of the relief's
+    ocean mask (terrain.OCEAN_FILE next to `terrain`, the nearest cell), else, without that
+    mask, above sea level (elevation > 1 m)."""
+    from .terrain import OCEAN_FILE
+
+    ocean_path = Path(terrain).with_name(OCEAN_FILE)
+    if not ocean_path.exists():
+        return terrain_patch(terrain, lat_max, lon_min, height, width, deg) > 1
+    grid = np.load(ocean_path, mmap_mode="r")
+    rows_total, cols_total = grid.shape
+    d = 360.0 / cols_total
+    i = np.clip(((90.0 - lat_max) + (np.arange(height) + 0.5) * deg) // d, 0, rows_total - 1)
+    j = (((lon_min + 180.0) + (np.arange(width) + 0.5) * deg) // d) % cols_total
+    i, j = i.astype(np.int64), j.astype(np.int64)
+    rows = np.asarray(grid[i.min() : i.max() + 1])
+    return rows[(i - i.min())[:, None], j[None, :]] == 0
+
+
 def cloud_columns(top, tau, cloudy, deg, own_tau=None, fill_km=3.0, default_top=2000.0,
                   metres_per_tau=150.0):  # fmt: skip
     """Cloud top and geometric thickness (m) on the patch grid from a cloud retrieval of the
@@ -887,15 +906,18 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
         surface_land = mix * comp + (1 - mix) * surface_land
         del days, sat_c
         if terrain:
-            # inland water (above sea level) is drawn with the clear days' own colour, as land;
-            # the sea stays water (its glint); `lake_dark` keeps lakes darker than it as water
-            z = terrain_patch(terrain, lat_max, lon_min, h, w, deg)
-            inland = water & (z > 1) & comp_ok & (lum_c > o["lake_dark"])
+            # inland water is drawn with the clear days' own colour, as land; the sea stays
+            # water (its glint); `lake_dark` keeps lakes darker than it as water. Inland: not
+            # the ocean of the relief (terrain.ocean_connected), so the lakes below sea level
+            # too (the Dead Sea, the Sea of Galilee, the Caspian); without that mask, above
+            # sea level only
+            inland = water & inland_water(terrain, lat_max, lon_min, h, w, deg)
+            inland &= comp_ok & (lum_c > o["lake_dark"])
             inland = cv2.dilate(inland.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
             water &= ~inland
             water_area[inland] = 0.0
             land = ~water
-            del z, inland
+            del inland
         composite_fraction = float(comp_ok[land][::7].mean()) if land.any() else 0.0
         del lum_c
     rb = cv2.dilate(surface_land, np.ones((3, 3), np.uint8))

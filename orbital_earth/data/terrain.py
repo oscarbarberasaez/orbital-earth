@@ -1,7 +1,9 @@
 """Global elevation for the relief shading of the land: the ETOPO 2022 surface elevation
 (NOAA NCEI, CC0-1.0; 30 arc-seconds, 43200 x 21600, pixel-is-area from 90 N, 180 W) as a
 GeoTIFF, decoded once into an int16 .npy (metres, sea level and below kept) that the patch
-builder reads by memory map.
+builder reads by memory map; and the mask of the ocean (`ocean_connected`): the cells at or
+below sea level joined to the world ocean, which tells the seas from the lakes below sea level
+(the Dead Sea, the Sea of Galilee, the Caspian), whose surface ETOPO gives as negative too.
 
 Source: NOAA National Centers for Environmental Information (2022), ETOPO 2022 15 Arc-Second
 Global Relief Model, doi:10.25921/fd45-gt74 (its 30 arc-second surface tile, ~1.6 GB).
@@ -17,6 +19,7 @@ URL = ("https://www.ngdc.noaa.gov/thredds/fileServer/global/ETOPO2022/30s/30s_su
        "ETOPO_2022_v1_30s_N90W180_surface.tif")  # fmt: skip
 ATTRIBUTION = "NOAA NCEI ETOPO 2022 Global Relief Model, doi:10.25921/fd45-gt74"
 FILE = "etopo2022-30s-surface.npy"
+OCEAN_FILE = "etopo2022-30s-ocean.npy"  # the cells at or below sea level open to the ocean
 
 
 def prepare(tif, output):
@@ -40,3 +43,42 @@ def prepare(tif, output):
             "attribution": ATTRIBUTION}  # fmt: skip
     output.with_suffix(".json").write_text(json.dumps(meta, indent=1) + "\n")
     return meta
+
+
+def ocean_connected(height):
+    """The cells (bool, the grid's shape) at or below sea level joined to the world ocean: the
+    largest 8-connected region of `height` <= 0 (the world ocean, its seas joined by their
+    straits). The basins below sea level that no such path reaches stay out: the Dead Sea
+    (-430 m), the Sea of Galilee (-210 m), the Caspian (-28 m), the Qattara Depression."""
+    from scipy import ndimage
+
+    low = np.asarray(height) <= 0
+    labels, n = ndimage.label(low, structure=np.ones((3, 3), bool))
+    del low
+    if n == 0:
+        return np.zeros(labels.shape, bool)
+    sizes = np.bincount(labels.ravel())
+    sizes[0] = 0
+    return labels == int(np.argmax(sizes))
+
+
+def prepare_ocean(npy):
+    """Write OCEAN_FILE (uint8 0/1, the grid of `npy`) next to the relief `npy` (`prepare`'s)
+    and its .json: `ocean_connected` grown by one cell (~0.9 km), so that the coasts' water
+    pixels of other maps, a little off ETOPO's coastline, stay sea. Returns the share of the
+    cells that are ocean."""
+    import cv2
+
+    npy = Path(npy)
+    height = np.load(npy, mmap_mode="r")
+    ocean = cv2.dilate(ocean_connected(height).view(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    output = npy.with_name(OCEAN_FILE)
+    np.save(output, ocean.view(np.uint8))
+    share = float(ocean.mean())
+    output.with_suffix(".json").write_text(json.dumps(
+        {"source": str(npy), "shape": list(ocean.shape), "deg_per_px": 360.0 / ocean.shape[1],
+         "origin_deg": {"lat": 90.0, "lon": -180.0}, "dtype": "uint8",
+         "meaning": "1: at or below sea level and joined to the world ocean (8-connected), "
+                    "grown by one cell",
+         "ocean_share": share, "attribution": ATTRIBUTION}, indent=1) + "\n")
+    return share

@@ -151,6 +151,11 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   falling smoothly to the sea's. A product without the map (built before) keeps the binary
   test. Clear water's colour is still the deep ocean's reflectance scaled to at most 0.15
   (turbid shallows), now scaled as a whole: a clip per channel at 0.15 changed its hue.
+  Inland water (off the relief's ocean, docs/data.md) is drawn as land, with the clear days'
+  own colour and no glint. Until 2026-12-19 water below sea level counted as sea (the rule
+  was water above 1 m of relief), so the Sea of Galilee, the Dead Sea and the Caspian were
+  drawn as sea where the water mask covered them. They now take the clear days' colour whole;
+  the Dead Sea's glint, which the photographs show in sharp patches (below), is then missing.
 - **The terminator.** Neither the glint nor the ground's light is cut where the Sun crosses the
   geometric horizon (μ0 = 0): there the refracted Sun is still ~0.6° up, and the light
   transmittance T_light, read from the table built along the refracted ray, already carries

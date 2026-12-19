@@ -625,6 +625,43 @@ def test_the_cirrus_halo_decays_with_the_distance_to_the_high_cloud():
         assert halo[0, 0] < 1e-3 and abs(halo[h // 2, w // 2] - 0.06) < 1e-3
 
 
+def test_the_ocean_of_the_relief_leaves_out_the_basins_below_sea_level():
+    from orbital_earth.data.terrain import ocean_connected
+
+    # an ocean (west), a strait one cell wide into a sea, and a basin below sea level behind a
+    # ridge (as the Dead Sea): the ocean and the sea joined, the basin not
+    z = np.full((40, 60), 300, np.int16)
+    z[:, :20] = -2000  # ocean
+    z[10:30, 30:45] = -500  # a sea
+    z[20, 20:30] = -30  # its strait
+    z[5:15, 50:58] = -400  # a basin below sea level, closed
+    ocean = ocean_connected(z)
+    assert ocean[:, :20].all() and ocean[10:30, 30:45].all() and ocean[20, 25]
+    assert not ocean[5:15, 50:58].any() and not ocean[0, 59]
+
+
+def test_inland_water_reads_the_ocean_mask_else_the_elevation(tmp_path):
+    from orbital_earth.data.patch import inland_water
+    from orbital_earth.data.terrain import OCEAN_FILE
+
+    # a 1-degree global grid: an ocean below 0 m everywhere but a lake below sea level at
+    # 30-32 N, 10-12 E (cells 58-59, 190-191) and land at 300 m east of 12 E
+    z = np.full((180, 360), -100, np.int16)
+    z[50:70, 192:200] = 300
+    z[58:60, 190:192] = -200
+    np.save(tmp_path / "relief.npy", z)
+    # without a mask: only above sea level is inland (the lake below it stays sea)
+    no_mask = inland_water(tmp_path / "relief.npy", 32.0, 10.0, 8, 12, 0.5)
+    assert not no_mask[:4, :4].any() and no_mask[:, 4:].any()
+    ocean = np.ones_like(z, np.uint8)
+    ocean[50:70, 192:200] = 0
+    ocean[58:60, 190:192] = 0
+    np.save(tmp_path / OCEAN_FILE, ocean)
+    inland = inland_water(tmp_path / "relief.npy", 32.0, 10.0, 8, 12, 0.5)
+    assert inland[:4, :4].all()  # the lake (rows 30-32 N, columns 10-12 E)
+    assert inland[:, 4:].all() and not inland[4:, :4].any()
+
+
 def test_the_land_cloud_test_keeps_grey_excess_and_drops_coloured_and_haze():
     from orbital_earth.data.patch import DEFAULTS, land_cloud_weight, land_haze
 

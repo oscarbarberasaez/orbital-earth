@@ -38,6 +38,7 @@ them. BibTeX entries for these products (and for the methods of `model.md`) are 
     <root>/gibs/colormaps/<name>.xml                           colormaps of the cloud retrievals
     <root>/clear/<layer>/<first>_<last>/                        clear-sky composite
     <root>/etopo/etopo2022-30s-surface.npy                      relief (decoded)
+    <root>/etopo/etopo2022-30s-ocean.npy                        its ocean (seas against lakes)
     <root>/tle/<SATELLITE>.txt                                  two-line elements
     <root>/geosfp/aer-<YYYYMMDD_HHMM>.npz                       GEOS-FP aerosol, one 3-hourly mean
     <root>/mcd43a4/<date>/<px>/hHHvVV.npz                       MODIS NBAR of the date, one overview
@@ -159,7 +160,11 @@ The clear surface they write is:
 With the clear surface they write each texel's shares of open water and of ice and snow
 (fractions.png in a global product, R and G in 1/255; `fractions`, two channels, in a tiled
 product's blocks): the water's, the Blue Marble's water mask at its own ~490 m averaged over
-the texel, times one less the sea ice's concentration, none on inland water drawn as land;
+the texel, times one less the sea ice's concentration, none on inland water drawn as land
+(water off the relief's ocean: `terrain` also writes etopo2022-30s-ocean.npy, the cells at or
+below sea level joined to the world ocean, grown by one cell; the lakes below sea level, the
+Dead Sea, the Sea of Galilee, the Caspian, are inland too, where until 2026-12-19 only water
+above 1 m was; without that file the builders keep the earlier rule);
 the ice's, the land ice's on the rest and the sea ice's concentration on the water. The
 renderer weights the glint by the first (docs/model.md, Coasts and lakes); a product without
 them falls back to the texel's colour.

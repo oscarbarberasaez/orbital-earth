@@ -156,6 +156,7 @@ def cmd_terrain(a):
     root = Path(a.data).expanduser()
     tif = Path(a.tif) if a.tif else root / "etopo" / Path(terrain.URL).name
     print(json.dumps(terrain.prepare(tif, root / "etopo" / terrain.FILE)["shape"]))
+    print(json.dumps({"ocean_share": terrain.prepare_ocean(root / "etopo" / terrain.FILE)}))
 
 
 def _inputs(a):
