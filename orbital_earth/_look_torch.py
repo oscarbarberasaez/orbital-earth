@@ -195,8 +195,12 @@ def _box(x):
     return y0, y1 + 1, x0, x1 + 1
 
 
-def _aces(x):
-    return torch.clamp(x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14), 0, 1)
+def _tone(x):
+    """look.tone: the ACES curve on the luminance, the chromaticity kept, clipped to [0, 1]."""
+    luma = [float(c) for c in L.LUMA]
+    y = x[..., 0] * luma[0] + x[..., 1] * luma[1] + x[..., 2] * luma[2]
+    a = torch.clamp(y * (2.51 * y + 0.03) / (y * (2.43 * y + 0.59) + 0.14), 0, 1)
+    return torch.clamp(x * (a / torch.clamp(y, min=1e-9))[..., None], 0, 1)
 
 
 def _encode(y, d=None):
@@ -277,13 +281,13 @@ def _wing_source(rad, iy, ix, p, toe):
 @fused
 def _finish(rad, glare, vignette, p, toe, d):
     x = _exposed(rad, p, toe) + glare.permute(1, 2, 0)
-    return _encode(_aces(x * vignette[..., None]), d)
+    return _encode(_tone(x * vignette[..., None]), d)
 
 
 @fused
 def _finish_wide(rad, glare, wide, vignette, p, toe, d):
     x = _exposed(rad, p, toe) + glare.permute(1, 2, 0) + wide.permute(1, 2, 0)
-    return _encode(_aces(x * vignette[..., None]), d)
+    return _encode(_tone(x * vignette[..., None]), d)
 
 
 @functools.lru_cache(maxsize=8)
@@ -410,7 +414,7 @@ def _coloured(rgb, gains, background):
     r, g, b = rgb[:, 0] * gains[0], rgb[:, 1] * gains[1], rgb[:, 2] * gains[2]
     high = torch.maximum(torch.maximum(r, g), b)
     low = torch.minimum(torch.minimum(r, g), b)
-    coloured = (high > 1.0) & (high < L.GLARE_KNEE) & (high > L.COLOUR_RATIO * low)
+    coloured = (high > L.COLOUR_FLOOR) & (high < L.GLARE_KNEE) & (high > L.COLOUR_RATIO * low)
     return (coloured & background).sum()
 
 
@@ -448,7 +452,8 @@ def meter(radiance, alpha=None, mode="average", balance=L.WHITE_BALANCE):
     fl = _fast_look(rgb.device)
     if fl is not None:
         gains_np = np.float32(balance) / np.float32(white)
-        coloured = fl.coloured_count(rgb, gains_np, background, L.GLARE_KNEE, L.COLOUR_RATIO)
+        coloured = fl.coloured_count(rgb, gains_np, background, L.GLARE_KNEE, L.COLOUR_RATIO,
+                                     L.COLOUR_FLOOR)  # fmt: skip
     else:
         gains = torch.tensor(np.float32(balance) / np.float32(white), device=rgb.device)
         coloured = int(_coloured(rgb, gains, background if background is not None else
@@ -489,7 +494,8 @@ def _meter_by_selection(rgb, luminance, background, mode, balance):
 def _spare_colour(rgb, white, balance=L.WHITE_BALANCE):
     x = rgb * (torch.tensor(balance, dtype=torch.float32, device=rgb.device) / white)
     high = x.max(dim=1).values
-    coloured = (high > 1.0) & (high < L.GLARE_KNEE) & (high > L.COLOUR_RATIO * x.min(dim=1).values)
+    coloured = ((high > L.COLOUR_FLOOR) & (high < L.GLARE_KNEE)
+                & (high > L.COLOUR_RATIO * x.min(dim=1).values))  # fmt: skip
     if float(coloured.float().mean()) < L.COLOUR_AREA:
         return white
     return white * max(1.0, _quantile(high[coloured], 0.995) / L.COLOUR_LEVEL)

@@ -1,9 +1,15 @@
 """Camera look: linear radiance to 8-bit sRGB as a camera would show it, and its exposure.
 
-- `camera_look`: after dividing by the white and the white balance, a soft toe, glare of the
-  brightest parts (a bloom up to `GLARE_KNEE` times the white, a lens's veiling glare beyond:
-  the solar disc; both split by luminance, so the glare keeps its source's colour), slight
-  vignetting, the ACES filmic curve (Narkowicz 2016 fit), and a dither of the 8-bit codes.
+- `camera_look`: after dividing by the white and the white balance, glare of the brightest
+  parts (a bloom up to `GLARE_KNEE` times the white, a lens's veiling glare beyond: the solar
+  disc; both split by luminance, so the glare keeps its source's colour), slight vignetting,
+  the ACES filmic curve (Narkowicz 2016 fit) applied to the luminance with the chromaticity
+  kept (`tone`), and a dither of the 8-bit codes. No toe by default (`TOE` = 0; the
+  parameter remains): against an ISS photograph of the Nile (ISS075-E-150524) the toe made
+  the shadows' log-log slope 2.5-2.9 where the camera's is ~0.9, and ACES per channel bent
+  saturated colours toward white. The curve on the luminance, with every daytime exposure
+  level 0.6 times the former (`MID_GREY` 0.30 -> 0.18, see `SUN_WHITE`), was accepted side by
+  side with the photograph (docs/model.md, Camera look).
 - `meter`: the white of one image from its content. "average": the median luminance of the lit
   background goes to `MID_GREY` before the curve, letting the brightest clouds clip, as in
   astronaut photographs; with almost no lit background (the Earth out of the field), the
@@ -35,13 +41,22 @@ import numpy as np
 from .radiometry import CameraModel
 
 LUMA = np.array([0.2126, 0.7152, 0.0722], np.float32)
-MID_GREY = 0.30  # the lit background's median before the toe
-TOE = 0.70  # toe x' = x^2 / (x + t) (1 + t)
+# the lit background's median before the curve. 0.30 under the former curve (a toe of 0.70 and
+# ACES per channel), 0.18 = 0.30 x 0.6 with the curve on the luminance and no toe: the mid-tones
+# 0.6 times as bright, as fitted to ISS075-E-150524 (docs/model.md, Camera look)
+MID_GREY = 0.18
+TOE = 0.0  # no toe by default; a toe t > 0 is x' = x^2 / (x + t) (1 + t) (the former 0.70)
 # daylight white balance of the default camera model (the inverse of the Sun's colour in the
 # camera channels, normalised to green): clouds stay neutral white
 WHITE_BALANCE = CameraModel().balance  # (0.879, 1, 1.070)
-# the white of the sunlit-Earth exposure per unit Sun cosine, per unit luminance of k_rgb
-SUN_WHITE = 0.755379696891971
+# the white of the sunlit-Earth exposure per unit Sun cosine, per unit luminance of k_rgb: the
+# former curve's 0.755379696891971 over 0.6. Every level that sets a lit scene's exposure is
+# the former one times 0.6 (MID_GREY, TARGET_LEVEL, COLOUR_LEVEL, COLOUR_FLOOR, SEQUENCE_LEVEL;
+# SUN_WHITE over 0.6), so that every rule of the automatic exposure (metered, capped, the
+# target's, the twilight's, a sequence's) exposes a day 0.6 times as bright as before and its
+# rules meet where they met. The night's whites (NIGHT_WHITE, SEQUENCE_NIGHT_WHITE) and the
+# glare's threshold (the white, GLARE_KNEE) are unchanged
+SUN_WHITE = 0.755379696891971 / 0.6
 MIN_SUN_COSINE = 0.15  # below it (dawn, dusk) the exposure stops following the light
 METER_CAP = 1.45  # the metering may close the exposure no further than this times sun_white
 CAP_COSINE = (0.10, 0.18)  # the cap fades in between these Sun cosines (~6-10 deg)
@@ -51,12 +66,15 @@ CAP_COSINE = (0.10, 0.18)  # the cap fades in between these Sun cosines (~6-10 d
 # the knee keep its colour, as a lens's glare (a linear spread of the image) does
 GLARE_KNEE = 10.0
 GLARE_WINGS = ((2.0, 1e-4), (6.0, 5e-5), (20.0, 3e-5), (60.0, 1.5e-5), (180.0, 5e-6))
-# twilight: when at least COLOUR_AREA of the background is above the white with one channel
-# over COLOUR_RATIO times another, its 99.5th percentile goes to COLOUR_LEVEL
+# twilight: when at least COLOUR_AREA of the background is above COLOUR_FLOOR times the white
+# with one channel over COLOUR_RATIO times another, its 99.5th percentile goes to COLOUR_LEVEL
+# (the former 1.0 and 1.3 times 0.6, see SUN_WHITE)
 COLOUR_RATIO = 4.0
 COLOUR_AREA = 0.01
-COLOUR_LEVEL = 1.3
-TARGET_LEVEL = 0.8  # the target's highlights before the curve when there is no background
+COLOUR_FLOOR = 0.6
+COLOUR_LEVEL = 0.78
+# the target's highlights before the curve when there is no background (0.8 x 0.6)
+TARGET_LEVEL = 0.48
 # the night's white per unit luminance of k_rgb: the city lights at the Black Marble's
 # saturation (render.NIGHT_LIGHTS_RADIANCE, ~12 nW cm-2 sr-1), as a night photograph from
 # orbit exposes for the cities (against an ISS photograph of Europe at night: no city burnt,
@@ -70,6 +88,15 @@ MIN_TARGET_PX = 20
 def aces(x):
     """ACES filmic curve (Narkowicz 2016 fit)."""
     return np.clip(x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14), 0, 1)
+
+
+def tone(x):
+    """The display's linear values of an exposed image x (H, W, 3): the ACES curve applied to
+    the luminance Y = x . LUMA with the chromaticity kept, x aces(Y) / Y, clipped to [0, 1].
+    Per channel the curve bent a saturated colour toward white (the channel that leads is
+    compressed most) and a colour's hue with its brightness."""
+    y = (np.asarray(x, np.float32) @ LUMA)[..., None]
+    return np.clip(x * (aces(y) / np.maximum(y, 1e-9)), 0, 1)
 
 
 def glare_parts(x):
@@ -204,9 +231,10 @@ def _torch(x):
 
 
 def camera_look(radiance, white, exposure=1.0, toe=TOE, balance=WHITE_BALANCE, blur=0.0):
-    """Linear radiance (H, W, 3) -> 8-bit sRGB (H, W, 3) with a toe, glare, vignetting and an
-    ACES curve. `blur`: Gaussian sigma (px) of the optics, applied before the curve. A tensor
-    is processed on its device (and a uint8 tensor returned)."""
+    """Linear radiance (H, W, 3) -> 8-bit sRGB (H, W, 3) with glare, vignetting and the ACES
+    curve on the luminance (`tone`); a toe first if `toe` > 0 (none by default). `blur`:
+    Gaussian sigma (px) of the optics, applied before the curve. A tensor is processed on its
+    device (and a uint8 tensor returned)."""
     if (t := _torch(radiance)) is not None:
         return t.camera_look(radiance, white, exposure, toe, balance, blur)
     x = np.asarray(radiance, np.float32) / white * exposure * np.asarray(balance, np.float32)
@@ -230,7 +258,7 @@ def camera_look(radiance, white, exposure=1.0, toe=TOE, balance=WHITE_BALANCE, b
     yy, xx = np.mgrid[0:h, 0:w]
     r2 = ((xx - w / 2) ** 2 + (yy - h / 2) ** 2) / ((w / 2) ** 2 + (h / 2) ** 2)
     x = x * (1 - 0.18 * r2)[..., None]
-    y = aces(x)
+    y = tone(x)
     srgb = np.where(y <= 0.0031308, 12.92 * y, 1.055 * np.power(y, 1 / 2.4) - 0.055)
     return quantise(srgb, dither(h, w))
 
@@ -347,7 +375,8 @@ def _spare_colour(rgb, white, balance=WHITE_BALANCE):
     x = rgb * (np.asarray(balance, np.float32) / white)
     high = x.max(axis=1)
     # light sources (above GLARE_KNEE: a reddened solar disc) are not scene colour
-    coloured = (high > 1.0) & (high < GLARE_KNEE) & (high > COLOUR_RATIO * x.min(axis=1))
+    coloured = ((high > COLOUR_FLOOR) & (high < GLARE_KNEE)
+                & (high > COLOUR_RATIO * x.min(axis=1)))  # fmt: skip
     if coloured.mean() < COLOUR_AREA:
         return white
     return white * max(1.0, float(np.percentile(high[coloured], 99.5)) / COLOUR_LEVEL)
@@ -357,10 +386,10 @@ SEQUENCE_NIGHT_WHITE = 2e-6  # a sequence's night: moonlit clouds below the whit
 SEQUENCE_DUSK = 1.3  # a sequence's twilight follows only part of its darkening (plan_exposure)
 
 
-def sequence_meter(radiance, white, percentile=97.0, level=2.0):
+def sequence_meter(radiance, white, percentile=97.0, level=1.2):
     """The white of a sequence's frame: `white` (the image's automatic one, e.g. metered on the
     ground alone) raised so that the `percentile` of the luminance stays below `level` times
-    it. Across a dusk the lit part of a high-contrast view then keeps the exposure until it
+    it (2.0 x 0.6, see SUN_WHITE). Across a dusk the lit part of a high-contrast view then keeps the exposure until it
     shrinks below (100 - percentile) % of the image, and a dawn's sunlit band takes it over
     only once it is that large: both continuous, the median alone burns or blackens them."""
     if (t := _torch(radiance)) is not None:
@@ -414,7 +443,7 @@ def plan_exposure(metered, sigma=2.0, night_white=SEQUENCE_NIGHT_WHITE, dusk=SEQ
 
 # a sequence exposed live, frame after frame (sequence_white, follow_exposure)
 SEQUENCE_OPEN = 1.0  # by day the exposure opens at most this many EV beyond the sunlit Earth's
-SEQUENCE_LEVEL = 2.0  # the brightest parts (of the ground, of the Earth and its air) below this
+SEQUENCE_LEVEL = 1.2  # the brightest parts (of the ground, of the Earth and its air) below this
 SEQUENCE_HIGHLIGHT = 99.5  # times the white: the ground's 97th percentile, and this one of both
 SEQUENCE_TARGET_SHARE = 0.25  # a target covering this share of the Earth seen sets the exposure
 SEQUENCE_LAG_STEPS = 6.0  # the exposure's time constant is never shorter than these steps

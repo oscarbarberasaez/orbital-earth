@@ -6,6 +6,7 @@ import pytest
 
 from orbital_earth.look import (
     COLOUR_AREA,
+    COLOUR_FLOOR,
     COLOUR_LEVEL,
     COLOUR_RATIO,
     GLARE_KNEE,
@@ -195,8 +196,8 @@ def test_the_dither_keeps_a_smooth_gradient_without_steps_and_black_and_white_ex
 
 
 def test_metering_spares_a_wide_saturated_band_but_not_bright_white_clouds():
-    # an orange twilight layer at 3x the median-metered white over a quarter of the frame is
-    # brought to 1.3x; the same area of white cloud at 3x keeps the median metering
+    # an orange twilight layer far above the median-metered white over a quarter of the frame
+    # is brought to COLOUR_LEVEL; the same area of white cloud at 3x keeps the median metering
     base = scene(0.05, size=80)
     orange = base.copy()
     orange[20:40] = (0.6, 0.15, 0.02)
@@ -206,7 +207,7 @@ def test_metering_spares_a_wide_saturated_band_but_not_bright_white_clouds():
     assert plain == pytest.approx(float(np.median(cloud[20:].reshape(-1, 3) @ LUMA)) / MID_GREY)
     spared = meter(orange)
     x = orange[20:40].reshape(-1, 3)[0] * np.asarray(WHITE_BALANCE) / spared
-    assert x.max() == pytest.approx(1.3, rel=1e-3)
+    assert x.max() == pytest.approx(COLOUR_LEVEL, rel=1e-3)
 
 
 def test_a_reddened_solar_disc_in_the_frame_does_not_close_the_exposure():
@@ -290,6 +291,48 @@ def test_the_look_on_tensors_matches_numpy():
     assert np.abs(c.astype(int) - d.astype(int)).max() <= 1
 
 
+def test_the_tone_curve_is_aces_on_the_luminance_alike_in_numpy_torch_and_warp(monkeypatch):
+    # the default look: no toe, the ACES curve on the luminance with the chromaticity kept
+    # (look.tone), the same 8-bit image in NumPy, torch (CPU, and CUDA if there is one) and the
+    # Warp kernels (on Warp's CPU backend; on CUDA if there is one); a synthetic radiance of
+    # grey ramps, saturated colours below and above the white, and a solar disc (the wings)
+    import importlib.util
+
+    import torch
+
+    from orbital_earth import _look_torch, look
+
+    assert look.TOE == 0.0 and look.MID_GREY == 0.18
+    x = np.array([[0.02, 0.08, 0.3], [0.6, 0.3, 0.05], [3.0, 1.5, 0.2]], np.float32)
+    y = x @ LUMA
+    t = look.tone(x)
+    assert np.allclose(t[:2] / t[:2, 1:2], x[:2] / x[:2, 1:2], rtol=1e-5)  # the colour kept
+    assert np.allclose(t[:2] @ LUMA, look.aces(y[:2]), rtol=1e-5)  # ACES of the luminance
+    assert t[2, 0] == 1.0 and t[2, 1] < 1.0  # a channel past 1 clipped, the others not
+    h, w = 90, 160
+    yy, xx = np.mgrid[0:h, 0:w]
+    rad = np.repeat(np.linspace(0.0, 3.0, w, dtype=np.float32)[None, :, None], 3, 2)
+    rad = np.repeat(rad, h, 0) * 0.3
+    rad[30:50] *= np.array([1.0, 0.35, 0.08], np.float32)  # orange, from black past the white
+    rad[60:75] *= np.array([0.15, 0.4, 1.0], np.float32)  # blue
+    rad[(yy - 80) ** 2 + (xx - 140) ** 2 <= 9] = 1e4  # a solar disc
+    white = 0.3
+    ref = look.camera_look(rad, white).astype(int)
+    devices = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+    for device in devices:
+        for fast in (False, True):
+            if fast and importlib.util.find_spec("warp") is None:
+                continue
+            from orbital_earth.fast import look as fast_look
+
+            monkeypatch.setattr(_look_torch, "_fast_look",
+                                lambda dev, f=fast: fast_look if f else None)  # fmt: skip
+            out = look.camera_look(torch.from_numpy(rad).to(device), white).cpu().numpy()
+            d = np.abs(out.astype(int) - ref)
+            assert d.max() <= 1, (device, fast)
+            assert (d > 0).mean() <= 4e-3, (device, fast)
+
+
 def test_a_sequence_exposure_is_planned_without_lag():
     from orbital_earth import look
 
@@ -309,11 +352,11 @@ def test_a_sequence_exposure_is_planned_without_lag():
     assert all(a >= b for a, b in zip(dusk[:-1], dusk[1:], strict=True))
     assert all(d >= w * (1 - 1e-9) for d, w in zip(dusk, whites, strict=True))
     assert dusk[50] > 2 * whites[50]  # mid-step: a higher white, a darker frame
-    # the brightest 3 % kept below twice the white
+    # the brightest 3 % kept below SEQUENCE_LEVEL (1.2) times the white
     rad = np.zeros((10, 10, 3), np.float32)
     rad[:, :] = 0.1
     rad[0, :5] = 2.0  # 5 % bright
-    assert look.sequence_meter(rad, 0.3) == pytest.approx(1.0, rel=1e-3)
+    assert look.sequence_meter(rad, 0.3) == pytest.approx(2.0 / look.SEQUENCE_LEVEL, rel=1e-3)
     assert look.sequence_meter(rad[1:], 0.3) == pytest.approx(0.3)  # no bright part left
 
 
@@ -508,7 +551,10 @@ def _old_camera_look(radiance, white, exposure=1.0, toe=TOE, balance=WHITE_BALAN
     xx = torch.arange(w, dtype=torch.float32, device=x.device)[None, :]
     r2 = ((xx - w / 2) ** 2 + (yy - h / 2) ** 2) / ((w / 2) ** 2 + (h / 2) ** 2)
     x = x * (1 - 0.18 * r2)[..., None]
-    y = torch.clamp(x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14), 0, 1)
+    # the ACES curve on the luminance, the chromaticity kept (look.tone)
+    lum = x @ torch.tensor(LUMA, dtype=torch.float32, device=x.device)
+    a = torch.clamp(lum * (2.51 * lum + 0.03) / (lum * (2.43 * lum + 0.59) + 0.14), 0, 1)
+    y = torch.clamp(x * (a / torch.clamp(lum, min=1e-9))[..., None], 0, 1)
     srgb = torch.where(y <= 0.0031308, 12.92 * y, 1.055 * torch.pow(y, 1 / 2.4) - 0.055)
     # look.quantise with look.dither
     d = torch.from_numpy(dither(h, w)).to(x.device)
@@ -539,7 +585,8 @@ def _old_meter(radiance, alpha=None, balance=WHITE_BALANCE):
     rgb = rgb if mask is None else rgb[~mask]
     x = rgb * (torch.tensor(balance, dtype=torch.float32, device=rgb.device) / white)
     high = x.max(dim=1).values
-    coloured = (high > 1.0) & (high < GLARE_KNEE) & (high > COLOUR_RATIO * x.min(dim=1).values)
+    coloured = ((high > COLOUR_FLOOR) & (high < GLARE_KNEE)
+                & (high > COLOUR_RATIO * x.min(dim=1).values))  # fmt: skip
     if float(coloured.float().mean()) < COLOUR_AREA:
         return white
     return white * max(1.0, _old_quantile(high[coloured], 0.995) / COLOUR_LEVEL)
@@ -605,7 +652,7 @@ def test_the_fast_tensor_look_matches_its_first_implementation(device, monkeypat
             # the solar disc also under a night's exposure: 1e10 times the white
             whites = {"night": (2e-7,), "sun": (0.05, 1e-5)}.get(name, (0.05,))
             for white in whites:
-                for kw in ({}, {"blur": 1.5}, {"toe": 0.0, "exposure": 2.0},
+                for kw in ({}, {"blur": 1.5}, {"toe": 0.7, "exposure": 2.0},
                            {"balance": (0.9, 1.0, 1.2)}):  # fmt: skip
                     a = _old_camera_look(rad, white, **kw)
                     b = _look_torch.camera_look(rad, white, **kw)

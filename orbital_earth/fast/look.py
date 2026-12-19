@@ -26,9 +26,19 @@ def _exposed_rgb(v: wp.vec3, p: wp.array(dtype=wp.float32), use_toe: int) -> wp.
 
 
 @wp.func
-def _aces_u8(v: float, d: float) -> wp.uint8:
-    """ACES, sRGB and look.quantise's dithered 8-bit code (d: the pixel's dither)."""
-    y = wp.clamp(v * (2.51 * v + 0.03) / (v * (2.43 * v + 0.59) + 0.14), 0.0, 1.0)
+def _tone(x: wp.vec3) -> wp.vec3:
+    """look.tone: the ACES curve on the luminance, the chromaticity kept (not yet clipped:
+    _srgb_u8 clips each channel to [0, 1])."""
+    y = 0.2126 * x[0] + 0.7152 * x[1] + 0.0722 * x[2]
+    a = wp.clamp(y * (2.51 * y + 0.03) / (y * (2.43 * y + 0.59) + 0.14), 0.0, 1.0)
+    return x * (a / wp.max(y, 1.0e-9))
+
+
+@wp.func
+def _srgb_u8(v: float, d: float) -> wp.uint8:
+    """A linear display value clipped to [0, 1], sRGB and look.quantise's dithered 8-bit code
+    (d: the pixel's dither)."""
+    y = wp.clamp(v, 0.0, 1.0)
     if y <= 0.0031308:
         srgb = 12.92 * y
     else:
@@ -100,16 +110,18 @@ def _wing_source_k(rad: wp.array2d(dtype=wp.vec3), iy: wp.array(dtype=wp.int64),
 def _finish_k(rad: wp.array2d(dtype=wp.vec3), glare: wp.array3d(dtype=wp.float32),
               vignette: wp.array2d(dtype=wp.float32), p: wp.array(dtype=wp.float32), use_toe: int,
               pad: int, out_srgb: wp.array3d(dtype=wp.uint8)):  # fmt: skip
-    """Fused expose + add padded CHW glare + vignette + ACES + sRGB uint8."""
+    """Fused expose + add padded CHW glare + vignette + ACES on the luminance + sRGB uint8."""
     r, c = wp.tid()
     e = _exposed_rgb(rad[r, c], p, use_toe)
     v = vignette[r, c]
     pr = pad + r
     pc = pad + c
     d = _dither(r, c, rad.shape[1])
-    out_srgb[r, c, 0] = _aces_u8((e[0] + glare[0, pr, pc]) * v, d)
-    out_srgb[r, c, 1] = _aces_u8((e[1] + glare[1, pr, pc]) * v, d)
-    out_srgb[r, c, 2] = _aces_u8((e[2] + glare[2, pr, pc]) * v, d)
+    t = _tone(wp.vec3((e[0] + glare[0, pr, pc]) * v, (e[1] + glare[1, pr, pc]) * v,
+                      (e[2] + glare[2, pr, pc]) * v))  # fmt: skip
+    out_srgb[r, c, 0] = _srgb_u8(t[0], d)
+    out_srgb[r, c, 1] = _srgb_u8(t[1], d)
+    out_srgb[r, c, 2] = _srgb_u8(t[2], d)
 
 
 @wp.kernel
@@ -117,23 +129,27 @@ def _finish_wide_k(rad: wp.array2d(dtype=wp.vec3), glare: wp.array3d(dtype=wp.fl
                    wide: wp.array3d(dtype=wp.float32), vignette: wp.array2d(dtype=wp.float32),
                    p: wp.array(dtype=wp.float32), use_toe: int, pad: int,
                    out_srgb: wp.array3d(dtype=wp.uint8)):  # fmt: skip
-    """Fused expose + add padded CHW glare + wide wings + vignette + ACES + sRGB uint8."""
+    """Fused expose + add padded CHW glare + wide wings + vignette + ACES on the luminance +
+    sRGB uint8."""
     r, c = wp.tid()
     e = _exposed_rgb(rad[r, c], p, use_toe)
     v = vignette[r, c]
     pr = pad + r
     pc = pad + c
     d = _dither(r, c, rad.shape[1])
-    out_srgb[r, c, 0] = _aces_u8((e[0] + glare[0, pr, pc] + wide[0, r, c]) * v, d)
-    out_srgb[r, c, 1] = _aces_u8((e[1] + glare[1, pr, pc] + wide[1, r, c]) * v, d)
-    out_srgb[r, c, 2] = _aces_u8((e[2] + glare[2, pr, pc] + wide[2, r, c]) * v, d)
+    t = _tone(wp.vec3((e[0] + glare[0, pr, pc] + wide[0, r, c]) * v,
+                      (e[1] + glare[1, pr, pc] + wide[1, r, c]) * v,
+                      (e[2] + glare[2, pr, pc] + wide[2, r, c]) * v))  # fmt: skip
+    out_srgb[r, c, 0] = _srgb_u8(t[0], d)
+    out_srgb[r, c, 1] = _srgb_u8(t[1], d)
+    out_srgb[r, c, 2] = _srgb_u8(t[2], d)
 
 
 @wp.kernel
 def _coloured_k(rgb: wp.array(dtype=wp.vec3), g0: float, g1: float, g2: float, glare_knee: float,
-                ratio: float, has_bg: int, bg: wp.array(dtype=wp.uint8),
+                ratio: float, floor: float, has_bg: int, bg: wp.array(dtype=wp.uint8),
                 count: wp.array(dtype=wp.int32)):  # fmt: skip
-    """Count saturated background pixels above white (for meter)."""
+    """Count saturated background pixels above `floor` times the white (for meter)."""
     i = wp.tid()
     if has_bg != 0 and bg[i] == wp.uint8(0):
         return
@@ -143,7 +159,7 @@ def _coloured_k(rgb: wp.array(dtype=wp.vec3), g0: float, g1: float, g2: float, g
     b = v[2] * g2
     hi = wp.max(wp.max(r, g), b)
     lo = wp.min(wp.min(r, g), b)
-    if hi > 1.0 and hi < glare_knee and hi > ratio * lo:
+    if hi > floor and hi < glare_knee and hi > ratio * lo:
         wp.atomic_add(count, 0, 1)
 
 
@@ -268,7 +284,7 @@ def finish_wide(rad, glare_padded, wide, vignette, p, toe, pad):
     return out
 
 
-def coloured_count(rgb, gains, background, glare_knee, ratio):
+def coloured_count(rgb, gains, background, glare_knee, ratio, floor):
     _warp()
     dev = rgb.device
     rgb32 = rgb.to(torch.float32).contiguous()
@@ -288,7 +304,7 @@ def coloured_count(rgb, gains, background, glare_knee, ratio):
         dim=n,
         inputs=[
             wp.from_torch(rgb32, dtype=wp.vec3),
-            g0, g1, g2, float(glare_knee), float(ratio),
+            g0, g1, g2, float(glare_knee), float(ratio), float(floor),
             has_bg, wp.from_torch(bg_u8), wp.from_torch(cnt),
         ],
         device=wp.device_from_torch(dev),
