@@ -487,3 +487,33 @@ def test_the_compiled_airglow_and_march_in_any_order():
     sun = torch.tensor([0.0, 0.6, 0.8], dtype=torch.float64, device="cuda")
     light, trans = atm.march(o, rays, end, sun)
     assert torch.isfinite(light).all() and torch.isfinite(trans).all()
+
+
+def test_the_ground_and_the_glint_fade_with_the_refracted_sun_not_at_the_geometric_horizon():
+    """No cut at the geometric terminator (mu0 = 0): the light on the ground and the glint are
+    continuous there, because the refracted solar disc still shines, and fade to nothing as the
+    light transmittance takes away the disc's visible share (~0.8 deg below the horizon)."""
+    atm = Atmosphere({"multiple_scattering": False}, CPU)
+    point = torch.tensor([R0, 0.0, 0.0], dtype=torch.float64)  # the equator at 0 E: up is +x
+    view_elev = math.radians(5.0)  # the camera low in the west, 600 km away, sees the mirror
+    out = torch.tensor([math.sin(view_elev), -math.cos(view_elev), 0.0], dtype=torch.float64)
+    origin = point + 600e3 * out
+    ray = -out[None]
+    albedo = torch.tensor([[0.01, 0.02, 0.05], [0.2, 0.2, 0.2]])  # water, land
+    turn = torch.eye(3, dtype=torch.float64)
+
+    def light(elev_deg):
+        e = math.radians(elev_deg)
+        sun = torch.tensor([math.sin(e), math.cos(e), 0.0], dtype=torch.float64)  # in the east
+        out = atm.surface(albedo, ray.expand(2, 3).contiguous(), torch.tensor([True, True]),
+                          torch.full((2,), 600e3, dtype=torch.float64), origin, sun,
+                          (1.0, 1.0, 1.0), turn)  # fmt: skip
+        return out.sum(dim=1)  # water (glint), land
+
+    above, below = light(0.01), light(-0.01)
+    assert float(above[0]) > 0
+    assert torch.allclose(above, below, rtol=0.05, atol=1e-4)  # the glint was 0 just below
+    steps = torch.stack([light(e) for e in (0.3, 0.0, -0.3, -0.6, -0.9)])
+    assert torch.all(steps[1:, 0] <= steps[:-1, 0] * 1.0001)  # the glint fades monotonically
+    assert float(light(-1.2)[0]) == 0.0 and float(light(-1.2)[1]) == 0.0  # the disc has set
+    assert float(light(-0.3)[0]) > 0  # the refracted Sun still lights the sea

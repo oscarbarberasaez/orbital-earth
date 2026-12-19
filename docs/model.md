@@ -118,6 +118,20 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   local wind: at 4 m/s instead of 7 its lobe is ~20 % narrower, and the tail an oblique view
   sees 30° from the mirror direction (facets tilted 15°) is half as bright, 40° away ~5 times
   fainter.
+- **The terminator.** Neither the glint nor the ground's light is cut where the Sun crosses the
+  geometric horizon (μ0 = 0): there the refracted Sun is still ~0.6° up, and the light
+  transmittance T_light, read from the table built along the refracted ray, already carries
+  the visible share of its disc (a linear ramp of its elevation over its diameter), which takes
+  them to zero continuously ~0.85° below the geometric horizon at sea level. The ground keeps
+  the geometric cosine max(μ0, 0), continuous at 0, so it fades a little early (in the last
+  ~0.6° of a Sun that lights it at μ0 < 0.01); a relief slope facing the Sun is lit past the
+  geometric terminator. The glint's facet geometry takes the geometric Sun (the refraction
+  shifts the mirror direction by < 1°, against a slope distribution ~12° wide). Until
+  2026-12-19 the glint was set to 0 at μ0 ≤ 0 and the ground's albedo too: the glint of a
+  sunset view ended in a straight edge, in the sunset view 04 of the gallery from 202 to 89 in
+  sRGB red between rows 620 and 621 (column 1040); now 174 to 164, and the glint fades over
+  ~95 km of sea beyond the old edge (`tests/test_atmosphere.py`: continuous across μ0 = 0,
+  zero 1.2° below). No facet shadowing at grazing incidence is modelled, as before.
 - **Light on the ground.** It is the direct beam plus the light the air scatters on downwards:
   half of the Rayleigh scattering and a fraction F = 0.84 of the aerosol's scattering (Iqbal
   1983, §7.4, eqs. 7.4.14–7.4.15, p. 178; F = 0.84 is the constant of Bird and Hulstrom's

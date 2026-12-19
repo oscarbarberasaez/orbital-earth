@@ -1124,10 +1124,7 @@ def glint(ray: wp.vec3, normal: wp.vec3, sun: wp.vec3, w_in: float):
     f = 1.0 - cos_w
     fresnel = 0.02 + 0.98 * (f * f * f * f * f)
     mu_v = wp.clamp(wp.dot(view, normal), 1.0e-3, 1.0)
-    mu_s = wp.dot(sun, normal)
-    if mu_s > 0.0:
-        return fresnel * slope / (4.0 * mu_v * (cb2 * cb2))
-    return 0.0
+    return fresnel * slope / (4.0 * mu_v * (cb2 * cb2))  # no cut at mu_s = 0 (Atmosphere.glint)
 
 
 @wp.func
@@ -1198,8 +1195,6 @@ def surface_radiance_at(geo: Geo, lt: Light, air: Air, surf: Surface, pt: Patch,
         return wp.vec3(0.0), wp.vec3(0.0)  # (the light below the table's lowest angle: no reads)
     albedo = prefiltered(surf.ground, lat, lon, footprint) * surf.ground.scale
     cosine = wp.float32(wp.max(wp.dot(normal, lt.sun), wp.float64(0.0)))
-    if cosine <= 0.0:
-        albedo = wp.vec3(0.0)
     albedo = wp.max(albedo - air.path, 0.1 * albedo)
     lit_cos = cosine
     if pt.on != 0 and (pt.has_clear != 0 or pt.has_terrain != 0):

@@ -911,7 +911,8 @@ class Atmosphere:
         normal = point / torch.linalg.norm(point, dim=1, keepdim=True)
         cosine = torch.clamp(dot(normal, sun.to(point.dtype)), min=0.0).to(torch.float32)
         k = torch.tensor(k_rgb, dtype=torch.float32, device=rays.device)
-        albedo = torch.where((cosine > 0)[:, None], albedo, 0.0)
+        # no cut at the geometric terminator: the light T_light carries the visible share of
+        # the refracted solar disc, which sets ~0.8 deg below the geometric horizon
         albedo = self.correct(albedo)
         inside = lat_p = lon_p = None
         if patch is not None and (patch.clear or patch.terrain is not None):
@@ -1106,5 +1107,6 @@ class Atmosphere:
         cos_w = torch.clamp((half * sun).sum(dim=1), 0.0, 1.0)
         fresnel = 0.02 + 0.98 * (1 - cos_w) ** 5
         mu_v = torch.clamp((view * normal).sum(dim=1), 1e-3, 1.0)
-        mu_s = (sun * normal).sum(dim=1)
-        return torch.where(mu_s > 0, fresnel * slope / (4 * mu_v * cos_beta**4), 0.0)
+        # no cut at mu_s = 0: past the geometric horizon the refracted Sun still shines, and
+        # the caller's light transmittance (the visible share of its disc) takes it away
+        return fresnel * slope / (4 * mu_v * cos_beta**4)
