@@ -33,28 +33,28 @@
   },
   {
    "check": "error, default smoothing (8.6 km)",
-   "value": 8.62464302913398,
+   "value": 8.628092707306562,
    "op": "<=",
    "bound": 8.65,
    "holds": true
   },
   {
    "check": "error, raw (5.4 km)",
-   "value": 5.413967480414548,
+   "value": 5.409961491122268,
    "op": "<=",
    "bound": 5.45,
    "holds": true
   },
   {
    "check": "error, zonal-mean wind >= 22.5 km",
-   "value": 23.03512226664807,
+   "value": 23.033781841419014,
    "op": ">=",
    "bound": 22.5,
    "holds": true
   },
   {
    "check": "error, zonal-mean wind <= 23.5 km",
-   "value": 23.03512226664807,
+   "value": 23.033781841419014,
    "op": "<=",
    "bound": 23.5,
    "holds": true
@@ -89,56 +89,56 @@
   },
   {
    "check": "9 h, raw: least folded >= 16.5 %",
-   "value": 0.17366463373768515,
+   "value": 0.17330588156447485,
    "op": ">=",
    "bound": 0.165,
    "holds": true
   },
   {
    "check": "9 h, raw: least folded <= 17.5 %",
-   "value": 0.17366463373768515,
+   "value": 0.17330588156447485,
    "op": "<=",
    "bound": 0.175,
    "holds": true
   },
   {
    "check": "9 h, raw: most folded >= 27.5 %",
-   "value": 0.28227405583118187,
+   "value": 0.2823444496000444,
    "op": ">=",
    "bound": 0.275,
    "holds": true
   },
   {
    "check": "9 h, raw: most folded <= 28.5 %",
-   "value": 0.28227405583118187,
+   "value": 0.2823444496000444,
    "op": "<=",
    "bound": 0.285,
    "holds": true
   },
   {
    "check": "9 h, smoothed: least folded >= 0.35 %",
-   "value": 0.004133377077663128,
+   "value": 0.004111427898100356,
    "op": ">=",
    "bound": 0.0035,
    "holds": true
   },
   {
    "check": "9 h, smoothed: least folded <= 0.45 %",
-   "value": 0.004133377077663128,
+   "value": 0.004111427898100356,
    "op": "<=",
    "bound": 0.0045,
    "holds": true
   },
   {
    "check": "9 h, smoothed: most folded >= 1.25 %",
-   "value": 0.013147468670667265,
+   "value": 0.013115924839883514,
    "op": ">=",
    "bound": 0.0125,
    "holds": true
   },
   {
    "check": "9 h, smoothed: most folded <= 1.35 %",
-   "value": 0.013147468670667265,
+   "value": 0.013115924839883514,
    "op": "<=",
    "bound": 0.0135,
    "holds": true
@@ -156,9 +156,9 @@
   },
   "observed_shift_km_p50": 26.541158018404328,
   "error_km_p50": {
-   "raw": 5.413967480414548,
-   "default": 8.62464302913398,
-   "zonal": 23.03512226664807
+   "raw": 5.409961491122268,
+   "default": 8.628092707306562,
+   "zonal": 23.033781841419014
   },
   "dt_min_range": [
    44.13333333333333,
@@ -167,41 +167,41 @@
   "resolution_km": 3.909196639847768,
   "folded_9h": {
    "tropics_west_Pacific": {
-    "raw": 0.2865854293193445,
-    "default": 0.0050532648462423176
+    "raw": 0.2863200158207262,
+    "default": 0.005051963799680463
    },
    "tropics_Atlantic": {
-    "raw": 0.16906195134186106,
-    "default": 0.005507184062488803
+    "raw": 0.16904403597405854,
+    "default": 0.005514350209609803
    },
    "mid_N_Atlantic": {
-    "raw": 0.2606693853242958,
-    "default": 0.013147468670667265
+    "raw": 0.26061260642888506,
+    "default": 0.013115924839883514
    },
    "mid_N_Pacific": {
-    "raw": 0.2544961161504374,
-    "default": 0.004133377077663128
+    "raw": 0.25458968896857337,
+    "default": 0.004111427898100356
    },
    "jet_S_Indian": {
-    "raw": 0.28227405583118187,
-    "default": 0.012425987396540989
+    "raw": 0.2823444496000444,
+    "default": 0.012432927627273917
    },
    "jet_S_Pacific": {
-    "raw": 0.17366463373768515,
-    "default": 0.01017318662603437
+    "raw": 0.17330588156447485,
+    "default": 0.01016727312867376
    }
   },
-  "untrace_residual_km": 0.658657727990575,
+  "untrace_residual_km": 0.6602329452546515,
   "tle_epochs": {
    "NOAA21": "26321.26777003",
    "NOAA20": "26321.23737222"
   },
-  "globe": "/home/oscar/orbital-earth-products/globe-2026-09-22-v7",
+  "globe": "/home/oscar/orbital-earth-products/globe-2026-09-22-v10",
   "data": "/home/oscar/orbital-earth-data"
  },
- "seconds": 398.8,
+ "seconds": 331.9,
  "environment": {
-  "commit": "684ad824470d2118b3af6e0244680435eaf58133",
+  "commit": "d531a6665d46cdb173e64d1a1277fc0c0e92202c",
   "dirty": false,
   "python": "3.12.3",
   "platform": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
@@ -215,6 +215,6 @@
   "gpu": [
    "NVIDIA GeForce RTX 5080, 621.47"
   ],
-  "utc": "2026-12-18T16:15:33Z"
+  "utc": "2026-12-19T00:00:48Z"
  }
 }
