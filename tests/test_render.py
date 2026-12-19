@@ -894,9 +894,8 @@ def _sun_over(lat, lon):
 
 def test_the_sun_glint_crosses_a_thick_cloud_as_a_direct_beam():
     """The glint is an image of the Sun: under a cloud of optical depth tau it passes with the
-    direct transmittance of the cloud scaled as its two-stream is, exp(-(1 - g) tau (1 / mu0 +
-    1 / mu)) (the forward peak kept in the beam), or exp(-tau (1 / mu0 + 1 / mu)) without that
-    scaling; not with the diffuse light's two-stream transmission (14 % of the clear glint
+    direct transmittance exp(-(1 - f) tau (1 / mu0 + 1 / mu)), f = 0.60 the share of the
+    scattering left within the glint's lobe, or exp(-tau (1 / mu0 + 1 / mu)) without it; not with the diffuse light's two-stream transmission (14 % of the clear glint
     under the synthetic band before). Clear, it is the Cox-Munk glint lit through the air and
     seen through it, as before."""
 
@@ -907,7 +906,9 @@ def test_the_sun_glint_crosses_a_thick_cloud_as_a_direct_beam():
             atm = Atmosphere({"multiple_scattering": False, "steps": 8, "sun_steps": 8,
                               "water": water}, "cpu")  # fmt: skip
             globe = synthetic_globe(atm)
-            globe.glint_tau = 1 - globe.g if forward else 1.0
+            assert abs(globe.glint_tau - 0.40) < 1e-9  # 1 - GLINT_FORWARD_SHARE
+            if not forward:
+                globe.glint_tau = 1.0
             r = EarthRenderer.from_parts(globe, None, atm, CameraModel())
             cam = nadir_camera(lat, lon, size=(4, 4), fov=0.5)
             out.append(r.render(cam, WHEN, sun=_sun_over(lat, lon)).reshape(-1, 3).mean(0))
@@ -920,7 +921,7 @@ def test_the_sun_glint_crosses_a_thick_cloud_as_a_direct_beam():
     s2 = 0.003 + 0.00512 * 1.03 * 7.0
     peak = 0.02 / (4 * math.pi * s2)
     assert 0.6 * math.pi * peak < clear[1] < math.pi * peak
-    assert cloudy.max() < 3e-3 * clear[1]  # (1 - g) tau ~3.4 twice: ~1e-3
+    assert cloudy.max() < 1e-5 * clear[1]  # 0.4 tau ~9 twice: ~1e-8
     beer, _ = glint_of(35.0, -20.0, forward=False)
     assert beer.max() < 1e-6 * clear[1]  # tau ~22 twice
 

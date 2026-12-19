@@ -392,20 +392,34 @@ scatters on downwards as transmitted; it spreads over the sky, and only a direct
 direction that makes a reflection seen in the glint. So the glint is kept apart from the
 ground's lambertian light and crosses the clouds as a beam: on the way down the Sun's column
 (the same column as the shadows), on the way up to the camera the march's optical depth, with a
-transmittance exp(−(1 − g) τ (1/μ0 + 1/μ)). The factor (1 − g) is the similarity relation the
-two-stream already uses (van de Hulst 1974; delta scaling with f = g): of a droplet cloud's
-scattering (g = 0.85), the forward peak within a few degrees counts as unscattered, since it
-blurs the glint by tens of metres, less than a pixel. `glint_forward_peak: false` (a key of the
-globe's settings) takes the bare Beer–Lambert exp(−τ (1/μ0 + 1/μ)) instead. Until 2026-12-19
+transmittance exp(−(1 − f) τ (1/μ0 + 1/μ)). f is the share of the scattering that stays within
+the glint's lobe (~10–20° wide) and so still lights it: the apparent transmission of a beam
+seen by a receiver of half-angle θ is exp(−k τ) with k ≈ 1 − ω ∫₀^θ P sin θ dθ / ∫₀^π P sin θ dθ
+(single scattering, Shiobara and Asano 1994 as given by Reinhardt et al. 2014, §2.5.1 eq. 9,
+checked there against Monte Carlo to < 5 % for τ < 3; it is delta scaling's "direct" beam,
+which Joseph et al. 1976, p. 2454, note includes the light scattered very nearly forward). A
+droplet's phase function (Mie, r_eff 10 µm, v_eff 0.1, 0.55 µm, g = 0.864) puts 0.42 of the
+scattering within 2° (the diffraction peak: half the extinction of a large sphere goes into a
+cone of ~10/x, Bohren and Huffman 1983 §4.4.3) and 0.54 / 0.60 / 0.66 within 10 / 15 / 20°; ice
+crystals 0.48–0.59 within 5° (Reinhardt et al. 2014, table 1 and supplement), ~g² = 0.56–0.64
+at 10–20°. So f = 0.60 for both (`GLINT_FORWARD_SHARE`; 1 − f from 0.34 to 0.46 over the lobe's
+width): provisional, single scattering. Neither f = g (0.86: everything within ~45°) nor the
+delta-Eddington f = g² (0.75, ~25°) fits a lobe of 10–20°; under τ = 10 at μ0 = μ = 1 they let
+through 7 % and 0.6 % of the glint, f = 0.60 0.03 %. `glint_forward_peak` (a key of the
+globe's settings) sets f; false takes the bare Beer–Lambert exp(−τ (1/μ0 + 1/μ)). Until 2026-12-19
 the glint was transmitted like the diffuse light: in `tests/test_render.py` a cloud over the
 mirror point under a zenith Sun let through 14 % of the clear glint; it now lets through less
 than 0.3 % (10⁻⁶ with the bare law), so the glint no longer shows through thick clouds as a
-bright haze. In the disk view 08 (GOES-19's at 22:20Z) 5 % of the pixels darken (at most by
-0.061 in radiance; the pixel that falls most with the bare law, from 0.313 to 0.149, falls to
-0.272), a 120-pixel window on the glint's core by 0.7 % (3 % with the bare law), and no pixel
-brightens. The bare law leaves the thin clouds over the glint as dark holes: their reflectance
-was retrieved over the glint's background assuming it reaches through them diffusely
-(R = r + (1 − r) R_b), which the scaled beam matches better. Not changed: the Sun's disc seen
+bright haze. Against GOES-18 ABI (22:20Z, 0.64 µm, 4 km cells of sea that ABI's cloud mask
+calls cloudy, binned by ABI's cloud optical depth and by the facet tilt that makes the glint;
+each render/ABI median divided by its value far from the glint, tilt 20–40°): within 4–8° of
+the mirror direction, τ 2–5 (23 951 cells) is +8 % with f = 0.60, +16 % with f = g and +22 %
+with the diffuse transmission; τ 5–10 (8 765), +1 %, +4 % and +11 %; within 0–4°, τ 2–5
+(10 479), +9 %, +20 % and +29 %; only τ 5–10 within 4° (1 151 cells) is better with the
+diffuse transmission (0 %) than with f = g (−7 %) or 0.60 (−15 %). The cloud reflectance of
+the product was retrieved over the glint's background assuming it reaches through diffusely
+(R = r + (1 − r) R_b), which is not consistent with a beam either way; f was not fitted to
+these cells. Not changed: the Sun's disc seen
 through a cloud, and the cirrus veil of the tiles, still take the diffuse transmission. We have
 not re-read van de Hulst (1974) for this paragraph; the relation is the one the higher-order
 table of the air uses above.
