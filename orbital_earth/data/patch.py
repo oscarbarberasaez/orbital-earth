@@ -16,8 +16,8 @@ Rb) per channel.
   Marble.
 - Over land, Rb is the cloud-free surface pixel by pixel: the month's clear-sky VIIRS composite
   where enough days saw it, the Blue Marble Next Generation mapped onto the day's reflectance
-  elsewhere; what the day and the background disagree on with a saturated colour (season,
-  geometry) stays surface, not cloud.
+  elsewhere; an excess over it with a saturated colour (season, geometry) stays surface, not
+  cloud, and a grey excess is cloud (`land_cloud_weight`).
 - The clear surface drawn: over land the composite or the Blue Marble (gain x its linear value
   + offset, one pair for the whole planet); over water a clear ocean's reflectance shaded like
   the Blue Marble's shallow seas. The Blue Marble's mappings onto the day are fitted on the
@@ -74,6 +74,11 @@ DEFAULTS = {
     "veil_halo_km": 25.0, "veil_halo_tau": 0.0, "seam_km": 60.0, "glint_max_cloud": 0.5,
     "glint_tilt": (14.0, 28.0), "glint_soft": 0.05, "strip_blend_tiles": 1,
     "own_chroma": 0.1, "ocean_background_max": 0.15, "ocean_reflectance": (0.002, 0.007, 0.022),
+    # which excess over the land's background is cloud (land_cloud_weight): the saturation of
+    # the excess itself (land_excess_chroma), or that of the day (land_saturation, earlier)
+    "land_cloud_test": "excess", "land_excess_chroma": (0.3, 0.6),
+    # a smooth grey offset of the land's background (land_haze): haze, dust, a darker background
+    "land_haze_max": 0.03, "land_haze_km": 8.0, "land_haze_percentile": 10.0,
     "land_saturation": (0.08, 0.25),
     # land surface = gain x the Blue Marble's linear value + offset: medians of the fits over
     # five regions on a VIIRS day (Red Sea, Arabia, India, Sahara, Baja California); with the
@@ -95,6 +100,49 @@ DEFAULTS = {
     # where the top jumps), the global layer's maps `tops_downsample` times coarser
     "tops": True, "tops_smooth_km": 5.0, "tops_downsample": 4,
 }  # fmt: skip
+
+
+def land_haze(total, background, deg, o):
+    """A smooth grey offset over the land's clear background: the `land_haze_percentile` of the
+    day's excess luminance over it in blocks of ~`land_haze_km`, bilinear between the blocks'
+    centres, within 0 and `land_haze_max`. The day's haze or dust, or a background a little
+    darker than the day, lifts whole regions evenly, where a field of cumulus leaves clear gaps
+    between its clouds: the offset takes the first and keeps the second (a deck brighter than the
+    offset loses at most `land_haze_max`)."""
+    h, w = total.shape[:2]
+    n = max(2, int(round(o["land_haze_km"] / (deg * 111.2))))
+    hb, wb = -(-h // n), -(-w // n)
+    excess = luma(total - background)
+    pad = np.pad(excess, ((0, hb * n - h), (0, wb * n - w)), mode="edge")
+    low = np.percentile(pad.reshape(hb, n, wb, n), o["land_haze_percentile"], axis=(1, 3))
+    low = np.clip(low, 0.0, o["land_haze_max"]).astype(np.float32)
+    # block centres at (i + 0.5) n - 0.5 pixels: a resize to the padded size lines them up
+    up = cv2.resize(low, (wb * n, hb * n), interpolation=cv2.INTER_LINEAR)
+    return up[:h, :w]
+
+
+def land_cloud_weight(total, own_land, o):
+    """The share (0-1) of the excess over the land's clear background `own_land` = (R - Rb) /
+    (1 - Rb) that is cloud, from the colour of what the day and the background disagree on:
+    clouds are grey, a change of the surface (season, geometry) stays coloured.
+
+    `land_cloud_test` "excess" (the default): the saturation of the excess itself, 1 up to
+    `land_excess_chroma`[0] and 0 from [1]. A field of cumulus smaller than the pixel over sand
+    adds grey to an orange pixel: the excess is grey, the day stays orange.
+    "day_saturation" (the earlier test): the saturation of the day's colour, smoothed over its
+    JPEG blocks, 1 up to `land_saturation`[0] and 0 from [1]; it took ~80 % of the reflectance
+    of such fields away (a pixel 30 % covered over sand has a saturation ~0.3)."""
+    test = o["land_cloud_test"]
+    if test == "excess":
+        c0, c1 = o["land_excess_chroma"]
+        return np.clip((c1 - saturation(own_land)) / (c1 - c0), 0, 1)
+    if test == "day_saturation":
+        # the day smoothed over its JPEG blocks (their chroma noise inside white clouds read
+        # as coloured terrain)
+        sat = saturation(cv2.GaussianBlur(total, (0, 0), 3.0))
+        s0, s1 = o["land_saturation"]
+        return np.clip((s1 - sat) / (s1 - s0), 0, 1)
+    raise ValueError(f"land_cloud_test: 'excess' or 'day_saturation', not {test!r}")
 
 
 def reflectance(image):
@@ -851,17 +899,11 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
         composite_fraction = float(comp_ok[land][::7].mean()) if land.any() else 0.0
         del lum_c
     rb = cv2.dilate(surface_land, np.ones((3, 3), np.uint8))
+    if o["land_haze_max"] > 0:
+        rb = rb + land_haze(total, rb, deg, o)[..., None]
     own_land = np.clip((total - rb) / np.clip(1 - rb, 0.1, None), 0, 1)
+    own_land *= land_cloud_weight(total, own_land, o)[..., None]
     del rb
-    # what the day and the background disagree on over clear land stays coloured; clouds are
-    # grey. The day is smoothed over its JPEG blocks (their chroma noise inside white clouds
-    # read as coloured terrain)
-    smooth = cv2.GaussianBlur(total, (0, 0), 3.0)
-    sat = saturation(smooth)
-    del smooth
-    s0, s1 = o["land_saturation"]
-    own_land *= np.clip((s1 - sat) / (s1 - s0), 0, 1)[..., None]
-    del sat
     own = np.where(land[..., None], own_land, own)
     ice = np.zeros(land.shape, bool)
     if o["ice"]:

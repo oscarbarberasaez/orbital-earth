@@ -315,7 +315,21 @@ month's clear composite also sees bright and grey; poleward of 60° the Blue Mar
 the composite saw too little) and over the sea ice the day's MODIS saw there are no clouds of
 the data: the ice is surface. Elsewhere, the clouds' own reflectance *r* is the VIIRS day with
 the clear background removed: r = (R − Rb)/(1 − Rb), where over the sea ice under the day's clouds
-(its OSI SAF concentration c) Rb = c × the ice's reflectance + (1 − c) × the sea's. From it come:
+(its OSI SAF concentration c) Rb = c × the ice's reflectance + (1 − c) × the sea's. Over land
+the excess is cloud as far as it is grey: its own saturation (1 − min/max of the three
+channels) keeps it whole up to 0.3 and drops it from 0.6, where a brighter or a differently
+coloured surface (season, geometry) gives an excess of the surface's own colour. Rb is first
+lifted by a smooth grey offset, the day's 10th percentile of the excess luminance in blocks
+of ~8 km, at most 0.03 (haze, dust or a background darker than the day lift whole regions;
+a field of cumulus leaves clear gaps). Until 2026-12-19 the test was the saturation of the
+day's own colour (0.08–0.25): a pixel 30 % covered by cumulus over sand keeps the sand's
+orange (saturation ~0.3), and the fields of cumulus smaller than the 490 m pixel, as over the
+Levant at 11:17 UTC on 2026-09-22, lost ~80 % of their reflectance (the 3 × 3 maximum of the
+background, against misregistered edges, another ~20 %). On ISS075-E-150533 over land the
+render's cloud cover went from 3.3 % to 12 % (the photograph's 12 %). The new test also
+takes for cloud late snow on peaks and the edges of salt flats when they differ from the
+month's composite (Salar de Uyuni's shore, the Andes): the old test did too, a little less.
+From it come:
 
 - the coverage: a smooth step of *r* over 0.03–0.08;
 - the optical depth: the τ whose reflectance, as VIIRS saw the cloud, is *r* (the table below,

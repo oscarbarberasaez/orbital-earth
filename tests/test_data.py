@@ -623,3 +623,30 @@ def test_the_cirrus_halo_decays_with_the_distance_to_the_high_cloud():
             for got in (east, north):
                 assert abs(got - expected) < 0.12 * expected + 2e-4, (lat0, d, got, expected)
         assert halo[0, 0] < 1e-3 and abs(halo[h // 2, w // 2] - 0.06) < 1e-3
+
+
+def test_the_land_cloud_test_keeps_grey_excess_and_drops_coloured_and_haze():
+    from orbital_earth.data.patch import DEFAULTS, land_cloud_weight, land_haze
+
+    o = dict(DEFAULTS)
+    sand = np.array([0.46, 0.32, 0.21], np.float32)
+    rb = np.broadcast_to(sand, (64, 64, 3)).copy()
+    # cumulus over 30 % of each pixel (white, 0.8) on every other block of 4 x 4: grey excess
+    f = np.zeros((64, 64, 1), np.float32)
+    f[(np.arange(64)[:, None] // 4 + np.arange(64)[None, :] // 4) % 2 == 0] = 0.3
+    total = (1 - f) * rb + f * 0.8
+    own = np.clip((total - rb) / (1 - rb), 0, 1)
+    w = land_cloud_weight(total, own, o)
+    assert w[f[..., 0] > 0].min() > 0.99
+    # the earlier test (the day's saturation): the same cumulus over sand were taken away
+    o_day = {**o, "land_cloud_test": "day_saturation"}
+    assert land_cloud_weight(total, own, o_day)[f[..., 0] > 0].max() < 0.2
+    # a brighter surface (x 1.15): the excess has the sand's colour, not cloud
+    bright = rb * 1.15
+    assert land_cloud_weight(bright, np.clip((bright - rb) / (1 - rb), 0, 1), o).max() < 0.05
+    # an even haze of 0.02 over the sand is the background's offset; the cumulus field, with
+    # clear gaps between its clouds, keeps its excess
+    deg = 0.0044  # ~490 m: blocks of 16 pixels
+    assert np.allclose(land_haze(rb + 0.02, rb, deg, o), 0.02, atol=1e-5)
+    assert land_haze(total, rb, deg, o).max() < 1e-6
+    assert np.allclose(land_haze(rb + 0.2, rb, deg, o), o["land_haze_max"])

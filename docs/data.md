@@ -143,7 +143,11 @@ The builders undo the GIBS true-colour enhancement. They take each pixel's own c
 reflectance against its clear background, r = (R − Rb) / (1 − Rb):
 
 - over water, the background is a local low percentile plus the sun glint;
-- over land, it is the clear-sky composite or the Blue Marble mapped onto the day.
+- over land, it is the clear-sky composite or the Blue Marble mapped onto the day, lifted by
+  a smooth grey offset (`land_haze_max`, 0.03; the day's haze); the excess counts as cloud as
+  far as it is grey (`land_cloud_test` "excess": its saturation 0.3–0.6), the earlier test of
+  the day's saturation (`land_cloud_test` "day_saturation", 0.08–0.25, `land_haze_max` 0)
+  kept as an option.
 
 The clear surface they write is:
 
