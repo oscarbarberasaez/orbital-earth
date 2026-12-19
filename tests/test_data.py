@@ -628,16 +628,22 @@ def test_the_cirrus_halo_decays_with_the_distance_to_the_high_cloud():
 def test_the_ocean_of_the_relief_leaves_out_the_basins_below_sea_level():
     from orbital_earth.data.terrain import ocean_connected
 
-    # an ocean (west), a strait one cell wide into a sea, and a basin below sea level behind a
-    # ridge (as the Dead Sea): the ocean and the sea joined, the basin not
-    z = np.full((40, 60), 300, np.int16)
-    z[:, :20] = -2000  # ocean
-    z[10:30, 30:45] = -500  # a sea
-    z[20, 20:30] = -30  # its strait
-    z[5:15, 50:58] = -400  # a basin below sea level, closed
+    # a 1-degree global grid: an ocean (west), a strait one cell wide into a sea, a small basin
+    # below sea level behind a ridge (as the Dead Sea; 2 x 2 cells at 30 N, ~4e4 km²) and a
+    # large one (as the Caspian; 6 x 6 cells at 40 N, ~3e5 km²): the ocean and the sea joined,
+    # the large basin a sea of its own, the small one not
+    z = np.full((180, 360), 300, np.int16)
+    z[:, :100] = -2000  # ocean
+    z[100:120, 110:125] = -500  # a sea
+    z[110, 100:110] = -30  # its strait
+    z[59:61, 200:202] = -400  # the small basin (29-31 N)
+    z[47:53, 250:256] = -28  # the large basin (37-43 N)
     ocean = ocean_connected(z)
-    assert ocean[:, :20].all() and ocean[10:30, 30:45].all() and ocean[20, 25]
-    assert not ocean[5:15, 50:58].any() and not ocean[0, 59]
+    assert ocean[:, :100].all() and ocean[100:120, 110:125].all() and ocean[110, 105]
+    assert not ocean[59:61, 200:202].any() and not ocean[0, 359]
+    assert ocean[47:53, 250:256].all()
+    # with no size for a sea of its own only the world ocean stays
+    assert not ocean_connected(z, sea_km2=None)[47:53, 250:256].any()
 
 
 def test_inland_water_reads_the_ocean_mask_else_the_elevation(tmp_path):

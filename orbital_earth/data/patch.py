@@ -908,8 +908,8 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
         if terrain:
             # inland water is drawn with the clear days' own colour, as land; the sea stays
             # water (its glint); `lake_dark` keeps lakes darker than it as water. Inland: not
-            # the ocean of the relief (terrain.ocean_connected), so the lakes below sea level
-            # too (the Dead Sea, the Sea of Galilee, the Caspian); without that mask, above
+            # the ocean of the relief (terrain.ocean_connected, the Caspian in it), so the lakes
+            # below sea level too (the Dead Sea, the Sea of Galilee); without that mask, above
             # sea level only
             inland = water & inland_water(terrain, lat_max, lon_min, h, w, deg)
             inland &= comp_ok & (lum_c > o["lake_dark"])

@@ -153,9 +153,12 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   (turbid shallows), now scaled as a whole: a clip per channel at 0.15 changed its hue.
   Inland water (off the relief's ocean, docs/data.md) is drawn as land, with the clear days'
   own colour and no glint. Until 2026-12-19 water below sea level counted as sea (the rule
-  was water above 1 m of relief), so the Sea of Galilee, the Dead Sea and the Caspian were
-  drawn as sea where the water mask covered them. They now take the clear days' colour whole;
-  the Dead Sea's glint, which the photographs show in sharp patches (below), is then missing.
+  was water above 1 m of relief), so the Sea of Galilee and the Dead Sea were drawn as sea
+  where the water mask covered them (green patches on the Sea of Galilee) and the lakes whose
+  bed ETOPO gives below sea level (Superior, Baikal) were sea over their deep parts. They now
+  take the clear days' colour whole; the Dead Sea's glint, which the photographs show in
+  sharp patches (below), is then missing. The Caspian stays sea (deep, with its glint; the
+  clear days' composite over it is grey and speckled where the Sun's glint was left in).
 - **The terminator.** Neither the glint nor the ground's light is cut where the Sun crosses the
   geometric horizon (μ0 = 0): there the refracted Sun is still ~0.6° up, and the light
   transmittance T_light, read from the table built along the refracted ray, already carries

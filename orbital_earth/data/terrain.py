@@ -2,8 +2,9 @@
 (NOAA NCEI, CC0-1.0; 30 arc-seconds, 43200 x 21600, pixel-is-area from 90 N, 180 W) as a
 GeoTIFF, decoded once into an int16 .npy (metres, sea level and below kept) that the patch
 builder reads by memory map; and the mask of the ocean (`ocean_connected`): the cells at or
-below sea level joined to the world ocean, which tells the seas from the lakes below sea level
-(the Dead Sea, the Sea of Galilee, the Caspian), whose surface ETOPO gives as negative too.
+below sea level joined to the world ocean (and the Caspian), which tells the seas from the
+lakes below sea level (the Dead Sea, the Sea of Galilee), whose surface ETOPO gives as negative
+too.
 
 Source: NOAA National Centers for Environmental Information (2022), ETOPO 2022 15 Arc-Second
 Global Relief Model, doi:10.25921/fd45-gt74 (its 30 arc-second surface tile, ~1.6 GB).
@@ -45,11 +46,14 @@ def prepare(tif, output):
     return meta
 
 
-def ocean_connected(height):
-    """The cells (bool, the grid's shape) at or below sea level joined to the world ocean: the
-    largest 8-connected region of `height` <= 0 (the world ocean, its seas joined by their
-    straits). The basins below sea level that no such path reaches stay out: the Dead Sea
-    (-430 m), the Sea of Galilee (-210 m), the Caspian (-28 m), the Qattara Depression."""
+def ocean_connected(height, sea_km2=1e5):
+    """The cells (bool, the grid's shape) of the seas: the largest 8-connected region of
+    `height` <= 0 (the world ocean, its seas joined by their straits), and the other regions at
+    or below sea level of more than `sea_km2` km² (None: none), on a global grid from 90 N
+    (pixel-is-area). With 1e5 km² that is the Caspian's basin alone (-28 m; a sea in look, deep
+    and with its glint, where the clear days' composite is grey and speckled); the smaller
+    basins below sea level stay out: the Dead Sea (-430 m), the Sea of Galilee (-210 m), the
+    Qattara Depression (~2e4 km²)."""
     from scipy import ndimage
 
     low = np.asarray(height) <= 0
@@ -59,7 +63,21 @@ def ocean_connected(height):
         return np.zeros(labels.shape, bool)
     sizes = np.bincount(labels.ravel())
     sizes[0] = 0
-    return labels == int(np.argmax(sizes))
+    keep = np.zeros(n + 1, bool)
+    keep[int(np.argmax(sizes))] = True
+    if sea_km2 is not None:
+        rows, cols = labels.shape
+        deg = 180.0 / rows
+        lat = 90.0 - (np.arange(rows) + 0.5) * deg
+        cell = (deg * 111.195) ** 2 * np.cos(np.radians(lat)) * (360.0 / cols / deg)
+        area = np.zeros(n + 1)
+        for r0 in range(0, rows, 512):
+            block = labels[r0 : r0 + 512]
+            area += np.bincount(block.ravel(), minlength=n + 1,
+                                weights=np.repeat(cell[r0 : r0 + 512], cols))  # fmt: skip
+        area[0] = 0
+        keep |= area > sea_km2
+    return keep[labels]
 
 
 def prepare_ocean(npy):
@@ -79,6 +97,7 @@ def prepare_ocean(npy):
         {"source": str(npy), "shape": list(ocean.shape), "deg_per_px": 360.0 / ocean.shape[1],
          "origin_deg": {"lat": 90.0, "lon": -180.0}, "dtype": "uint8",
          "meaning": "1: at or below sea level and joined to the world ocean (8-connected), "
-                    "grown by one cell",
+                    "or in another such region of more than 1e5 km2 (the Caspian), grown "
+                    "by one cell",
          "ocean_share": share, "attribution": ATTRIBUTION}, indent=1) + "\n")
     return share

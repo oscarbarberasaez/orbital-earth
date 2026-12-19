@@ -162,9 +162,11 @@ With the clear surface they write each texel's shares of open water and of ice a
 product's blocks): the water's, the Blue Marble's water mask at its own ~490 m averaged over
 the texel, times one less the sea ice's concentration, none on inland water drawn as land
 (water off the relief's ocean: `terrain` also writes etopo2022-30s-ocean.npy, the cells at or
-below sea level joined to the world ocean, grown by one cell; the lakes below sea level, the
-Dead Sea, the Sea of Galilee, the Caspian, are inland too, where until 2026-12-19 only water
-above 1 m was; without that file the builders keep the earlier rule);
+below sea level joined to the world ocean or in another such region of more than 1e5 km² (the
+Caspian's basin alone), grown by one cell; the lakes below sea level, the Dead Sea and the Sea
+of Galilee, and the lakes whose bed ETOPO gives below sea level, as Superior or Baikal, are
+inland whole, where until 2026-12-19 only water above 1 m was; without that file the builders
+keep the earlier rule);
 the ice's, the land ice's on the rest and the sea ice's concentration on the water. The
 renderer weights the glint by the first (docs/model.md, Coasts and lakes); a product without
 them falls back to the texel's colour.
