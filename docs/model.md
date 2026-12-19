@@ -565,10 +565,10 @@ The night side has three sources of light:
   above the green band. Its intensity varies by several times with the ionosphere; this is a
   typical value.
 
-The automatic exposure of a night scene is set for the city lights (`look.NIGHT_WHITE`, their
-saturated value): it never opens up further, so a moonlit night stays dark, as a night
-photograph from orbit does, instead of being brought up to the brightness of a day. A longer
-exposure is `to_srgb(..., exposure=k)`.
+The automatic exposure of a night scene is set for the city lights (`look.NIGHT_WHITE`,
+3.5·10⁻⁶, fitted on a night photograph, below): it never opens up further, so a moonlit night
+stays dark, as a night photograph from orbit does, instead of being brought up to the
+brightness of a day. A longer exposure is `to_srgb(..., exposure=k)`.
 
 With a target in the image (`alpha`), the night's exposure also closes until the target's 99th
 percentile is at 0.48 of the white (`look.TARGET_LEVEL`, as over space). A satellite in the
@@ -579,18 +579,48 @@ applies only when the Sun is below the horizon of the ground under the image's c
 cosine <= 0), so a sunlit or low-Sun ground keeps its white bit for bit. A target too faint to
 raise the white (a silhouette against the night Earth) keeps the city lights' exposure.
 
-Against an ISS photograph of north-western Europe at night (iss070e075895, measured on its
-published JPEG decoded as sRGB): with this exposure no city burns (0 % of the lit pixels at the
-clip; the photograph 0.6 %) and the airglow is a faint line, as in the photograph. The lit
-pixels' median is 0.23 of their 99th percentile against the photograph's 0.07, and they are
-fewer (5 % of the lower image against 23 %): the composite's 2 km blur and its saturation flatten
-the cities, and the curve's toe crushed the faintest. That comparison was made with the former
-curve (a toe and ACES per channel); the night's white was kept when the toe was removed (see
-Camera look), and the night has not been compared with the photograph again since: in the
-gallery's view of northern Italy at night (06) the moonlit ground and the faint lights come up
-(the median code of the image from 10 to 68), no city burns either way. The airglow's brightness against the
-cities cannot be checked this way: in the photograph a lit pixel is a lamp-lit street at a few
-hundred metres, here an average over 2 km.
+Against an ISS photograph of north-western Europe at night (iss070e075895: 2024-01-19 21:55:29
+UTC, Nikon D5, 24 mm, f/1.4, 1/30 s, ISO 16000; the catalogue's JPEG, edited in Photoshop,
+decoded as sRGB), rendered in its geometry on the product of 2026-09-22 with the photograph's
+instant (its Sun and Moon; the city lights are the static Black Marble, the clouds are the
+product's). The Moon was 69 % lit (phase angle 68°), 44-46° up in the south-west (azimuth
+240-250°) over London, Paris and Brussels. The renderer's ephemeris (`frames.moon_position`)
+agrees with JPL Horizons over Paris to 0.1° in azimuth and elevation (244.9° and 45.7°) and to
+0.4° in phase angle (68.6°, 68.3 % lit), and lights the scene with it. The pose is found as for
+the daytime photographs (`examples/validate_iss.py`), on the log luminance of the city lights
+instead of the colour: the ISS 0.4° south and 1.5° east of the catalogue's nadir (47.4° N, 8.5°
+E: the catalogue's point is ~120 km, some 16 s of flight, off), the focal length as catalogued
+(24 mm; 3 % longer or shorter correlates worse), normalised cross-correlation 0.78 against 0.25
+at the catalogue's nadir.
+
+The statistics were fixed before measuring, on the display luminance of each image as it is seen
+(the photograph's JPEG; the render through `camera_look`), in 8 × 8 px blocks (~4 km, twice the
+2 km blur of the lights' composite) of the ground clear in both: northern France, south of the
+Channel coast, clear in the photograph and outside the product's clouds, within 70 % of the
+half-diagonal and 75° of the vertical (8 453 blocks). The white is the one that gives the
+cities, the brightest 1 % of the blocks, the photograph's luminance (0.205 of the display's
+white): 3.5·10⁻⁶ (2.2-4.2·10⁻⁶ with blocks of 4 or 16 px, other cuts of the area or the
+vignetting's radius). It meets the cities; the moonlit ground does not follow. The darkest 20 %
+of the blocks (the moonlit country between the towns) are 1.2 EV brighter than in the photograph
+(0.0034 against 0.0015, ~11 against ~5 in 8-bit code): the ground alone would ask for 6.5·10⁻⁶,
+0.9 EV darker (0.5-1.7 EV over the same variants), and one white cannot give both. The
+photograph is the more contrasted: between its brightest 1 % and darkest 20 % of blocks a ratio
+of 139 on the display, the render's radiance 15.5 (61 on its display). Exposed as the camera was
+(EXIF, `photo_look`), the render's moonlit ground is 1.6-2.1 EV brighter and its cities 0.8-1.5
+EV darker than the photograph's; the photograph's processing (unknown, edited) and the
+composite's flattened cities (a 2016 composite, 2 km blur, saturated at ~12 nW cm⁻² sr⁻¹) share
+that difference, and the photograph's RAW file would be needed to separate them. No city burns
+(0 % of the clear ground at code 250; the photograph 0.02 %), the lit pixels are fewer (5 % of
+the clear ground brighter than ten times its moonlit level, the photograph 14 %: its cities are
+sharp), and the band of the limb (the airglow and the moonlit air) peaks at 0.021 of the
+display's white against the photograph's 0.009, 1.2 EV brighter as the ground is. With the
+former white, 9·10⁻⁷ (the city lights' saturated value, chosen with the former curve's toe,
+which crushed the moonlit ground), the curve without a toe put the moonlit ground and the limb's
+band 4.1 EV and the cities 1.7 EV above the photograph's. In the gallery's view of northern
+Italy at night (06), the median luminance code of the image goes from 52 with the former white
+to 14 with the new one (its 95th percentile from 212 to 126), no pixel burnt either way. The
+airglow's brightness against the cities cannot be checked this way: in the photograph a lit
+pixel is a lamp-lit street at a few hundred metres, here an average over 2 km.
 
 ## Earthshine
 
@@ -677,17 +707,17 @@ chromaticity kept and no toe (`look.TOE` = 0; `toe` remains an option), and ever
 exposure 0.6 times as bright as before. Compared side by side with the photograph that curve
 was accepted (a visual judgement, not a fit).
 
-The 0.6 is put in the levels, not in the curve: every level that sets a lit scene's exposure
-is the former one times 0.6, `MID_GREY` 0.30 → 0.18, `TARGET_LEVEL` 0.8 → 0.48,
-`COLOUR_LEVEL` 1.3 → 0.78 (and the band's threshold `COLOUR_FLOOR` 1 → 0.6),
-`SEQUENCE_LEVEL` and `sequence_meter`'s level 2.0 → 1.2, and `SUN_WHITE` over 0.6. Each rule
-of the automatic exposure (metered, capped, the target's, the twilight's, a sequence's) then
-gives a white 1/0.6 times the former, and the rules meet where they met (a live dawn's
-exposure still only rises). The night's whites (`NIGHT_WHITE`, `SEQUENCE_NIGHT_WHITE`),
-calibrated on a night photograph, and the glare's threshold (the white, `GLARE_KNEE`) are
-unchanged. On the photograph's render the new look and the accepted one (the former automatic
-white times 1/0.6, the curve on the luminance, with the same vignetting) have the same median
-code (136.3), no pixel more than one code apart.
+The 0.6 is put in the levels, not in the curve: every level that sets a lit scene's exposure is
+the former one times 0.6, `MID_GREY` 0.30 → 0.18, `TARGET_LEVEL` 0.8 → 0.48, `COLOUR_LEVEL` 1.3
+→ 0.78 (and the band's threshold `COLOUR_FLOOR` 1 → 0.6), `SEQUENCE_LEVEL` and
+`sequence_meter`'s level 2.0 → 1.2, and `SUN_WHITE` over 0.6. Each rule of the automatic
+exposure (metered, capped, the target's, the twilight's, a sequence's) then gives a white 1/0.6
+times the former, and the rules meet where they met (a live dawn's exposure still only rises).
+The glare's threshold (the white, `GLARE_KNEE`) is unchanged; the night's whites (`NIGHT_WHITE`,
+`SEQUENCE_NIGHT_WHITE`) were fitted again on the night photograph with the new curve, 3.9 times
+the former (see Night side). On the photograph's render the new look and the accepted one (the
+former automatic white times 1/0.6, the curve on the luminance, with the same vignetting) have
+the same median code (136.3), no pixel more than one code apart.
 
 The automatic exposure (`look.earth_white`) works as follows:
 
@@ -711,8 +741,9 @@ A video's exposure is planned over the whole sequence from a fast metering pass 
 followed frame after frame: the whites' log2 are smoothed by a centred Gaussian of 2 frames
 (no lag: a camera that follows its metering left dusks black and dawns burnt). The brightest
 3 % of a frame stays below 1.2 times its white, so a dusk's lit band keeps the exposure until it
-is small. The night is held at a white of 2e-6 (moonlit clouds below the white, the cities
-seen; darker than a still's night of 9e-7, where the airglow shows). Between day and night the
+is small. The night is held at a white of 7.8e-6 (moonlit clouds below the white, the cities
+seen; 1.15 EV darker than a still's night of 3.5e-6, the ratio of the former 2e-6 and 9e-7
+kept when the still's was fitted again on a night photograph). Between day and night the
 exposure follows only part of the darkening: the whites' log2 drop *t* (0 at day, 1 at night)
 is rendered as *t*^1.3 (`dusk`), so a twilight 6 EV darker than the day shows as a deepening
 blue instead of noon in blue; day and night keep their exposures, with no jump.
@@ -733,7 +764,7 @@ and of the target:
   `open_ev` = 1 EV more open (a dark sea is not lifted to mid-grey, so the day does not
   "breathe" with the clouds and the framing); the band fades out with the Sun's cosine as the
   still's cap does;
-- the night floor of 2e-6 and the dusk's *t*^1.3, as offline;
+- the night floor of 7.8e-6 and the dusk's *t*^1.3, as offline;
 - the brightest 0.5 % of the Earth and its air (the rays through the atmosphere that miss the
   ground: the limb's glow) below 1.2 times the white, up to the top of the day's band at the lowest
   Sun, a bound that falls to the band's bottom as the band fades in (so by day the band alone

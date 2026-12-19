@@ -54,8 +54,8 @@ WHITE_BALANCE = CameraModel().balance  # (0.879, 1, 1.070)
 # the former one times 0.6 (MID_GREY, TARGET_LEVEL, COLOUR_LEVEL, COLOUR_FLOOR, SEQUENCE_LEVEL;
 # SUN_WHITE over 0.6), so that every rule of the automatic exposure (metered, capped, the
 # target's, the twilight's, a sequence's) exposes a day 0.6 times as bright as before and its
-# rules meet where they met. The night's whites (NIGHT_WHITE, SEQUENCE_NIGHT_WHITE) and the
-# glare's threshold (the white, GLARE_KNEE) are unchanged
+# rules meet where they met. The glare's threshold (the white, GLARE_KNEE) is unchanged; the
+# night's whites (NIGHT_WHITE, SEQUENCE_NIGHT_WHITE) were measured again on a night photograph
 SUN_WHITE = 0.755379696891971 / 0.6
 MIN_SUN_COSINE = 0.15  # below it (dawn, dusk) the exposure stops following the light
 METER_CAP = 1.45  # the metering may close the exposure no further than this times sun_white
@@ -75,12 +75,15 @@ COLOUR_FLOOR = 0.6
 COLOUR_LEVEL = 0.78
 # the target's highlights before the curve when there is no background (0.8 x 0.6)
 TARGET_LEVEL = 0.48
-# the night's white per unit luminance of k_rgb: the city lights at the Black Marble's
-# saturation (render.NIGHT_LIGHTS_RADIANCE, ~12 nW cm-2 sr-1), as a night photograph from
-# orbit exposes for the cities (against an ISS photograph of Europe at night: no city burnt,
-# the airglow a faint line); the moonlit ground is then dim. A target in the image raises it
-# further, to its highlights at TARGET_LEVEL (earth_white)
-NIGHT_WHITE = 9e-7
+# the night's white per unit luminance of k_rgb, as a night photograph from orbit exposes for
+# the cities: fitted on ISS070-E-75895 (north-western Europe, 2024-01-19 21:55Z, a Moon 69 %
+# lit 44-46 deg up) rendered in its geometry, so that the brightest 1 % of the clear ground's
+# 8 x 8 px blocks (the cities) have the photograph's display luminance; the moonlit ground is
+# then 1.2 EV brighter than in the photograph (docs/model.md, Night). 3.9 times the former
+# 9e-7 (the city lights' saturated radiance, render.NIGHT_LIGHTS_RADIANCE), which under the
+# curve without a toe raised the moonlit ground 4.1 EV above the photograph's. A target in the
+# image raises it further, to its highlights at TARGET_LEVEL (earth_white)
+NIGHT_WHITE = 3.5e-6
 MIN_LIT_FRACTION = 0.05
 MIN_TARGET_PX = 20
 
@@ -382,7 +385,9 @@ def _spare_colour(rgb, white, balance=WHITE_BALANCE):
     return white * max(1.0, float(np.percentile(high[coloured], 99.5)) / COLOUR_LEVEL)
 
 
-SEQUENCE_NIGHT_WHITE = 2e-6  # a sequence's night: moonlit clouds below the white, cities seen
+# a sequence's night: moonlit clouds below the white, cities seen; 1.15 EV darker than a still's
+# (the former 2e-6 against 9e-7, the ratio kept when NIGHT_WHITE was fitted again)
+SEQUENCE_NIGHT_WHITE = 7.8e-6
 SEQUENCE_DUSK = 1.3  # a sequence's twilight follows only part of its darkening (plan_exposure)
 
 

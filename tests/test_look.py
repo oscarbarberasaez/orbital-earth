@@ -119,6 +119,15 @@ def test_at_night_a_target_in_eclipse_is_exposed_for_its_highlights():
     assert earth_white(image, -0.6, small) == NIGHT_WHITE
 
 
+def test_a_sequence_night_keeps_its_ratio_to_a_still_night():
+    """NIGHT_WHITE was fitted on a night photograph (ISS070-E-75895, docs/model.md, Night side)
+    and SEQUENCE_NIGHT_WHITE scaled with it: a sequence's night stays 1.15 EV darker than a
+    still's, as the former 2e-6 against 9e-7."""
+    from orbital_earth import look
+
+    assert look.SEQUENCE_NIGHT_WHITE / NIGHT_WHITE == pytest.approx(2e-6 / 9e-7, rel=0.01)
+
+
 def test_the_night_target_rule_leaves_a_sunlit_or_low_sun_ground_unchanged():
     from orbital_earth.look import _earth_white
 
