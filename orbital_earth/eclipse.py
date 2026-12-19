@@ -3,7 +3,7 @@ or any engine without PyTorch, to switch its sun off in an eclipse.
 
 `sunlight_approx(position, sun)` reads a table of `orbital_earth.sunlight` (the solar disc,
 limb-darkened, through the refracting and absorbing air, the limb's clouds; on the WGS84
-ellipsoid): the penumbra, its reddening and the light refracted into the umbra, to within ~0.01
+ellipsoid): the penumbra, its reddening and the light refracted into the umbra, to within ~0.005
 of the full model (tests/test_eclipse.py). The table (eclipse_table.json, beside this module)
 is indexed by the orbit's altitude and by the height at which the line to the Sun's centre
 passes the Earth, in radii of the solar disc as projected there; `build_table` makes it again.
@@ -21,7 +21,8 @@ from .constants import EARTH_RADIUS, POLAR_RADIUS
 TABLE = Path(__file__).with_name("eclipse_table.json")
 SUN_RADIUS = math.radians(0.267)  # the Atmosphere's default
 ALTITUDES_KM = (150, 175, 200, 225, 250, 275, 300, 350, 420, 500, 600, 700, 800, 1000, 1250,
-                1500, 2000, 3500, 5000, 10000, 20000, 36000, 100000)  # fmt: skip
+                1500, 2000, 2500, 3000, 3500, 4250, 5000, 6000, 7500, 10000, 13000, 20000, 28000,
+                36000, 60000, 100000)  # fmt: skip
 U = np.round(np.arange(-6.0, 14.0001, 0.1), 6)  # tangent height in projected solar radii
 
 __all__ = ["sunlight_approx", "build_table"]
@@ -58,7 +59,7 @@ def _table():
 def sunlight_approx(position, sun):
     """Sunlight (3,) at a point (ECEF, m) relative to the unobstructed Sun from the unit
     direction `sun` (ECEF): 1 in full sun, 0 in the umbra, dimmed and reddened in between, as
-    `orbital_earth.sunlight` with its defaults (to ~0.01), without PyTorch."""
+    `orbital_earth.sunlight` with its defaults (to ~0.005), without PyTorch."""
     dist, height = _geometry(position, sun)
     if height == math.inf:
         return np.ones(3)
