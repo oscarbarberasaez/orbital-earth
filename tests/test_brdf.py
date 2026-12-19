@@ -146,3 +146,31 @@ def test_the_renderer_applies_it_to_the_land_only():
     assert torch.equal(a, b)
     a, b = (r.render(land, WHEN, sun=SUN, as_tensor=True).double() for r in (off, on))
     assert float((b / a.clamp(min=1e-9) - 1).abs().mean()) > 0.02
+
+
+def test_ice_stays_lambertian_and_the_factor_is_held_at_its_fitted_range():
+    # the hot spot near the limb (the Sun and the view both ~80 deg from the zenith, the Sun
+    # behind the viewer) under a noon Sun of 80 deg: F / F_noon is ~21 there (8.5 / 0.41); it
+    # is held at brdf_max (3, the most the fit's geometries reached), and ice and snow (white
+    # and bright: Atmosphere.ice_share) take none of it, as the sea
+    from orbital_earth._core import EARTH_RADIUS as R0
+
+    atm = Atmosphere({"multiple_scattering": False}, torch.device("cpu"))
+    point = torch.tensor([R0, 0.0, 0.0], dtype=torch.float64)
+    e = math.radians(10.0)
+    out = torch.tensor([math.sin(e), -math.cos(e), 0.0], dtype=torch.float64)
+    sun = torch.tensor([math.sin(e + 1e-3), -math.cos(e + 1e-3), 0.0], dtype=torch.float64)
+    origin = point + 3000e3 * out
+    albedo = torch.tensor([[0.20, 0.15, 0.10], [0.80, 0.80, 0.82]])  # land, ice
+    args = (albedo, (-out)[None].expand(2, 3).contiguous(), torch.tensor([True, True]),
+            torch.full((2,), 3000e3, dtype=torch.float64), origin, sun, (1.0, 1.0, 1.0),
+            torch.eye(3, dtype=torch.float64))  # fmt: skip
+    lambert = atm.surface(*args)
+    noon = math.radians(80.0)  # the declination giving a noon Sun 80 deg from the zenith
+    with_brdf = atm.surface(*args, brdf=noon)
+    ratio = with_brdf / lambert
+    assert float(ratio[0].min()) == pytest.approx(3.0, rel=1e-4)  # held
+    assert torch.allclose(ratio[1], torch.ones(3), atol=1e-5)  # ice: Lambertian
+    assert float(atm.ice_share(albedo)[0]) == 0.0 and float(atm.ice_share(albedo)[1]) == 1.0
+    unheld = Atmosphere({"multiple_scattering": False, "brdf_max": 1e9}, torch.device("cpu"))
+    assert float((unheld.surface(*args, brdf=noon) / lambert)[0].min()) > 10

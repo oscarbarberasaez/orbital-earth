@@ -172,6 +172,9 @@ class Air:
     water_ratio: float
     brdf_v: float  # the land's bidirectional reflectance: its weights (brdf.factor)
     brdf_g: float
+    brdf_max: float  # its factor's ceiling (Atmosphere.brdf_max)
+    ice_lo: float  # the ramp of Atmosphere.ice_share
+    ice_hi: float
     wind: float
     sun_radius: float
     limb: wp.vec3  # the solar disc's linear limb darkening per channel
@@ -1218,7 +1221,10 @@ def surface_radiance_at(geo: Geo, lt: Light, air: Air, surf: Surface, pt: Patch,
         view = -wp.vec3(ray)
         f = brdf_factor(cosine, wp.dot(wp.vec3(normal), view), wp.dot(view, wp.vec3(lt.sun)),
                         wp.cos(lat - surf.brdf_decl), air.brdf_v, air.brdf_g)  # fmt: skip
-        lit = lit * f
+        f = wp.min(f, air.brdf_max)
+        darkest = wp.min(albedo[0], wp.min(albedo[1], albedo[2]))
+        land = 1.0 - wp.clamp((darkest - air.ice_lo) / (air.ice_hi - air.ice_lo), 0.0, 1.0)
+        lit = lit * (1.0 + land * (f - 1.0))
     speed = air.wind
     if surf.has_wind != 0:
         speed = wp.max(grid_bilinear(surf.wind, lat, lon), 0.5)

@@ -264,6 +264,13 @@ class Atmosphere:
         self.surface_brdf = brdf
         self.brdf_v = float(config.get("brdf_volumetric", 0.62))
         self.brdf_g = float(config.get("brdf_geometric", 0.19))
+        # its factor held at most at the largest it reached on the geometries it was fitted
+        # on (2.9: GOES-18 at 22:20Z over western North America), and not applied to ice and
+        # snow: where the product does not tell them apart, the share of the albedo's darkest
+        # channel over a ramp (0.3 to 0.5: 97 % of Antarctica's land, 0.3 % of the land
+        # within 55 deg of the equator, in globe-2026-09-22-v10)
+        self.brdf_max = float(config.get("brdf_max", 3.0))
+        self.ice_albedo = tuple(float(x) for x in config.get("ice_albedo", (0.3, 0.5)))
         # relief shading of the patch's land: the slope's own cosine to the Sun, with
         # `terrain_sky` of the flat ground's light kept as skylight
         self.terrain_shading = bool(config.get("terrain_shading", True))
@@ -881,6 +888,12 @@ class Atmosphere:
             albedo[:, 2] > cfg["blue_over_red"] * albedo[:, 0]
         )
 
+    def ice_share(self, albedo):
+        """The share (N,) of ice and snow of a surface albedo (N, 3) with no map of them: its
+        darkest channel over the ramp `ice_albedo`."""
+        lo, hi = self.ice_albedo
+        return torch.clamp((albedo.amin(dim=1) - lo) / (hi - lo), 0.0, 1.0)
+
     def brdf_declination(self, globe):
         """The Sun's declination (rad) of the noon reference of the land's bidirectional
         reflectance on `globe` (its day's), or None where the land is Lambertian: with
@@ -902,8 +915,9 @@ class Atmosphere:
         a map of the surface wind speed (m/s; equirectangular, rows from the north, columns
         from 180 W) for the glint, else the uniform `wind_m_s`. `brdf`: the declination (rad)
         of the noon reference of the land's bidirectional reflectance (`brdf_declination`), or
-        None (Lambertian): on the land (not the water) the light times F / F(nadir, noon) of
-        `brdf.factor`, with the ellipsoid's normal (the relief's shading apart). `split`: return
+        None (Lambertian): on the land (not the water, nor ice and snow: `ice_share`) the light
+        times F / F(nadir, noon) of `brdf.factor`, at most `brdf_max`, with the ellipsoid's
+        normal (the relief's shading apart). `split`: return
         the diffuse part and the sun glint apart (N, 3 each), for the caller to send the glint,
         a specular image of the Sun, through a cloud with the direct beam's transmittance
         instead of the diffuse light's (clouds.radiance)."""
@@ -947,7 +961,9 @@ class Atmosphere:
             f = factor(cosine, (normal.to(torch.float32) * view).sum(dim=1),
                        dot(view, sun.to(torch.float32)), torch.cos(lat - brdf), self.brdf_v,
                        self.brdf_g)  # fmt: skip
-            lit = torch.where(on_water[:, None], lit, lit * f[:, None])
+            f = torch.clamp(f, max=self.brdf_max)
+            land = torch.where(on_water, 0.0, 1.0 - self.ice_share(albedo))
+            lit = lit * (1 + land * (f - 1))[:, None]
         speed = None
         if wind is not None:
             fixed = times(point, turn.T).to(torch.float32)

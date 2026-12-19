@@ -336,6 +336,8 @@ class FastRenderer:
         a.water_red = float(atm.water["max_red"])
         a.water_ratio = float(atm.water["blue_over_red"])
         a.brdf_v, a.brdf_g = atm.brdf_v, atm.brdf_g
+        a.brdf_max = atm.brdf_max
+        a.ice_lo, a.ice_hi = atm.ice_albedo
         a.wind = atm.wind
         a.sun_radius, a.refraction = atm.sun_radius, atm.refraction
         a.limb = wp.vec3(*atm.limb_darkening)

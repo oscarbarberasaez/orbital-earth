@@ -71,9 +71,26 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   there. Both zenith angles are held at 80° beyond it ("BRDF model results at angles larger
   than 80° should be viewed with suspicion", Lucht et al. 2000, sec. IV.B, p. 982): the factor
   keeps its 80° value towards the limb and the terminator. Applied in PyTorch and in Warp
-  (exact and realtime) to the land's direct light, before the glint, not to water; ice, sea ice
-  and the NBAR's gaps take it too. `Atmosphere({"surface_brdf": ...})`: `"auto"` (the default,
-  on when the product carries the NBAR), `True`, `False`.
+  (exact and realtime) to the land's direct light, before the glint, not to water; the NBAR's
+  gaps take it too. `Atmosphere({"surface_brdf": ...})`: `"auto"` (the default, on when the
+  product carries the NBAR), `True`, `False`.
+  - **Not on ice and snow, and held at 3.** The pair was fitted on snow-free land; ice, snow
+    and sea ice keep their own albedo path in the product (not the NBAR) and stay Lambertian.
+    Where the product has no map of them, their share is read from the albedo: its darkest
+    channel over a ramp from 0.3 to 0.5 (`ice_albedo`; 97 % of Antarctica's land texels are
+    above 0.4 in globe-2026-09-22-v10, 0.3 % of the land within 55° of the equator). And the
+    factor is held at most at 3 (`brdf_max`), about the largest it reaches on the geometries
+    the pair was fitted on (2.9: GOES-18 at 22:20Z over 30–50° N, 100–125° W): the kernels'
+    hot spot grows as 1/(μs μv) towards the limb, and with the noon reference's 0.41 at 80°
+    the factor reached ~21 on the Antarctic limb. Until 2026-12-19 neither held: in the
+    disk of GOES-18 at 22:20Z (the A1 comparison, 4 km cells) the Antarctic land seen at
+    80–90° from the zenith had a red reflectance factor of 0.567 against ABI's 0.216 (a beige
+    band on the limb); now 0.175. The class of the limb south of 60° S: median render / ABI −
+    1 from +0.092 to −0.083 in the red (MAD 0.278 to 0.111), +0.057 to −0.035 in the blue;
+    the limb within 60° of the equator from −0.060 to −0.069 (the hold); the clear land
+    within VZA, SZA < 70° from +0.010 to +0.009, and the sea and the clouds unchanged. The
+    noon reference itself keeps the 80° hold of both angles: holding it lower would break the
+    anchor (the factor 1 at the NBAR's own geometry).
   - **Provisional: v = 0.62, g = 0.19**, one pair for the planet and the three channels, fitted
     on 2026-09-22 to GOES-18 ABI (five geometries) and NOAA-20 VIIRS L1b (nadir, backward and
     two forward passes) over western North America with the day's aerosol: red within ±5 % in
