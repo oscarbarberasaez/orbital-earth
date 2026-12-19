@@ -162,7 +162,7 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   shifts the mirror direction by < 1°, against a slope distribution ~12° wide). Until
   2026-12-19 the glint was set to 0 at μ0 ≤ 0 and the ground's albedo too: the glint of a
   sunset view ended in a straight edge, in the sunset view 04 of the gallery from 202 to 89 in
-  sRGB red between rows 620 and 621 (column 1040); now 174 to 164, and the glint fades over
+  sRGB red between rows 620 and 621 (column 1040); now 163 to 151 (with the camera look of the same release), and the glint fades over
   ~95 km of sea beyond the old edge (`tests/test_atmosphere.py`: continuous across μ0 = 0,
   zero 1.2° below). No facet shadowing at grazing incidence is modelled, as before.
 - **Light on the ground.** It is the direct beam plus the light the air scatters on downwards:
