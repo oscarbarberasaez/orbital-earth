@@ -102,9 +102,9 @@ The data of 2026-09-22 behind the figures of the docs:
 | Folder | Files | Size | Manifest |
 |---|---|---|---|
 | inputs (`--data`, with GEOS-FP's means of 22:30 UTC, `geosfp/aer-20260922_2230.npz`, sha256 `07eb875c5639ec03968dae5bb59e7bd429d64fe8be86cbca32fa861ce7400096`, and of 10:30 UTC, `geosfp/aer-20260922_1030.npz`, sha256 `1833f0f25062287a00adcc2ef27a019286f2419286b536b83f0e1c4ba2f7f8fb`) | 103 405 | 7 GB | `SHA256SUMS` in the folder (its sha256 `4f01da2dd5087bb99ab20117bbaeccd86e7273f7b3500d3d301de6619da71192`) |
-| global product (`globe --at 2026-09-22T22:20:00Z`, with aerosol.npy and the NBAR land; built 2026-12-18) | 10 | 287 MB | `SHA256SUMS` in the folder (its sha256 `1f01cbdbbd8b0fe1a2650aabed36bf77113fb4bad8495fd17b85316cd07b4342`) |
-| global product at the ISS photographs' time (`globe --at 2026-09-22T11:17:00Z`; built 2026-12-19) | 10 | 284 MB | `SHA256SUMS` in the folder (its sha256 `e246c114bc8ec9261a10a285ae63952209af7b67eb8e145645478fbe1ee2708f`) |
-| tiled product (from the global product of 22:20; built 2026-12-19) | 3 203 | 19 GB | `SHA256SUMS` in the folder (its sha256 `ed8a72b19373e39c61e117cb6a239ecb2d302fd7df2189267f1f651c8a900dc2`) |
+| global product (`globe --at 2026-09-22T22:20:00Z`, with aerosol.npy, the NBAR land, the water and ice fractions and the night lights on the Black Marble's grid; built 2026-12-19) | 11 | 306 MB | `SHA256SUMS` in the folder (its sha256 `dd085b69c7ef658a6fe8402d2a349bda077185a9d7be73a0bf07e9803d53e2fe`) |
+| global product at the ISS photographs' time (`globe --at 2026-09-22T11:17:00Z`; built 2026-12-19) | 11 | 304 MB | `SHA256SUMS` in the folder (its sha256 `9736b90f0d4809591974c719156e43ec581ad53ac6de040f25039eceacebd3b5`) |
+| tiled product (from the global product of 22:20, with the water fractions and the cirrus halo decaying with the distance; built 2026-12-19) | 3 203 | 19 GB | `SHA256SUMS` in the folder (its sha256 `1ec47b94959c15853aa3c123f68013222810e30a6b75d8bee553b857a200effb`) |
 | [release v1.0.0](https://github.com/oscarbarberasaez/orbital-earth/releases/tag/v1.0.0) `globe-2026-09-22.zip` | 1 | 282 MB | sha256 `fef87a456a0041fbe6442e6184124d09b04d6626b9d077c41acc34f663a44b2a` |
 
 The release's global product renders with this version as it is. It is not byte-identical to
