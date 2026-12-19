@@ -746,19 +746,20 @@ incompatible poses) and are left out. On the 35 others (five scenes: the Tibesti
 obliquely, the Sahara at nadir, the Nile delta and the Mediterranean, the Levant coast from
 Syria, the Levant coast and the Dead Sea at 78–290 mm), each pixel's rendered luminance with
 the photo's own settings, E = L t S / N², is compared with the photo's luminance (the figures
-below: `validation/iss_exposure.py` on globe-2026-09-22T1117-v10, a product built `--at`
-11:17 UTC with this release's atmosphere; the figures before, γ 0.74, 0.17 / 0.24 stops and
+below: `validation/iss_exposure.py` on globe-2026-09-22T1117-v11, a product built `--at`
+11:17 UTC with this release's atmosphere and water fractions, the cameras' poses kept fixed in
+`validation/iss_poses.json` (the search is fragile on the Levant's hazy frames); the figures before, γ 0.74, 0.17 / 0.24 stops and
 1.0 stop, were measured on a product of 2026-12-17 that no longer exists):
 
 - what it tests: the exposure's scaling with t S / N² (1.66 stops across the photographs) and,
   weakly, the radiance across scenes (the rendered luminances span only 1.5 stops);
-- with one response fitted to all (log-linear, γ = 0.87, 18 % grey at E = 8.1) the photos'
+- with one response fitted to all (log-linear, γ = 0.88, 18 % grey at E = 8.2) the photos'
   offsets have a standard deviation of 0.13 stops; each scene evaluated on a response fitted to
-  the four others, 0.19 stops (from −0.32 to +0.42); two photographs of one scene at f/14 and
+  the four others, 0.19 stops (from −0.32 to +0.43); two photographs of one scene at f/14 and
   f/22 differ by up to ~0.4 stops: the exposure holds to ~0.2–0.5 stops, not better;
 - absolute: the fitted 18 % grey sits 0.9 stop below the standard's (CIPA DC-004 and
   ISO 12232: E = 10/q = 15.4): the catalogue JPEGs render brighter than the standard and/or the
-  rendered radiance is low; JPEGs cannot tell them apart. The slope of the response (0.87 on all the blocks, 0.80 on the land alone) is not the
+  rendered radiance is low; JPEGs cannot tell them apart. The slope of the response (0.88 on all the blocks, 0.80 on the land alone) is not the
   sRGB-decoded JPEG's of a linear camera either: the camera's tone curve and the render's
   contrast are confounded;
 - the open sea against the land beside it (`--globe`: the blocks of open water in the

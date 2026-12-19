@@ -13,12 +13,16 @@ response to all (blocks of 16 px), leaving out the two 95 mm photographs whose p
 (150526, 150527), and evaluates each scene on a response fitted to the others.
 
 Claim (docs/model.md, "Validation against ISS photographs"; README, "Exposure"): 35
-photographs, the settings span 1.66 stops; one response for all (gamma 0.87) leaves the
+photographs, the settings span 1.66 stops; one response for all (gamma 0.88) leaves the
 photos' offsets a standard deviation of 0.13 stops, each scene held out 0.19; the fitted 18 %
 grey 0.9 stop below the standard output sensitivity's (CIPA DC-004, after ISO 12232). Measured
-on 2026-12-19 on a product built with the final atmosphere (globe-2026-09-22T1117-v10); the
-figures before (gamma 0.74, 0.17 / 0.24 stops, 1.0 stop) were measured on a product of
-2026-12-17 that no longer exists.
+on 2026-12-19 on globe-2026-09-22T1117-v11 (the final atmosphere, the water fractions and the
+glint's direct beam), with the poses kept in validation/iss_poses.json (`--search-poses` finds
+them again: on the Levant's hazy frames the search is fragile, correlation 0.07-0.15, and on
+v11 it lands up to 8.5 deg away, which widens the spreads to 0.149 / 0.227). On v10 with these
+poses: gamma 0.874, 18 % grey -0.925 stop; the fixes move gamma by +0.002 (the code) and +0.005
+(the product's water fractions) and leave the spreads unchanged. The figures before (gamma 0.74,
+0.17 / 0.24 stops, 1.0 stop) were measured on a product of 2026-12-17 that no longer exists.
 
 Needs a CUDA GPU (~5 GB free) and a global product of the day (`--globe`; the docs' run used
 one built `--at` 11:17 UTC, the photos' time); downloads 37 x ~0.2 MB into
@@ -45,6 +49,10 @@ EOL = "https://eol.jsc.nasa.gov"
 FRAMES = range(150509, 150546)
 LEVANT = 150530  # the first frame of the Levant
 EXCLUDED = ("ISS075-E-150526", "ISS075-E-150527")  # the 95 mm pair whose poses failed
+# The cameras' poses, found once (examples/validate_iss.py, product of e1ab09b) and kept: the
+# validation measures the exposure, and the search is fragile on the Levant's hazy frames
+# (correlation 0.07-0.15), where a changed product can move it by up to 8.5 deg.
+POSES = HERE / "iss_poses.json"
 EXIF_TAGS = ("ExposureTime", "FNumber", "ISOSpeedRatings", "PhotographicSensitivity",
              "FocalLength", "Model", "ExposureBiasValue", "ExposureProgram", "MeteringMode",
              "DateTimeOriginal", "LensModel", "FocalPlaneXResolution")  # fmt: skip
@@ -138,6 +146,8 @@ def main():
                                 formatter_class=argparse.RawDescriptionHelpFormatter)  # fmt: skip
     p.add_argument("--globe", type=Path, required=True, help="a global product of 2026-09-22")
     p.add_argument("--memory-fraction", type=float, default=0.6)
+    p.add_argument("--search-poses", action="store_true",
+                   help=f"search for each camera's pose again instead of using {POSES.name}")
     a = p.parse_args()
     t0 = time.time()
     root = CACHE / "iss"
@@ -148,10 +158,11 @@ def main():
     for group, width in (([k for k in meta if int(k[-6:]) < LEVANT], 4096),
                          ([k for k in meta if int(k[-6:]) >= LEVANT], 8192)):  # fmt: skip
         part = runs / f"poses-{width}.json"
-        if not part.exists():
+        if not a.search_poses or not part.exists():  # the fixed poses: always render again
             _run([EXAMPLES / "validate_iss.py", "--globe", a.globe, "--photos", photos,
                   "--output", runs, "--env-width", width, "--only", ",".join(group),
-                  "--memory-fraction", a.memory_fraction])  # fmt: skip
+                  "--memory-fraction", a.memory_fraction,
+                  *([] if a.search_poses else ["--poses", POSES])])  # fmt: skip
             (runs / "poses.json").replace(part)
         poses.update(json.loads(part.read_text(encoding="utf-8")))
     (runs / "poses.json").write_text(json.dumps(poses, indent=1), encoding="utf-8")
@@ -172,13 +183,13 @@ def main():
         "settings' span <= 1.665 stops": (s["exposure_range_stops"], "<=", 1.665),
         "offsets' std. dev. (0.13 stops)": (s["offset_spread_stops_sd"], "<=", 0.135),
         "held out, std. dev. (0.19 stops)": (s["held_out_spread_stops_sd"], "<=", 0.195),
-        "gamma >= 0.865": (s["fit_gamma"], ">=", 0.865),
-        "gamma <= 0.875": (s["fit_gamma"], "<=", 0.875),
+        "gamma >= 0.876": (s["fit_gamma"], ">=", 0.876),
+        "gamma <= 0.886": (s["fit_gamma"], "<=", 0.886),
         "18 % grey vs ISO 12232 >= -0.975 stops": (s["fit_vs_iso_stops"], ">=", -0.975),
         "18 % grey vs ISO 12232 <= -0.875 stops": (s["fit_vs_iso_stops"], "<=", -0.875),
     }  # fmt: skip
     return report("iss_exposure", "35 ISS photographs, settings over 1.66 stops: one response "
-                  "(gamma 0.87) leaves 0.13 stops, 0.19 held out; 18 % grey 0.9 stop below "
+                  "(gamma 0.88) leaves 0.13 stops, 0.19 held out; 18 % grey 0.9 stop below "
                   "ISO 12232 (docs/model.md)", checks, numbers, time.time() - t0)  # fmt: skip
 
 

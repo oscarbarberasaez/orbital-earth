@@ -197,7 +197,11 @@ def main():
     p.add_argument("--env-width", type=int, default=4096)
     p.add_argument("--memory-fraction", type=float, default=0.6)
     p.add_argument("--only", help="comma-separated photo IDs (default: all)")
+    p.add_argument("--poses", type=Path,
+                   help="JSON {photo ID: [yaw, pitch, roll (deg), corr]}: use these poses "
+                        "instead of searching for them")  # fmt: skip
     a = p.parse_args()
+    fixed = json.loads(a.poses.read_text(encoding="utf-8")) if a.poses else {}
     a.output.mkdir(parents=True, exist_ok=True)
     meta = json.loads((a.photos / "photos.json").read_text())
     if a.only:
@@ -227,7 +231,10 @@ def main():
             target = geodetic_to_ecef(*m["ml_centre"], 0.0) - position
             east, north, up = (target @ axes[:, i] for i in range(3))
             prior = (math.atan2(east, north), math.atan2(-up, math.hypot(east, north)))
-        pose, corr = find_pose(env, srgb_to_linear(photo), fx, device, prior)
+        if pid in fixed:
+            pose, corr = np.radians(fixed[pid][:3]), float(fixed[pid][3])
+        else:
+            pose, corr = find_pose(env, srgb_to_linear(photo), fx, device, prior)
         rot_enu = rotation(*pose)
         k = np.array([[fx, 0, w / 2], [0, fx, h / 2], [0, 0, 1.0]])
         cam = Camera(position, axes @ rot_enu, k, w, h)
