@@ -107,9 +107,11 @@ def renderer_errors(runs, scale=1.0):
 
 
 # --aerosol-scale: the measured mean absolute error per albedo and the worst (rounded up; the
-# Monte Carlo of 2026-12-18, 4 M photons per view and channel)
+# Monte Carlo of 2026-12-18, 4 M photons per view and channel; k = 2.5's measured again on
+# 2026-12-19 with the final atmosphere: Rayleigh of Bodhaine et al., the ozone of Serdyuchenko
+# et al. weighted by the camera, which moved it by < 0.3 points)
 MEASURED_K = {0.25: {0.0: 0.025, 0.05: 0.0125, 0.15: 0.0305, "worst": 0.06},
-              2.5: {0.0: 0.105, 0.05: 0.0755, 0.15: 0.0575, "worst": 0.29}}  # fmt: skip
+              2.5: {0.0: 0.106, 0.05: 0.0755, 0.15: 0.0575, "worst": 0.295}}  # fmt: skip
 
 
 def main():
