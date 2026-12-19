@@ -601,6 +601,29 @@ def test_a_tiled_product_assembles_and_moves_its_blocks(tmp_path):
                if isinstance(x, torch.Tensor))  # fmt: skip
 
 
+def test_tiled_clouds_move_by_whole_texels_unless_bilinear(tmp_path):
+    # a move of 1.4 texels east: "nearest" (default) reads the texel one west, the colours
+    # unmixed; "bilinear" mixes the two texels 1 and 2 west (the earlier blur of the clouds)
+    from orbital_earth.tiled import TiledLayer
+
+    folder = _tiled_folder(tmp_path, 1.4 * 5.625)
+    lut = torch.tensor(look_decode_table())
+    for mode in ("nearest", "bilinear"):
+        atm = Atmosphere({"multiple_scattering": False, "steps": 8, "cloud_advection": mode},
+                         "cpu")  # fmt: skip
+        layer = TiledLayer(folder, atm, 0.85)
+        source = layer.assemble(0, 0, 0, 1)
+        m = layer._moved(source, (0.0, 90.0, -180.0), ((0, 16), (16, 32)), "cpu")["own"]
+        lin = lut[torch.as_tensor(source["own"].astype(np.int64))]
+        one, two = lin[:, 15:31], lin[:, 14:30]
+        if mode == "nearest":
+            assert torch.allclose(m, one, atol=1e-4)
+        else:
+            assert torch.allclose(m, 0.6 * one + 0.4 * two, atol=2e-3)
+    with pytest.raises(ValueError):
+        Atmosphere({"cloud_advection": "cubic"}, "cpu")
+
+
 def test_npz_files_read_as_numpy_reads_them(tmp_path):
     from orbital_earth.tiled import load_npz
 

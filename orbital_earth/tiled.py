@@ -343,8 +343,15 @@ class TiledLayer:
         dlat, dlon = self._offsets(lat, lon, device)
         h, w = arrays.shape if isinstance(arrays, _Joined) else arrays["own"].shape[:2]
         # source texel coordinates in `arrays`, normalised for grid_sample (texel centres)
-        src_r = (rows.to(torch.float32)[:, None] - dlat / self.deg).contiguous()
-        src_c = (cols.to(torch.float32)[None, :] + dlon / self.deg).contiguous()
+        shift_r, shift_c = dlat / self.deg, dlon / self.deg
+        if self.atm.cloud_advection == "nearest":
+            # whole texels: each texel reads one source texel's centre. A bilinear read at the
+            # wind's fractional shifts averaged neighbours and widened the clouds (~x1.1 in
+            # size at equal cover on ISS075-E-150533's cumulus); the place errs by <= half a
+            # texel (~250 m at level 7)
+            shift_r, shift_c = torch.round(shift_r), torch.round(shift_c)
+        src_r = (rows.to(torch.float32)[:, None] - shift_r).contiguous()
+        src_c = (cols.to(torch.float32)[None, :] + shift_c).contiguous()
         fast_adv = _fast_advect(device)
         grid = None
         lut = torch.tensor(srgb_decode_table(), dtype=torch.float32, device=device)

@@ -280,6 +280,12 @@ class Atmosphere:
         self.low_top = float(config.get("patch_low_top_m", 2000.0))
         # the patches' clouds on the day's retrieved tops and thicknesses (tops.npy, thick.npy)
         self.real_tops = bool(config.get("real_tops", True))
+        # the tiled clouds moved by the wind to the instant: by whole texels ("nearest") or
+        # read bilinearly at the fractional shift ("bilinear", earlier: it blurred them)
+        self.cloud_advection = str(config.get("cloud_advection", "nearest"))
+        if self.cloud_advection not in ("nearest", "bilinear"):
+            raise ValueError("cloud_advection: 'nearest' or 'bilinear', not "
+                             f"{self.cloud_advection!r}")
         self.relief_diffuse = float(config.get("cloud_relief_diffuse", 0.3))
         # a face square to a Sun 3 deg high is ~20 x brighter than the flat layer
         self.relief_max = float(config.get("cloud_relief_max", 30.0))

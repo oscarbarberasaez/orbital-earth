@@ -357,7 +357,15 @@ geopotential heights), iterated so that each cloud is traced back to its own pas
 (`data.advect`, `data.winds`). A cloud system moves as one: the steering heights are smoothed
 over 100 km and the winds over 2° (with each texel's own height the texture tore where low and
 high clouds lie side by side, and over hours the wind's small-scale shear drew it into threads,
-which real clouds outlive by regenerating). The clear surface does not move. The mean wind of
+which real clouds outlive by regenerating). The clear surface does not move. The tiled
+product's clouds are moved by whole texels (`cloud_advection` "nearest", the default): each
+texel reads one source texel, its place off by at most half a texel (~250 m at level 7). Read
+bilinearly at the wind's fractional shift ("bilinear", earlier) each texel averaged up to four,
+and the clouds came out wider: on the cumulus of ISS075-E-150533 (22 windows of 24 km over the
+sea, the photograph and the render both seen at 490 m and thresholded at the same cover) the
+area-weighted median diameter went from 1.75 km by whole texels to 1.91 km bilinear (1.70 km
+not moved at all; 1.51 km in the product itself, 1.18 km in the photograph), and the shape
+metric's mean gap in power over 0.5–8 km from 0.50 to 0.41 decades. The mean wind of
 the 45 hPa below the top (three slices in pressure, the standard atmosphere's heights), as
 Velden & Bedka's layer, was tried on 2026-12-19 and left out: on the same product
 (globe-2026-09-22-v9) it erred by 8.88 km smoothed and 5.50 km raw (`validation/advection.py`)
