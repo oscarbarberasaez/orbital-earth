@@ -413,7 +413,9 @@ The night side has three sources of light:
   the Sun (~350 lm W⁻¹ in the band, an own estimate: the band's spectral response, NOAA's, and
   measured street-lamp spectra, LICA-UCM's, give 333–451 lm W⁻¹ for high-pressure sodium and
   ~600 for 4000 K LEDs; our calculation). City centres brighter than that are lost in the composite: they render as
-  plateaus. The lights are seen through the clouds and the air.
+  plateaus. The composite draws the brightest centres white, where red less blue would read
+  them dimmer than the saturated pixels; a pixel of full red is taken as saturated (those white
+  pixels measure a median of 28 nW cm⁻² sr⁻¹ on the same night: still rendered at the plateau). The lights are seen through the clouds and the air.
 - **Moonlight.** It is a second pass of the whole model lit by the Moon. The Moon's direction and
   distance come from the Astronomical Almanac's low-precision formulae (2019, p. D22: ~0.3° in
   ecliptic longitude, 0.2 Earth radii, ~0.3 %, in distance; checked on the 2026
@@ -617,8 +619,8 @@ obliquely, the Sahara at nadir, the Nile delta and the Mediterranean, the Levant
 Syria, the Levant coast and the Dead Sea at 78–290 mm), each pixel's rendered luminance with
 the photo's own settings, E = L t S / N², is compared with the photo's luminance (the figures
 below: `validation/iss_exposure.py` on globe-2026-09-22T1117-v10, a product built `--at`
-11:17 UTC with this release's atmosphere; it holds the earlier figures, γ 0.74 and 1.0 stop,
-and fails on both):
+11:17 UTC with this release's atmosphere; the figures before, γ 0.74, 0.17 / 0.24 stops and
+1.0 stop, were measured on a product of 2026-12-17 that no longer exists):
 
 - what it tests: the exposure's scaling with t S / N² (1.66 stops across the photographs) and,
   weakly, the radiance across scenes (the rendered luminances span only 1.5 stops);

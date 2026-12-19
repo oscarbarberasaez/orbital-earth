@@ -12,7 +12,10 @@ Below saturation the radiance rises as v^0.5 to v^0.85 depending on the backgrou
 ~2 km the spill of nearby lights raises the faint pixels): taken as 8 v^0.85. The lights
 written are that radiance relative to the saturated value, resampled onto the global product's
 grid; `render.NIGHT_LIGHTS_RADIANCE` is the saturated value in the renderer's units. City
-centres brighter than ~12 nW are not recovered: the visualisation lost them.
+centres brighter than ~12 nW are not recovered: the visualisation lost them. It draws the
+brightest white (R = B = 255), which red less blue would read as dimmer than the saturated
+pixels: those are taken as saturated (they measure a median of 28 nW, 9.9 with the saturated
+ones; the saturated set alone, 8).
 """
 
 from pathlib import Path
@@ -27,6 +30,7 @@ BLUE_WEIGHT = 0.6
 # radiance (nW cm-2 sr-1) of the visualisation's value v: GAIN v^EXPONENT below saturation,
 # SATURATED above (`calibrate`, 2026-09-13, Europe and the United States)
 GAIN, EXPONENT, SATURATED, SATURATION_V = 8.0, 0.85, 12.0, 0.98
+FULL_RED = 254  # a pixel of full red: a saturated (or brighter, drawn white) city
 
 
 def radiance_of(v):
@@ -37,10 +41,15 @@ def radiance_of(v):
 
 def lights_value(rgb):
     """The lights' value v in [0, 1] of Black Marble pixels (uint8 RGB): linear red less 0.6 x
-    blue, 1 at a saturated city (R, B = 255, 242)."""
-    lin = srgb_decode(np.asarray(rgb, np.float32) / 255)
+    blue, 1 at a saturated city (R, B = 255, 242). The brightest centres are drawn white (R, B =
+    255, 255), where red less blue falls to 0.85: any pixel of full red is taken as saturated
+    (on 2026-09-13 the day/night band measured those white pixels at a median of 28 nW cm-2
+    sr-1, brighter than the saturated ones, `calibrate`)."""
+    rgb = np.asarray(rgb, np.float32)
+    lin = srgb_decode(rgb / 255)
     white = srgb_decode(np.array([255, 242], np.float32) / 255)
     light = (lin[..., 0] - BLUE_WEIGHT * lin[..., 2]) / (white[0] - BLUE_WEIGHT * white[1])
+    light = np.where(rgb[..., 0] >= FULL_RED, 1.0, light)
     return np.clip(light, 0, 1).astype(np.float32)
 
 

@@ -566,3 +566,14 @@ def test_smooth_columns_keep_positive_thicknesses_and_ramp_a_jump_of_the_top():
     step = np.diff(t[20])
     assert step.max() < 0.5 * (9000 - 1500)  # a slope over a few texels, not a wall
     assert t[20, 0] == pytest.approx(1500, rel=0.05) and t[20, -1] == pytest.approx(9000, rel=0.05)
+
+
+def test_the_composites_white_city_centres_are_saturated_not_dimmer():
+    # the Black Marble draws its brightest centres white (255, 255, 255): red less 0.6 x blue
+    # alone would read them at 0.85, below the saturated warm white (255, 242, 242)
+    from orbital_earth.data.lights import lights_value, radiance_of
+
+    pixels = np.array([[[255, 242, 242], [255, 255, 255], [120, 90, 80]]], np.uint8)
+    v = lights_value(pixels)[0]
+    assert v[0] == 1.0 and v[1] == 1.0
+    assert radiance_of(v[1]) == radiance_of(v[0]) > radiance_of(v[2])
