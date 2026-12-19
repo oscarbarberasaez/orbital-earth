@@ -480,7 +480,10 @@ def radiance(view, k, u, v, globe, atm, patch, k_rgb, samples=1, chunk=8_000_000
     dark = ground & ((ground_point * sun).sum(dim=1) < 0.05 * norm(ground_point))
     del ground_point
     if lights is not None and bool(dark.any()) and getattr(globe, "lights", None) is not None:
-        glow = ground_albedo(rays, origin, d_ground, turn, k[0, 0], float(samples), globe.lights)
+        # the lights' texels (~2 km) read with the cubic B-spline: smooth when magnified,
+        # their flux kept (bilinearly, each texel drew a lit square)
+        glow = ground_albedo(rays, origin, d_ground, turn, k[0, 0], float(samples), globe.lights,
+                             bspline=True)  # fmt: skip
         emission = torch.where(ground[:, None], glow * lights[None, :], 0.0)
         del glow
     seen = torch.ones(len(rays), dtype=torch.float32, device=device)

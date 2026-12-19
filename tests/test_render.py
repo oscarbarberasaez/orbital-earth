@@ -949,3 +949,37 @@ def test_the_glint_is_weighted_by_the_texels_share_of_open_water(tmp_path):
     glint = out[255] - out[0]
     assert glint[1] > 0.5 * out[255][1]  # the glint dominates the nadir view of the sea
     assert np.allclose((out[128] - out[0]) / glint, 128 / 255, atol=0.01)
+
+
+def test_the_lights_bspline_read_keeps_their_flux_and_draws_no_texel_square():
+    # one lit texel among dark ones, magnified 64 times: bilinearly a pyramid with creases at
+    # the texel centres (its second difference a spike there); with the cubic B-spline a smooth
+    # bump of the same integral (the mean over the map is kept) and never negative
+    from orbital_earth._core import prefiltered
+
+    height, width = 16, 32
+    image = np.zeros((height, width, 1), np.float32)
+    image[8, 10, 0] = 1.0
+    tex = Texture.from_linear(image, "cpu", torch.float32)
+    n = 64
+    rows = (torch.arange(height * n, dtype=torch.float64) + 0.5) / n
+    cols = (torch.arange(width * n, dtype=torch.float64) + 0.5) / n
+    lat = (0.5 - rows / height) * math.pi
+    lon = (cols / width - 0.5) * 2 * math.pi
+    la, lo = torch.meshgrid(lat, lon, indexing="ij")
+    la, lo = la.reshape(-1), lo.reshape(-1)
+    foot = torch.zeros_like(la)
+    reads = {}
+    for name, bspline in (("bilinear", False), ("bspline", True)):
+        v = prefiltered(la, lo, foot, tex.atlas, tex.levels, bspline)[0].double()
+        reads[name] = v.reshape(height * n, width * n)
+    for v in reads.values():  # the flux: one texel's worth over the map
+        assert abs(float(v.mean()) * height * width - 1.0) < 1e-6
+    assert float(reads["bspline"].min()) >= 0
+    line = {k: v[8 * n + n // 2] for k, v in reads.items()}  # through the lit texel's row
+
+    def crease(x):  # the largest second difference, in units of the peak / texel^2
+        return float((x[2:] - 2 * x[1:-1] + x[:-2]).abs().max() * n * n / x.max())
+
+    assert crease(line["bilinear"]) > 60  # the kink: ~2 n at the centre
+    assert crease(line["bspline"]) < 4  # the B-spline's curvature: 2 / (2/3) at most

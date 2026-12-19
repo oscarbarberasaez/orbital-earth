@@ -53,7 +53,11 @@ def _renderer(device, backend="torch", aod=False, **kwargs):
     180 W to 0.33 at 180 E (the profile's times ~0.25 to ~2.6); "mix": also its share of
     continental species, 0 at 90 S to 1 at 90 N; "brdf": no aerosol map, the land's
     bidirectional reflectance on; "fractions": that, and the texels' shares of open water (0
-    to 1 from 180 W to 0 E, none on the land) and of ice (on the land, 0 to 1 northwards)."""
+    to 1 from 180 W to 0 E, none on the land) and of ice (on the land, 0 to 1 northwards);
+    "lights": no aerosol map, night lights on the land (one texel in four lit, read with the
+    cubic B-spline)."""
+    lights = aod == "lights"
+    aod = False if lights else aod
     fractions = aod == "fractions"
     brdf = aod in ("brdf", "fractions")
     aod = False if brdf else aod
@@ -71,6 +75,12 @@ def _renderer(device, backend="torch", aod=False, **kwargs):
         share[:, :90, 0] = np.linspace(0.0, 1.0, 90)[None, :]
         share[:, 90:, 1] = np.linspace(1.0, 0.0, 90)[:, None]
         globe.fractions = Texture.from_linear(share, atm.device, torch.uint8)
+    if lights:
+        from orbital_earth.globe import Texture
+
+        codes = np.zeros((90, 180, 1), np.uint8)
+        codes[::2, 90::2] = 255
+        globe.lights = Texture.from_srgb(codes, atm.device, torch.float16)
     if aod == "mix":
         lat = 90 - (np.arange(90) + 0.5) * 2
         globe.aod_continental = torch.tensor(np.tile(((lat + 90) / 180)[:, None], (1, 180)),
@@ -99,7 +109,7 @@ def test_the_backend_choice():
         assert _renderer("cpu", backend="auto", quality="realtime").quality == "exact"
 
 
-@pytest.mark.parametrize("aod", [False, True, "mix", "brdf", "fractions"])
+@pytest.mark.parametrize("aod", [False, True, "mix", "brdf", "fractions", "lights"])
 @pytest.mark.parametrize("device", WARP_DEVICES)
 def test_warp_matches_torch_on_a_synthetic_globe(device, aod):
     # the same maths: with the reference's jitter ("exact"), the two backends agree to float

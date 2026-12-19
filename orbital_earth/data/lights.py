@@ -10,8 +10,11 @@ ones; city centres and suburbs alike) measure ~12 nW cm-2 sr-1 (their median 8, 
 17, a tenth above the layer's 38 nW cap).
 Below saturation the radiance rises as v^0.5 to v^0.85 depending on the background removed (at
 ~2 km the spill of nearby lights raises the faint pixels): taken as 8 v^0.85. The lights
-written are that radiance relative to the saturated value, resampled onto the global product's
-grid; `render.NIGHT_LIGHTS_RADIANCE` is the saturated value in the renderer's units. City
+written are that radiance relative to the saturated value, on the Black Marble's own grid
+(512 px a 9 deg tile, 20480 x 10240, calibrated pixel by pixel as measured; not reduced to the
+surface's grid, 3/4 of it, by averaging the tiles' codes; the renderer reads them with a cubic
+B-spline, `_core.prefiltered`); `render.NIGHT_LIGHTS_RADIANCE` is the saturated value in the
+renderer's units. City
 centres brighter than ~12 nW are not recovered: the visualisation lost them. It draws the
 brightest white (R = B = 255), which red less blue would read as dimmer than the saturated
 pixels: those are taken as saturated (they measure a median of 28 nW, 9.9 with the saturated
@@ -53,17 +56,20 @@ def lights_value(rgb):
     return np.clip(light, 0, 1).astype(np.float32)
 
 
-def lights_grid(folder, height, width):
+def lights_grid(folder, height=None, width=None):
     """Lights (height, width, float32 in [0, 1]: radiance relative to a saturated city) on a
-    global equirectangular grid from the Black Marble tiles in `folder`."""
+    global equirectangular grid from the Black Marble tiles in `folder`: by default the tiles'
+    own grid (512 px a tile), else reduced by area to (height, width)."""
     todo, span = tiles([-90.0, 90.0, -180.0, 179.999], NIGHT_LIGHTS_LEVEL)
     rows = sorted({r for r, _ in todo})
     cols = sorted({c for _, c in todo})
-    size = max(16, round(512 * height / (len(rows) * 512)))  # near the target resolution
+    size = 512 if height is None else max(16, round(512 * height / (len(rows) * 512)))
     image = _assemble_png(folder, rows, cols, size)
     # the stylised Earth under the lights is bluish (blue ~2 x red even on ice and desert),
     # the lights warm white: red less 0.6 x blue is zero on the first and keeps the second
     light = (radiance_of(lights_value(image)) / SATURATED).astype(np.float32)
+    if height is None or light.shape[:2] == (height, width):
+        return light
     return cv2.resize(light, (width, height), interpolation=cv2.INTER_AREA)
 
 
@@ -146,12 +152,10 @@ def calibrate(bm_folder, dnb_folder, colormap_xml, boxes, level=5):
 
 
 def add_lights(globe_dir, data_root):
-    """Write lights.png into a global product (its grid from its surface.png) from the Black
-    Marble tiles under `data_root`; False when they are not there."""
+    """Write lights.png into a global product (on the Black Marble's own grid, `lights_grid`)
+    from the Black Marble tiles under `data_root`; False when they are not there."""
     tiles_dir = folder(Path(data_root).expanduser())
     if not tiles_dir.exists():
         return False
-    globe_dir = Path(globe_dir)
-    height, width = cv2.imread(str(globe_dir / "surface.png"), cv2.IMREAD_REDUCED_GRAYSCALE_8).shape
-    write_lights(lights_grid(tiles_dir, height * 8, width * 8), globe_dir / "lights.png")
+    write_lights(lights_grid(tiles_dir), Path(globe_dir) / "lights.png")
     return True

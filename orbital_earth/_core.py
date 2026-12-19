@@ -296,10 +296,43 @@ def grid_bilinear(grid, lat, lon):
             + tap(r0 + 1, c0) * fr * (1 - fcol) + tap(r0 + 1, c1) * fr * fcol)  # fmt: skip
 
 
-def prefiltered(lat, lon, footprint, atlas, levels):
+def bspline_weights(f):
+    """The uniform cubic B-spline's weights (four (N,) tensors) of the taps i - 1 .. i + 2 at
+    a fraction f of the way from tap i to i + 1: non-negative, summing to 1, and each tap's
+    kernel integrating to one texel (the mean, so a flux, is kept)."""
+    g = 1 - f
+    f2 = f * f
+    return g * g * g / 6, (3 * f2 * f - 6 * f2 + 4) / 6, (-3 * f2 * f + 3 * f2 + 3 * f + 1) / 6, \
+        f2 * f / 6
+
+
+def bspline_level(lat, lon, atlas, offset, height, width, ch=0):
+    """The cubic B-spline read (N,) of channel `ch` of one level of a pyramid: 4 x 4 taps,
+    rows clamped at the poles, columns wrapping."""
+    rows = torch.clamp((0.5 - lat / math.pi) * height - 0.5, min=0)
+    rows = torch.minimum(rows, (height - 1).to(lat.dtype))
+    cols = (lon / (2 * math.pi) + 0.5) * width - 0.5
+    r = torch.floor(rows).long()
+    c = torch.floor(cols).long()
+    wr = bspline_weights(rows - r)
+    wc = bspline_weights(cols - c)
+    out = None
+    for i in range(4):
+        row = offset + torch.minimum(torch.clamp(r + (i - 1), min=0), height - 1) * width
+        line = None
+        for j in range(4):
+            v = texel_load(atlas[row + torch.remainder(c + (j - 1), width), ch], lat.dtype) * wc[j]
+            line = v if line is None else line + v
+        out = line * wr[i] if out is None else out + line * wr[i]
+    return out
+
+
+def prefiltered(lat, lon, footprint, atlas, levels, bspline=False):
     """Trilinear read (a list of (N,) per channel) of a texture pyramid (`atlas` (n, C) with the
     (offset, height, width) of each level in `levels`) at the level of a ground `footprint` (m):
-    level 0 for footprints up to about one texel."""
+    level 0 for footprints up to about one texel. `bspline`: each level read with the cubic
+    B-spline (`bspline_level`) instead of bilinearly: no texel's square drawn when magnified
+    (the night lights)."""
     count = levels.shape[0]
     texel = math.pi * EARTH_RADIUS / levels[0, 1].to(lat.dtype)
     lam = torch.log2(torch.clamp(footprint / texel, min=1e-12)) + MIP_BIAS
@@ -310,6 +343,11 @@ def prefiltered(lat, lon, footprint, atlas, levels):
     out = None  # lists built anew, not assigned into (that breaks a compiled graph)
     for level, weight in ((low, 1 - t), (low + 1, t)):
         offset, height, width = levels[level, 0], levels[level, 1], levels[level, 2]
+        if bspline:
+            values = [bspline_level(lat, lon, atlas, offset, height, width, ch) * weight
+                      for ch in range(channels)]  # fmt: skip
+            out = values if out is None else [o + v for o, v in zip(out, values, strict=True)]
+            continue
         rows = torch.clamp((0.5 - lat / math.pi) * height - 0.5, min=0)
         rows = torch.minimum(rows, (height - 1).to(lat.dtype))
         cols = (lon / (2 * math.pi) + 0.5) * width - 0.5

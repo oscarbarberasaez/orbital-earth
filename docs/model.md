@@ -487,6 +487,25 @@ The night side has three sources of light:
   plateaus. The composite draws the brightest centres white, where red less blue would read
   them dimmer than the saturated pixels; a pixel of full red is taken as saturated (those white
   pixels measure a median of 28 nW cm⁻² sr⁻¹ on the same night: still rendered at the plateau). The lights are seen through the clouds and the air.
+  - Their grid is the composite's own (512 px a 9° tile, 20480 × 10240, ~1.95 km), and the
+    calibration is applied to its own pixels, where it was measured. The renderer reads them
+    with the uniform cubic B-spline (4 × 4 texels, weights ≥ 0 summing to 1, each texel's
+    kernel integrating to one texel: the flux is kept; `_core.bspline_level`, Warp's
+    `level_read1_bspline`), on both levels of the trilinear read; the other maps stay bilinear.
+    The B-spline smooths: a lone lit texel peaks at 4/9 of its value, spread over 4 × 4 texels;
+    a plateau wider than ~3 texels keeps its value.
+  - Until 2026-12-19 the tiles were reduced from 512 to 384 px (the surface's 15360 × 7680
+    grid, 4:3 of the composite's) by averaging their sRGB codes before the calibration, and the
+    lights were read bilinearly. Seen from 420 km at night (the gallery's view 06, ~6 pixels a
+    texel), the bilinear read drew each texel as a square pyramid: the render's mean |second
+    difference| across a texel's centre was 2.2 times that away from them (3.3 against 1.5,
+    sRGB luminance), with a period of three texels from the 4:3 resampling; now 1.1 (2.3
+    against 2.1) and no period. Calibrating the composite's own pixels instead of averaged
+    codes raises the lights' area mean by 8.9 % (the same in float and in the 8-bit maps; the
+    saturated pixels, 0.2 % of the area, carry 59 % of it): the saturation's test and the
+    power law are not linear, and an average of codes is not the codes' average radiance.
+  - Not recovered: the plateau of the saturated pixels (the composite's, above): a city
+    centre is a flat disc at the saturated radiance, its edges now smooth.
 - **Moonlight.** It is a second pass of the whole model lit by the Moon. The Moon's direction and
   distance come from the Astronomical Almanac's low-precision formulae (2019, p. D22: ~0.3° in
   ecliptic longitude, 0.2 Earth radii, ~0.3 %, in distance; checked on the 2026

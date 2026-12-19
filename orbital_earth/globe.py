@@ -509,10 +509,11 @@ def smooth_wind(wind, factor=8, sigma=4.0):
     return torch.clamp(blur_wrap(up, sigma), min=0.0).contiguous()
 
 
-def ground_albedo(rays, origin, distance, turn, k00, samples, ground):
+def ground_albedo(rays, origin, distance, turn, k00, samples, ground, bspline=False):
     """Albedo (N, 3, float32) of the global surface where the rays meet the ground: the
     texture pyramid at the footprint of each sample (the pixel angle times the range, over
-    the square root of the incidence cosine, divided by the samples per pixel side)."""
+    the square root of the incidence cosine, divided by the samples per pixel side);
+    `bspline`: read with the cubic B-spline (`_core.prefiltered`)."""
     point = origin + distance[:, None] * rays
     fixed = (point[:, 0:1] * turn.T[0] + point[:, 1:2] * turn.T[1]
              + point[:, 2:3] * turn.T[2]).to(torch.float32)  # fmt: skip
@@ -525,7 +526,7 @@ def ground_albedo(rays, origin, distance, turn, k00, samples, ground):
     lat = geodetic(torch.arcsin(torch.clamp(fixed[:, 2] / EARTH_RADIUS, -1, 1)))
     lon = torch.atan2(fixed[:, 1], fixed[:, 0])
 
-    base = prefiltered(lat, lon, footprint, ground.atlas, ground.levels)
+    base = prefiltered(lat, lon, footprint, ground.atlas, ground.levels, bspline)
     if len(base) == 1:  # a one-channel texture (the night lights): grey
         base = base * 3
     return torch.stack([b * ground.scale for b in base], dim=1)

@@ -457,6 +457,38 @@ def level_read1(tex: Tex, level: int, lat: float, lon: float):
 
 
 @wp.func
+def bspline_w(f: float):
+    """_core.bspline_weights."""
+    g = 1.0 - f
+    f2 = f * f
+    return wp.vec4(g * g * g / 6.0, (3.0 * f2 * f - 6.0 * f2 + 4.0) / 6.0,
+                   (-3.0 * f2 * f + 3.0 * f2 + 3.0 * f + 1.0) / 6.0, f2 * f / 6.0)  # fmt: skip
+
+
+@wp.func
+def level_read1_bspline(tex: Tex, level: int, lat: float, lon: float):
+    """_core.bspline_level of a one-channel pyramid."""
+    offset = int(tex.levels[level, 0])
+    height = int(tex.levels[level, 1])
+    width = int(tex.levels[level, 2])
+    rows = wp.max((0.5 - lat / PI) * float(height) - 0.5, 0.0)
+    rows = wp.min(rows, float(height - 1))
+    cols = (lon / (2.0 * PI) + 0.5) * float(width) - 0.5
+    r = int(wp.floor(rows))
+    c = int(wp.floor(cols))
+    wr = bspline_w(rows - float(r))
+    wc = bspline_w(cols - float(c))
+    out = float(0.0)
+    for i in range(4):
+        row = offset + wp.clamp(r + i - 1, 0, height - 1) * width
+        line = float(0.0)
+        for j in range(4):
+            line += texel(tex, row + wrap(c + j - 1, width), 0) * wc[j]
+        out += line * wr[i]
+    return out
+
+
+@wp.func
 def mip_level(tex: Tex, footprint: float):
     lam = wp.log2(wp.max(footprint / tex.texel, 1.0e-12)) + MIP_BIAS
     lam = wp.clamp(lam, 0.0, float(tex.count - 1))
@@ -469,6 +501,14 @@ def prefiltered(tex: Tex, lat: float, lon: float, footprint: float):
     """_core.prefiltered: the trilinear read of a pyramid at the level of a ground footprint."""
     low, t = mip_level(tex, footprint)
     return level_read(tex, low, lat, lon) * (1.0 - t) + level_read(tex, low + 1, lat, lon) * t
+
+
+@wp.func
+def prefiltered1_bspline(tex: Tex, lat: float, lon: float, footprint: float):
+    """prefiltered1 with each level read by the cubic B-spline (the night lights)."""
+    low, t = mip_level(tex, footprint)
+    return (level_read1_bspline(tex, low, lat, lon) * (1.0 - t)
+            + level_read1_bspline(tex, low + 1, lat, lon) * t)  # fmt: skip
 
 
 @wp.func
@@ -2019,7 +2059,7 @@ def shade(geo: Geo, lt: Light, air: Air, surf: Surface, cl: Clouds, pt: Patch, r
             albedo = grid_bilinear3(surf.ms_albedo, g_lat, g_lon)
         end = d_ground
         if emit != 0:
-            glow_l = prefiltered1(surf.lights, g_lat, g_lon, g_foot) * surf.lights.scale
+            glow_l = prefiltered1_bspline(surf.lights, g_lat, g_lon, g_foot) * surf.lights.scale
             emission = glow_l * lt.lights
     aer = aerosol_at(geo, air, surf, ray, ground, g_lat, g_lon)
     final = wp.vec3(0.0)
