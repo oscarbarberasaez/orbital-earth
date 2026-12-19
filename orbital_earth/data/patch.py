@@ -71,7 +71,7 @@ def luma(image):
     return image[..., 0] * a + image[..., 1] * b + image[..., 2] * c
 DEFAULTS = {
     "block": 32, "background_percentile": 20.0, "glint_block": 256, "glint_range": (0.06, 0.35),
-    "veil_halo_km": 25.0, "veil_halo_tau": 0.06, "seam_km": 60.0, "glint_max_cloud": 0.5,
+    "veil_halo_km": 25.0, "veil_halo_tau": 0.0, "seam_km": 60.0, "glint_max_cloud": 0.5,
     "glint_tilt": (14.0, 28.0), "glint_soft": 0.05, "strip_blend_tiles": 1,
     "own_chroma": 0.1, "ocean_background_max": 0.15, "ocean_reflectance": (0.002, 0.007, 0.022),
     "land_saturation": (0.08, 0.25),

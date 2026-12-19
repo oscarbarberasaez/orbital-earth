@@ -459,30 +459,31 @@ on the Warp backend (within the timing noise).
 retrieved optical thickness on bright decks) shades the cloud tops by their slope and casts
 soft shadows along the Sun's azimuth.
 
-**Cirrus.** The retrieval's thin high clouds (and a halo around high clouds) form a
-two-dimensional ice veil at 10 km. It is smoothed along its streaks and given synthetic
-filaments oriented by the data. It brightens what lies below it and dims the sunlight on the
-ground.
+**Cirrus.** The retrieval's thin high clouds form a two-dimensional ice veil at 10 km. It is
+smoothed along its streaks and given synthetic filaments oriented by the data. It brightens
+what lies below it and dims the sunlight on the ground.
 
-- The halo stands for the thin outflow the passive retrieval misses: optical depth
-  0.06 exp(−d / 25 km), d the distance to the nearest retrieved high cloud (top above 6.5 km),
-  built with the tiled product (`data.patch.veil_halo`). It is fitted to GOES-18's red band
-  over the sea at 22:20 UTC on 2026-09-22, where the render (global product, no veil) has no
-  cloud and VIIRS passed within 30 minutes of ABI's scan: ABI's mean excess over the render,
-  less its mean 150–300 km from any high cloud, is 0.0136, 0.0112, 0.0088, 0.0062, 0.0047,
-  0.0021 and 0.0015 in reflectance factor at 5–10, 10–15, 15–20, 20–30, 30–40, 40–60 and
-  60–80 km; the veil's two-stream reflectance x / (1 + x) of the fitted halo gives 0.0129,
-  0.0110, 0.0091, 0.0068, 0.0046, 0.0026 and 0.0012 (an own fit; A1 study's data). The pixels
-  the passes saw hours before ABI give a stronger, wider excess (τ0 0.19, 45 km): clouds that
-  moved, which the product's wind field moves instead.
+- There is no halo around the high clouds by default (`cirrus_halo` 0, tiled products built
+  with `veil_halo_tau` 0). The code keeps one as an option: optical depth τ0 exp(−d / L), d the
+  distance to the nearest retrieved high cloud (top above 6.5 km), built with the tiled
+  product (`data.patch.veil_halo`) and scaled by `cirrus_halo`; products v11 and tiles v4
+  carry τ0 0.06, L 25 km, which the renderer ignores unless `cirrus_halo` is set.
+- Why none: that halo was fitted to GOES-18's red band at 22:20 UTC on 2026-09-22, and the fit
+  did not hold out of sample. Over clear sea in Himawari-9's band 3 at the same time (another
+  satellite, another ocean), the 0.06 / 25 km halo predicts an excess reflectance factor of
+  0.0091, 0.0063 and 0.0029 at 0–10, 10–25 and 25–50 km from AHI's high clouds, where AHI sees
+  0.0019, 0.0006 and 0.0013; the rms against distance is 0.0009 with no halo, 0.0012 with that
+  halo and 0.0084 with the τ0 0.19 / 45 km variant. The best τ0 lies near 0.01–0.03 with L
+  unconstrained, indistinguishable from none, and a reanalysis of the GOES scene, with the
+  render's own clear-sky background, gives an excess near 0 too; the earlier fit could not be
+  reproduced.
 - Fibres and frayed edges are drawn only on the cirrus, in its share of the sheet (the
-  retrieval's thin high clouds and the visible cirrus texels); the halo stays a smooth sheet,
-  a mean of the outflow without invented detail. The edges fray along the streaks only where
-  the streaks' direction is coherent; elsewhere a thin veil fades smoothly.
+  retrieval's thin high clouds and the visible cirrus texels); an optional halo stays a smooth
+  sheet. The edges fray along the streaks only where the streaks' direction is coherent;
+  elsewhere a thin veil fades smoothly.
 - Until 2026-12-19 the halo was 0.3 times twice the high clouds' share within a Gaussian of
   40 km (clipped to 1): a plateau of τ = 0.3 between and around high clouds, frayed by
-  the fibres. On the same pixels it predicted 4–5 times ABI's excess (0.063, 0.060, 0.055,
-  0.047, 0.038, 0.026 and 0.014 in the bins above): a whitish film with fibres over clear sea
+  the fibres, 4–5 times GOES's excess: a whitish film with fibres over clear sea
   beside every front. The veil is a function of the place, not of the patch it is computed in: its noises
 are read at the texels' coordinates on the global grid, its filaments in eight fixed
 directions mixed by the local streak direction, and every smoothing is local (no wrap at a

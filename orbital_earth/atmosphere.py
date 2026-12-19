@@ -291,7 +291,7 @@ class Atmosphere:
         self.veil_wave_deg = float(config.get("cirrus_wave_deg", 22.0))
         self.veil_edge_tau = float(config.get("cirrus_edge_tau", 0.3))
         # thin cirrus around the retrieved high clouds, times this factor (0: none)
-        self.cirrus_halo = float(config.get("cirrus_halo", 1.0))
+        self.cirrus_halo = float(config.get("cirrus_halo", 0.0))
         # relief of the bright decks from the day's retrieved cloud optical thickness (0: off)
         self.cot_texture = float(config.get("cloud_texture_cot", 1.0))
         self.veil_sheet = float(config.get("cirrus_sheet", 0.35))  # smooth share of the veil
