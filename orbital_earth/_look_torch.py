@@ -199,10 +199,33 @@ def _aces(x):
     return torch.clamp(x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14), 0, 1)
 
 
-def _encode(y):
+def _encode(y, d=None):
+    """8-bit sRGB codes of linear values; with `d` (H, W) look.quantise's dither."""
     y = torch.clamp(y, 0, 1)
     srgb = torch.where(y <= 0.0031308, 12.92 * y, 1.055 * torch.pow(y, 1 / 2.4) - 0.055)
-    return (torch.clamp(srgb, 0, 1) * 255 + 0.5).to(torch.uint8)
+    if d is None:
+        return (torch.clamp(srgb, 0, 1) * 255 + 0.5).to(torch.uint8)
+    v = torch.clamp(srgb, 0, 1) * 255.0
+    amp = torch.clamp(torch.minimum(v, 255.0 - v), 0.0, 1.0)
+    return torch.clamp(torch.floor(v + 0.5 + amp * d[..., None]), 0, 255).to(torch.uint8)
+
+
+def _hash32(i):
+    """look._hash32 on int64 tensors of uint32 values (products taken modulo 2^32)."""
+    m = 0xFFFFFFFF
+    i = i ^ (i >> 16)
+    i = (i * 0x7FEB352D) & m
+    i = i ^ (i >> 15)
+    i = (i * 0x846CA68B) & m
+    return i ^ (i >> 16)
+
+
+@functools.lru_cache(maxsize=8)
+def _dither(h, w, device):
+    """look.dither on the device (float32 (H, W))."""
+    i = torch.arange(h * w, dtype=torch.int64, device=device).reshape(h, w) * 2
+    u = _hash32(i).to(torch.float64) + _hash32(i + 1).to(torch.float64)
+    return (u / 2.0**32 - 1.0).to(torch.float32)
 
 
 # the glare of camera_look as blurs of the part above the white: a bloom of the part up to
@@ -223,32 +246,44 @@ def _exposed(rad, p, toe):
     return x
 
 
+def _glare_parts(x):
+    """look.glare_parts: the part above the white (its colour), the bloom's part of it and the
+    luminance's excess."""
+    luma = [float(c) for c in L.LUMA]
+    lum = x[..., 0] * luma[0] + x[..., 1] * luma[1] + x[..., 2] * luma[2]
+    over = torch.clamp(lum - 1.0, min=0.0)
+    bright = x * (over / torch.clamp(lum, min=1e-30))[..., None]
+    knee = torch.clamp(L.GLARE_KNEE / torch.clamp(over, min=1e-30), max=1.0)
+    return bright, bright * knee[..., None], over
+
+
 @fused
 def _bloom_source(rad, iy, ix, p, toe):
     """The bloom's source (`normal`) on the reflect-padded FFT grid, channels first, and the
-    largest part above the white."""
-    bright = torch.clamp(_exposed(rad[iy][:, ix], p, toe) - 1.0, min=0.0)
-    normal = torch.clamp(bright, max=L.GLARE_KNEE)
-    return normal.permute(2, 0, 1).contiguous(), bright.amax()
+    largest channel of the part above the white where its luminance passes the knee (0 if
+    nowhere: no wings)."""
+    bright, normal, over = _glare_parts(_exposed(rad[iy][:, ix], p, toe))
+    peak = torch.where(over > L.GLARE_KNEE, bright.amax(dim=-1), torch.zeros_like(over)).amax()
+    return normal.permute(2, 0, 1).contiguous(), peak
 
 
 @fused
 def _wing_source(rad, iy, ix, p, toe):
     """The wings' source (`extra`, the part above GLARE_KNEE times the white) on that grid."""
-    bright = torch.clamp(_exposed(rad[iy][:, ix], p, toe) - 1.0, min=0.0)
-    return (bright - torch.clamp(bright, max=L.GLARE_KNEE)).permute(2, 0, 1).contiguous()
+    bright, normal, _ = _glare_parts(_exposed(rad[iy][:, ix], p, toe))
+    return (bright - normal).permute(2, 0, 1).contiguous()
 
 
 @fused
-def _finish(rad, glare, vignette, p, toe):
+def _finish(rad, glare, vignette, p, toe, d):
     x = _exposed(rad, p, toe) + glare.permute(1, 2, 0)
-    return _encode(_aces(x * vignette[..., None]))
+    return _encode(_aces(x * vignette[..., None]), d)
 
 
 @fused
-def _finish_wide(rad, glare, wide, vignette, p, toe):
+def _finish_wide(rad, glare, wide, vignette, p, toe, d):
     x = _exposed(rad, p, toe) + glare.permute(1, 2, 0) + wide.permute(1, 2, 0)
-    return _encode(_aces(x * vignette[..., None]))
+    return _encode(_aces(x * vignette[..., None]), d)
 
 
 @functools.lru_cache(maxsize=8)
@@ -323,7 +358,8 @@ def _camera_look(radiance, white, exposure, toe, balance, blur):
         glare_full = torch.fft.irfft2(spectrum, s=(hp, wp))
         if fl is not None:
             return fl.finish(rad, glare_full, vignette, p, toe, pad)
-        return _finish(rad, glare_full[:, pad : pad + h, pad : pad + w], vignette, p, toe)
+        return _finish(rad, glare_full[:, pad : pad + h, pad : pad + w], vignette, p, toe,
+                       _dither(h, w, device))  # fmt: skip
     if fl is not None:
         extra = fl.wing_source(rad, iy, ix, p, toe, L.GLARE_KNEE)
     else:
@@ -347,7 +383,8 @@ def _camera_look(radiance, white, exposure, toe, balance, blur):
         wide = wide + _compact_blur(core, _WINGS, _box(core))
     if fl is not None:
         return fl.finish_wide(rad, glare_full, wide, vignette, p, toe, pad)
-    return _finish_wide(rad, glare_full[:, pad : pad + h, pad : pad + w], wide, vignette, p, toe)
+    return _finish_wide(rad, glare_full[:, pad : pad + h, pad : pad + w], wide, vignette, p, toe,
+                        _dither(h, w, device))  # fmt: skip
 
 
 def _quarter(x):

@@ -21,6 +21,7 @@ from orbital_earth.look import (
     WHITE_BALANCE,
     AutoExposure,
     camera_look,
+    dither,
     earth_white,
     meter,
     sun_white,
@@ -152,6 +153,45 @@ def test_the_solar_disc_glare_is_round_and_leaves_the_frame_dark_away_from_it():
     for r in (40, 80, 120, 160):  # round: the same along the axis and the diagonal
         d = round(r / math.sqrt(2))
         assert abs(out[540, 960 + r] - out[540 + d, 960 + d]) <= 3
+
+
+def test_the_glare_of_a_coloured_source_keeps_its_colour():
+    # an orange disc far above the white: its glare (bloom and wings) is orange, not the
+    # yellow-olive a split per channel (red clipped at the knee, green not) made of it
+    from orbital_earth.look import glare_parts
+
+    h, w = 256, 256
+    yy, xx = np.mgrid[0:h, 0:w]
+    image = np.zeros((h, w, 3), np.float32)
+    image[(yy - 128) ** 2 + (xx - 128) ** 2 <= 6**2] = np.array([40.0, 20.0, 5.0]) * 50
+    normal, extra = glare_parts(image)
+    for part in (normal, extra):
+        lit = part[..., 1] > 0
+        ratio = part[lit] / part[lit][:, 1:2]
+        assert np.allclose(ratio, [2.0, 1.0, 0.25], rtol=1e-5)
+    out = camera_look(image, 1.0).astype(float)
+    r2 = (yy - 128) ** 2 + (xx - 128) ** 2
+    ring = (r2 >= 25**2) & (r2 <= 40**2)
+    r, g, b = (out[ring][:, c].mean() for c in range(3))
+    assert r > g > b  # the halo stays orange
+
+
+def test_the_dither_keeps_a_smooth_gradient_without_steps_and_black_and_white_exact():
+    # a gradient of a tenth of a code a pixel: without the dither 8-bit codes draw steps ten
+    # pixels wide; with it a column's mean follows the gradient to a few hundredths of a code
+    from orbital_earth.look import quantise
+
+    h, w = 400, 300
+    v = (100.0 + 0.1 * np.arange(w)) / 255.0
+    srgb = np.repeat(np.broadcast_to(v[None, :], (h, w))[..., None], 3, axis=2)
+    d = dither(h, w)
+    assert d.min() > -1.0 and d.max() < 1.0
+    assert abs(float(d.mean())) < 0.01
+    codes = quantise(srgb, d)[..., 0].astype(float)
+    assert np.abs(codes.mean(axis=0) - v * 255.0).max() < 0.15
+    assert np.abs(np.round(v * 255.0)[None, :] - codes).max() <= 1  # at most a code away
+    ends = quantise(np.stack([np.zeros((h, w)), np.ones((h, w)), np.zeros((h, w))], -1), d)
+    assert (ends[..., 0] == 0).all() and (ends[..., 1] == 255).all()
 
 
 def test_metering_spares_a_wide_saturated_band_but_not_bright_white_clouds():
@@ -445,8 +485,11 @@ def _old_camera_look(radiance, white, exposure=1.0, toe=TOE, balance=WHITE_BALAN
         x = _old_blur(x, float(blur))
     if toe:
         x = x * x / (x + toe) * (1 + toe)
-    bright = torch.clamp(x - 1.0, min=0.0)
-    normal = torch.clamp(bright, max=GLARE_KNEE)
+    # the glare's sources split by luminance (look.glare_parts)
+    lum = x @ torch.tensor(LUMA, dtype=torch.float32, device=x.device)
+    over = torch.clamp(lum - 1.0, min=0.0)
+    bright = x * (over / torch.clamp(lum, min=1e-30))[..., None]
+    normal = bright * torch.clamp(GLARE_KNEE / torch.clamp(over, min=1e-30), max=1.0)[..., None]
     x = x + 0.25 * (0.6 * _old_blur(normal, 6) + 0.4 * _old_blur(normal, 30))
     extra = bright - normal
     if float(extra.max()) > 0:
@@ -467,7 +510,11 @@ def _old_camera_look(radiance, white, exposure=1.0, toe=TOE, balance=WHITE_BALAN
     x = x * (1 - 0.18 * r2)[..., None]
     y = torch.clamp(x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14), 0, 1)
     srgb = torch.where(y <= 0.0031308, 12.92 * y, 1.055 * torch.pow(y, 1 / 2.4) - 0.055)
-    return (torch.clamp(srgb, 0, 1) * 255 + 0.5).to(torch.uint8)
+    # look.quantise with look.dither
+    d = torch.from_numpy(dither(h, w)).to(x.device)
+    v = torch.clamp(srgb, 0, 1) * 255.0
+    amp = torch.clamp(torch.minimum(v, 255.0 - v), 0.0, 1.0)
+    return torch.clamp(torch.floor(v + 0.5 + amp * d[..., None]), 0, 255).to(torch.uint8)
 
 
 def _old_meter(radiance, alpha=None, balance=WHITE_BALANCE):
@@ -563,7 +610,10 @@ def test_the_fast_tensor_look_matches_its_first_implementation(device, monkeypat
                     a = _old_camera_look(rad, white, **kw)
                     b = _look_torch.camera_look(rad, white, **kw)
                     assert b.dtype == torch.uint8 and b.shape == a.shape
-                    _assert_within_a_level(a, b, 1e-3)
+                    # the dither puts a pixel's rounding edge anywhere in a code: a few
+                    # thousandths of the codes lie within the implementations' float
+                    # differences (<0.02 code) of it
+                    _assert_within_a_level(a, b, 4e-3)
 
 
 @pytest.mark.parametrize("device", _devices())

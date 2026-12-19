@@ -2,7 +2,8 @@
 
 - `camera_look`: after dividing by the white and the white balance, a soft toe, glare of the
   brightest parts (a bloom up to `GLARE_KNEE` times the white, a lens's veiling glare beyond:
-  the solar disc), slight vignetting and the ACES filmic curve (Narkowicz 2016 fit).
+  the solar disc; both split by luminance, so the glare keeps its source's colour), slight
+  vignetting, the ACES filmic curve (Narkowicz 2016 fit), and a dither of the 8-bit codes.
 - `meter`: the white of one image from its content. "average": the median luminance of the lit
   background goes to `MID_GREY` before the curve, letting the brightest clouds clip, as in
   astronaut photographs; with almost no lit background (the Earth out of the field), the
@@ -45,7 +46,9 @@ MIN_SUN_COSINE = 0.15  # below it (dawn, dusk) the exposure stops following the 
 METER_CAP = 1.45  # the metering may close the exposure no further than this times sun_white
 CAP_COSINE = (0.10, 0.18)  # the cap fades in between these Sun cosines (~6-10 deg)
 # glare: up to GLARE_KNEE times the white a soft bloom; the excess (the solar disc, up to ~1e6
-# times the white) spread as a lens's veiling glare in wings of these sigmas (px) and weights
+# times the white) spread as a lens's veiling glare in wings of these sigmas (px) and weights.
+# Both are split by luminance (`glare_parts`): the part of a pixel above the white and above
+# the knee keep its colour, as a lens's glare (a linear spread of the image) does
 GLARE_KNEE = 10.0
 GLARE_WINGS = ((2.0, 1e-4), (6.0, 5e-5), (20.0, 3e-5), (60.0, 1.5e-5), (180.0, 5e-6))
 # twilight: when at least COLOUR_AREA of the background is above the white with one channel
@@ -67,6 +70,48 @@ MIN_TARGET_PX = 20
 def aces(x):
     """ACES filmic curve (Narkowicz 2016 fit)."""
     return np.clip(x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14), 0, 1)
+
+
+def glare_parts(x):
+    """The glare's sources of an exposed image x (H, W, 3, the white at 1): the part above
+    the white (`bright`, the pixel's colour scaled by its luminance's excess over 1 over its
+    luminance) split at GLARE_KNEE of that excess into the bloom's (`normal`) and the
+    wings' (`extra`). A split per channel turned the glare of a coloured source into
+    another colour (a channel clipped at the knee, another not)."""
+    lum = x @ LUMA
+    over = np.maximum(lum - 1.0, 0.0)
+    bright = x * (over / np.maximum(lum, 1e-30))[..., None]
+    normal = bright * np.minimum(1.0, GLARE_KNEE / np.maximum(over, 1e-30))[..., None]
+    return normal, bright - normal
+
+
+def _hash32(i):
+    """A 32-bit integer hash (Wellons's lowbias32) of uint32 values."""
+    i = np.asarray(i, np.uint32)
+    i = i ^ (i >> np.uint32(16))
+    i = i * np.uint32(0x7FEB352D)
+    i = i ^ (i >> np.uint32(15))
+    i = i * np.uint32(0x846CA68B)
+    return i ^ (i >> np.uint32(16))
+
+
+def dither(h, w):
+    """A fixed triangular dither (H, W, float32 in (-1, 1)) of the 8-bit codes, one value a
+    pixel (the same in every channel): the sum of two uniform values of a hash of the pixel's
+    index, less 1. A smooth gradient quantised to 8 bits drew steps (rings around a solar
+    disc's glare, bands across a twilight sky): with the dither the codes' local mean follows
+    the gradient. The same in every frame and in the three implementations."""
+    i = np.arange(h * w, dtype=np.uint32).reshape(h, w) * np.uint32(2)
+    u = (_hash32(i).astype(np.float64) + _hash32(i + np.uint32(1)).astype(np.float64))
+    return (u / 2.0**32 - 1.0).astype(np.float32)
+
+
+def quantise(srgb, d):
+    """8-bit codes of sRGB values (H, W, 3) in [0, 1] with the dither d (H, W): +-1 code,
+    faded within a code of 0 and 255 (black and white stay exact)."""
+    v = np.clip(srgb, 0, 1) * 255.0
+    amp = np.clip(np.minimum(v, 255.0 - v), 0.0, 1.0)
+    return np.clip(np.floor(v + 0.5 + amp * d[..., None]), 0, 255).astype(np.uint8)
 
 
 def _blur(x, sigma):
@@ -169,11 +214,9 @@ def camera_look(radiance, white, exposure=1.0, toe=TOE, balance=WHITE_BALANCE, b
         x = cv2.GaussianBlur(np.ascontiguousarray(x, np.float32), (0, 0), blur)
     if toe:
         x = x * x / (x + toe) * (1 + toe)
-    bright = np.clip(x - 1.0, 0, None)
-    normal = np.minimum(bright, GLARE_KNEE)
+    normal, extra = glare_parts(x)
     glare = 0.6 * _blur(normal, 6) + 0.4 * _blur(normal, 30)
     x = x + 0.25 * glare
-    extra = bright - normal
     if extra.max() > 0:  # the solar disc: a lens's veiling glare in wings ~ 1 / r^2
         h, w = extra.shape[:2]
         small = cv2.resize(extra, (max(w // 4, 1), max(h // 4, 1)), interpolation=cv2.INTER_AREA)
@@ -189,7 +232,7 @@ def camera_look(radiance, white, exposure=1.0, toe=TOE, balance=WHITE_BALANCE, b
     x = x * (1 - 0.18 * r2)[..., None]
     y = aces(x)
     srgb = np.where(y <= 0.0031308, 12.92 * y, 1.055 * np.power(y, 1 / 2.4) - 0.055)
-    return (np.clip(srgb, 0, 1) * 255 + 0.5).astype(np.uint8)
+    return quantise(srgb, dither(h, w))
 
 
 def auto_balance(radiance, alpha=None, percentile=30.0):

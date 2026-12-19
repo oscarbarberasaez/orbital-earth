@@ -626,8 +626,25 @@ reddening, light refracted into the geometric umbra, and a monotonic sunset.
 
 - a soft toe;
 - glare: a bloom, and veiling-glare wings for the Sun;
+  - its sources are split by luminance (`look.glare_parts`): the part of a pixel above the
+    white is the pixel's own colour scaled by its luminance's excess over 1, and the excess
+    up to `GLARE_KNEE` = 10 whites feeds the bloom, the rest the wings. A lens's glare is a
+    linear spread of the image, so it keeps the colour of its source;
+  - a split per channel (each channel clipped at the knee on its own) turned the bloom of
+    the sunset limb, orange and far above the white, nearly neutral: in the 04 sunset view
+    (rows 400-470 above the Sun) the halo was a grey (mean sRGB 75, 71, 73) against an
+    orange limb; it is now the limb's colour (80, 70, 67). The Sun's disc, white, has the
+    same wings as before;
 - 18 % vignetting in the corners;
-- the ACES filmic curve (Narkowicz 2016's fit), then sRGB.
+- the ACES filmic curve (Narkowicz 2016's fit), then sRGB;
+- 8-bit codes with a fixed triangular dither of ±1 code (`look.dither`: two uniform values
+  of a hash of the pixel's index, the same in every frame and in the NumPy, torch and Warp
+  looks), faded to nothing within a code of 0 and 255 so that black space and saturated
+  white stay exact. A smooth gradient rounded to 8 bits draws steps: concentric rings in a
+  solar glare, bands across a twilight sky. With the dither a region's mean code follows the
+  gradient (a tenth of a code a pixel: column means within 0.15 code). In the 04 view's faint
+  glare over space (codes 0-15) the runs of one code down a column shorten from 12.7 to
+  2.5 px on average: the rings are gone, for noise of at most a code.
 
 The automatic exposure (`look.earth_white`) works as follows:
 

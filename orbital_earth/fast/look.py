@@ -26,14 +26,45 @@ def _exposed_rgb(v: wp.vec3, p: wp.array(dtype=wp.float32), use_toe: int) -> wp.
 
 
 @wp.func
-def _aces_u8(v: float) -> wp.uint8:
+def _aces_u8(v: float, d: float) -> wp.uint8:
+    """ACES, sRGB and look.quantise's dithered 8-bit code (d: the pixel's dither)."""
     y = wp.clamp(v * (2.51 * v + 0.03) / (v * (2.43 * v + 0.59) + 0.14), 0.0, 1.0)
     if y <= 0.0031308:
         srgb = 12.92 * y
     else:
         srgb = 1.055 * wp.pow(y, 1.0 / 2.4) - 0.055
-    srgb = wp.clamp(srgb, 0.0, 1.0)
-    return wp.uint8(int(srgb * 255.0 + 0.5))
+    s = wp.clamp(srgb, 0.0, 1.0) * 255.0
+    amp = wp.clamp(wp.min(s, 255.0 - s), 0.0, 1.0)
+    return wp.uint8(int(wp.clamp(wp.floor(s + 0.5 + amp * d), 0.0, 255.0)))
+
+
+@wp.func
+def _hash32(i: wp.uint32) -> wp.uint32:
+    """look._hash32."""
+    i = i ^ (i >> wp.uint32(16))
+    i = i * wp.uint32(0x7FEB352D)
+    i = i ^ (i >> wp.uint32(15))
+    i = i * wp.uint32(0x846CA68B)
+    return i ^ (i >> wp.uint32(16))
+
+
+@wp.func
+def _dither(r: int, c: int, w: int) -> float:
+    """look.dither at row r, column c of a frame w pixels wide."""
+    i = wp.uint32(r * w + c) * wp.uint32(2)
+    u = float(_hash32(i)) + float(_hash32(i + wp.uint32(1)))
+    return u / 4294967296.0 - 1.0
+
+
+@wp.func
+def _glare_parts(e: wp.vec3, glare_knee: float):
+    """look.glare_parts of one exposed pixel: the part above the white (its colour) and the
+    bloom's part of it."""
+    lum = 0.2126 * e[0] + 0.7152 * e[1] + 0.0722 * e[2]
+    over = wp.max(lum - 1.0, 0.0)
+    bright = e * (over / wp.max(lum, 1.0e-30))
+    normal = bright * wp.min(1.0, glare_knee / wp.max(over, 1.0e-30))
+    return bright, normal, over
 
 
 @wp.kernel
@@ -44,15 +75,12 @@ def _bloom_source_k(rad: wp.array2d(dtype=wp.vec3), iy: wp.array(dtype=wp.int64)
     """Fused reflect-101 gather + expose + toe + clamp -> CHW normal & peak above glare_knee."""
     r, c = wp.tid()
     e = _exposed_rgb(rad[int(iy[r]), int(ix[c])], p, use_toe)
-    bx = wp.max(e[0] - 1.0, 0.0)
-    by = wp.max(e[1] - 1.0, 0.0)
-    bz = wp.max(e[2] - 1.0, 0.0)
-    out_normal[0, r, c] = wp.min(bx, glare_knee)
-    out_normal[1, r, c] = wp.min(by, glare_knee)
-    out_normal[2, r, c] = wp.min(bz, glare_knee)
-    m = wp.max(wp.max(bx, by), bz)
-    if m > glare_knee:
-        wp.atomic_max(out_peak, 0, m)
+    bright, normal, over = _glare_parts(e, glare_knee)
+    out_normal[0, r, c] = normal[0]
+    out_normal[1, r, c] = normal[1]
+    out_normal[2, r, c] = normal[2]
+    if over > glare_knee:
+        wp.atomic_max(out_peak, 0, wp.max(wp.max(bright[0], bright[1]), bright[2]))
 
 
 @wp.kernel
@@ -62,12 +90,10 @@ def _wing_source_k(rad: wp.array2d(dtype=wp.vec3), iy: wp.array(dtype=wp.int64),
     """Fused reflect-101 gather + expose + toe -> CHW excess above glare_knee."""
     r, c = wp.tid()
     e = _exposed_rgb(rad[int(iy[r]), int(ix[c])], p, use_toe)
-    bx = wp.max(e[0] - 1.0, 0.0)
-    by = wp.max(e[1] - 1.0, 0.0)
-    bz = wp.max(e[2] - 1.0, 0.0)
-    out_extra[0, r, c] = bx - wp.min(bx, glare_knee)
-    out_extra[1, r, c] = by - wp.min(by, glare_knee)
-    out_extra[2, r, c] = bz - wp.min(bz, glare_knee)
+    bright, normal, over = _glare_parts(e, glare_knee)
+    out_extra[0, r, c] = bright[0] - normal[0]
+    out_extra[1, r, c] = bright[1] - normal[1]
+    out_extra[2, r, c] = bright[2] - normal[2]
 
 
 @wp.kernel
@@ -80,9 +106,10 @@ def _finish_k(rad: wp.array2d(dtype=wp.vec3), glare: wp.array3d(dtype=wp.float32
     v = vignette[r, c]
     pr = pad + r
     pc = pad + c
-    out_srgb[r, c, 0] = _aces_u8((e[0] + glare[0, pr, pc]) * v)
-    out_srgb[r, c, 1] = _aces_u8((e[1] + glare[1, pr, pc]) * v)
-    out_srgb[r, c, 2] = _aces_u8((e[2] + glare[2, pr, pc]) * v)
+    d = _dither(r, c, rad.shape[1])
+    out_srgb[r, c, 0] = _aces_u8((e[0] + glare[0, pr, pc]) * v, d)
+    out_srgb[r, c, 1] = _aces_u8((e[1] + glare[1, pr, pc]) * v, d)
+    out_srgb[r, c, 2] = _aces_u8((e[2] + glare[2, pr, pc]) * v, d)
 
 
 @wp.kernel
@@ -96,9 +123,10 @@ def _finish_wide_k(rad: wp.array2d(dtype=wp.vec3), glare: wp.array3d(dtype=wp.fl
     v = vignette[r, c]
     pr = pad + r
     pc = pad + c
-    out_srgb[r, c, 0] = _aces_u8((e[0] + glare[0, pr, pc] + wide[0, r, c]) * v)
-    out_srgb[r, c, 1] = _aces_u8((e[1] + glare[1, pr, pc] + wide[1, r, c]) * v)
-    out_srgb[r, c, 2] = _aces_u8((e[2] + glare[2, pr, pc] + wide[2, r, c]) * v)
+    d = _dither(r, c, rad.shape[1])
+    out_srgb[r, c, 0] = _aces_u8((e[0] + glare[0, pr, pc] + wide[0, r, c]) * v, d)
+    out_srgb[r, c, 1] = _aces_u8((e[1] + glare[1, pr, pc] + wide[1, r, c]) * v, d)
+    out_srgb[r, c, 2] = _aces_u8((e[2] + glare[2, pr, pc] + wide[2, r, c]) * v, d)
 
 
 @wp.kernel
