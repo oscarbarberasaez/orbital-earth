@@ -885,3 +885,41 @@ def test_a_patch_given_up_goes_back_to_the_gpu_before_the_next_and_its_temporari
 def test_a_renderer_of_parts_takes_prefetch_or_single_only():
     with pytest.raises(ValueError):
         EarthRenderer.from_parts(None, None, None, handover="double")
+
+
+def _sun_over(lat, lon):
+    la, lo = math.radians(lat), math.radians(lon)
+    return (math.cos(la) * math.cos(lo), math.cos(la) * math.sin(lo), math.sin(la))
+
+
+def test_the_sun_glint_crosses_a_thick_cloud_as_a_direct_beam():
+    """The glint is an image of the Sun: under a cloud of optical depth tau it passes with the
+    direct transmittance of the cloud scaled as its two-stream is, exp(-(1 - g) tau (1 / mu0 +
+    1 / mu)) (the forward peak kept in the beam), or exp(-tau (1 / mu0 + 1 / mu)) without that
+    scaling; not with the diffuse light's two-stream transmission (14 % of the clear glint
+    under the synthetic band before). Clear, it is the Cox-Munk glint lit through the air and
+    seen through it, as before."""
+
+    def glint_of(lat, lon, forward=True):
+        out = []
+        for water in ({"max_red": 0.035, "blue_over_red": 1.2}, {"max_red": -1.0,
+                                                                  "blue_over_red": 1.2}):
+            atm = Atmosphere({"multiple_scattering": False, "steps": 8, "sun_steps": 8,
+                              "water": water}, "cpu")  # fmt: skip
+            globe = synthetic_globe(atm)
+            globe.glint_tau = 1 - globe.g if forward else 1.0
+            r = EarthRenderer.from_parts(globe, None, atm, CameraModel())
+            cam = nadir_camera(lat, lon, size=(4, 4), fov=0.5)
+            out.append(r.render(cam, WHEN, sun=_sun_over(lat, lon)).reshape(-1, 3).mean(0))
+        k = np.array(r.camera_model.k)
+        return (out[0] - out[1]) / k, atm
+
+    clear, atm = glint_of(0.0, -20.0)  # the ocean, no cloud
+    cloudy, _ = glint_of(35.0, -20.0)  # under the band of thick cloud
+    # clear: the Cox-Munk peak at the nadir (7 m/s) times pi, lit and seen through the air
+    s2 = 0.003 + 0.00512 * 1.03 * 7.0
+    peak = 0.02 / (4 * math.pi * s2)
+    assert 0.6 * math.pi * peak < clear[1] < math.pi * peak
+    assert cloudy.max() < 3e-3 * clear[1]  # (1 - g) tau ~3.4 twice: ~1e-3
+    beer, _ = glint_of(35.0, -20.0, forward=False)
+    assert beer.max() < 1e-6 * clear[1]  # tau ~22 twice

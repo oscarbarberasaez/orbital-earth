@@ -225,6 +225,7 @@ class Clouds:
     height_scale: float
     steps: int
     g1: float  # 1 - asymmetry
+    glint_tau: float  # the glint's direct beam: exp(-glint_tau tau (1 / mu0 + 1 / mu))
     edge: float
     amplitude: float
     scales: wp.vec4  # the noise octaves' cells (m)
@@ -1190,10 +1191,11 @@ def brdf_factor(mu_s: float, mu_v: float, cos_xi: float, mu_noon: float, v: floa
 def surface_radiance_at(geo: Geo, lt: Light, air: Air, surf: Surface, pt: Patch, ray: wp.vec3d,
                         d: wp.float64, point: wp.vec3d, normal: wp.vec3d, lat: float, lon: float,
                         footprint: float):  # fmt: skip
-    """ground_albedo + Atmosphere.surface using precomputed ground (lat, lon, footprint)."""
+    """ground_albedo + Atmosphere.surface using precomputed ground (lat, lon, footprint): the
+    diffuse light and the sun glint apart (Atmosphere.surface's `split`)."""
     sunlit = light_transmittance(air, point, lt.sun)
     if sunlit[0] == 0.0 and sunlit[1] == 0.0 and sunlit[2] == 0.0:
-        return wp.vec3(0.0)  # (the light below the table's lowest angle: no reads)
+        return wp.vec3(0.0), wp.vec3(0.0)  # (the light below the table's lowest angle: no reads)
     albedo = prefiltered(surf.ground, lat, lon, footprint) * surf.ground.scale
     cosine = wp.float32(wp.max(wp.dot(normal, lt.sun), wp.float64(0.0)))
     if cosine <= 0.0:
@@ -1225,10 +1227,11 @@ def surface_radiance_at(geo: Geo, lt: Light, air: Air, surf: Surface, pt: Patch,
     speed = air.wind
     if surf.has_wind != 0:
         speed = wp.max(grid_bilinear(surf.wind, lat, lon), 0.5)
+    spec = wp.vec3(0.0)
     if water:
         gl = glint(wp.vec3(ray), wp.vec3(normal), wp.vec3(lt.sun), speed)
-        lit = lit + (gl * PI) * lt.k_rgb
-    return wp.cw_mul(lit, sunlit)
+        spec = (gl * PI) * lt.k_rgb
+    return wp.cw_mul(lit, sunlit), wp.cw_mul(spec, sunlit)
 
 
 @wp.func
@@ -1913,7 +1916,9 @@ def share_below(cl: Clouds, air: Air, top: float):
 def ground_shadow(geo: Geo, lt: Light, cl: Clouds, pt: Patch, air: Air, p: wp.vec3,
                   normal: wp.vec3, lat: float, lon: float, d_ground: wp.float64):  # fmt: skip
     """The cloud shadow on the ground point (two-stream transmission of the column met by the
-    Sun ray at the cloud's mid height) and the shade of the air below the cloud top."""
+    Sun ray at the cloud's mid height), the shade of the air below the cloud top and the direct
+    beam's transmittance down that column, exp(-s tau / mu0) (the sun glint's, s =
+    globe.glint_tau)."""
     sun = wp.vec3(lt.sun)
     mu0 = wp.max(wp.dot(normal, sun), MU_MIN)
     seen = wp.float32(d_ground / geo.k00)  # the footprint
@@ -1936,7 +1941,7 @@ def ground_shadow(geo: Geo, lt: Light, cl: Clouds, pt: Patch, air: Air, p: wp.ve
     m = (2.0 + 3.0 * mu0) / 5.0
     shade = 2.0 / (2.0 + cl.g1 * column / m)
     share = share_below(cl, air, top)
-    return shade, 1.0 - share + share * shade
+    return shade, 1.0 - share + share * shade, wp.exp(-cl.glint_tau * column / mu0)
 
 
 # --- a lighting pass of one ray ---------------------------------------------------------------
@@ -1956,6 +1961,7 @@ def shade(geo: Geo, lt: Light, air: Air, surf: Surface, cl: Clouds, pt: Patch, r
     if ground:
         sky = 0
     lit = wp.vec3(0.0)
+    spec = wp.vec3(0.0)  # the sun glint, apart from the diffuse light
     albedo = wp.vec3(air.ms_albedo)
     end = wp.float64(1.0e12)
     emission = wp.vec3(0.0)
@@ -1970,10 +1976,12 @@ def shade(geo: Geo, lt: Light, air: Air, surf: Surface, cl: Clouds, pt: Patch, r
         g_lat, g_lon = lat_lon(g_fixed, geo.stretch)
         incidence = wp.clamp(-wp.dot(ray, g_normal), wp.float64(0.05), wp.float64(1.0))
         g_foot = wp.float32(d_ground / geo.k00 / wp.sqrt(incidence))
-        lit = surface_radiance_at(geo, lt, air, surf, pt, ray, d_ground, g_point, g_normal,
-                                  g_lat, g_lon, g_foot)  # fmt: skip
+        lit, spec = surface_radiance_at(geo, lt, air, surf, pt, ray, d_ground, g_point,
+                                        g_normal, g_lat, g_lon, g_foot)  # fmt: skip
         if pt.on != 0 and pt.has_veil != 0:
-            lit = lit * veil_shadow(geo, lt, air, pt, ray, d_ground)
+            v_shadow = veil_shadow(geo, lt, air, pt, ray, d_ground)
+            lit = lit * v_shadow
+            spec = spec * v_shadow
         if surf.has_ms_albedo != 0:
             albedo = grid_bilinear3(surf.ms_albedo, g_lat, g_lon)
         end = d_ground
@@ -1992,7 +2000,7 @@ def shade(geo: Geo, lt: Light, air: Air, surf: Surface, cl: Clouds, pt: Patch, r
             in_air, t_air, s_air = air_read(lt, air, ray, origin, sky, albedo, aer)
         else:
             in_air, t_air, s_air = air_march(air, ray, origin, lt.sun, end, albedo, aer)
-        final = wp.cw_mul(lit, t_air)
+        final = wp.cw_mul(lit + spec, t_air)
         if not ground and lt.disc != 0:
             if disc_on(air, ray, lt.sun):
                 final = final + wp.cw_mul(solar_disc(air, ray, lt.sun, origin, k_rgb), s_air)
@@ -2049,14 +2057,21 @@ def shade(geo: Geo, lt: Light, air: Air, surf: Surface, cl: Clouds, pt: Patch, r
                                              aer)  # fmt: skip
         cloud_shade = float(1.0)
         air_shade = float(1.0)
-        dark = (lit[0] == 0.0 and lit[1] == 0.0 and lit[2] == 0.0 and in_full[0] == in_top[0]
+        sun_beam = float(1.0)  # the Sun's direct beam through the cloud column (the glint's)
+        dark = (lit[0] == 0.0 and lit[1] == 0.0 and lit[2] == 0.0 and spec[0] == 0.0
+                and spec[1] == 0.0 and spec[2] == 0.0 and in_full[0] == in_top[0]
                 and in_full[1] == in_top[1] and in_full[2] == in_top[2])  # fmt: skip
         if cl.shadows != 0 and ground and not dark:  # (what they shade is 0 if dark)
-            cloud_shade, air_shade = ground_shadow(geo, lt, cl, pt, air, wp.vec3(g_point),
-                                                   wp.vec3(g_normal), g_lat, g_lon, d_ground)
+            cloud_shade, air_shade, sun_beam = ground_shadow(geo, lt, cl, pt, air,
+                                                             wp.vec3(g_point), wp.vec3(g_normal),
+                                                             g_lat, g_lon, d_ground)  # fmt: skip
         below = (wp.cw_mul((in_full - in_top), e_sun) * air_shade
                  + wp.cw_mul(t_full, lit) * cloud_shade)  # fmt: skip
         final = wp.cw_mul(in_top, e_sun) + wp.cw_mul(t_top, cloud_light) + seen * below
+        # the glint, an image of the Sun, through the cloud with the direct transmittance of
+        # the view ray and of the Sun ray, exp(-s tau (1 / mu + 1 / mu0)), s = 1 - g
+        view_beam = wp.exp(cl.glint_tau * wp.log(wp.max(trans, 1.0e-30)))
+        final = final + wp.cw_mul(t_full, spec) * (view_beam * sun_beam)
         if not ground and lt.disc != 0:
             if disc_on(air, ray, lt.sun):
                 sd = solar_disc(air, ray, lt.sun, origin, k_rgb)

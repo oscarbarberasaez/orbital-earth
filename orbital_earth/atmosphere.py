@@ -894,7 +894,7 @@ class Atmosphere:
         return declination(getattr(globe, "day", None) or meta.get("day"))
 
     def surface(self, albedo, rays, ground, d_ground, origin, sun, k_rgb, turn, patch=None,
-                wind=None, footprint=None, brdf=None):
+                wind=None, footprint=None, brdf=None, split=False):
         """Radiance (N, 3) of the ground at the bottom of the atmosphere, before the air in
         front of it: the global albedo (N, 3; 0 on the night side) with the path reflectance
         removed, replaced inside a patch by its own surface, shaded by the patch's relief,
@@ -903,7 +903,10 @@ class Atmosphere:
         from 180 W) for the glint, else the uniform `wind_m_s`. `brdf`: the declination (rad)
         of the noon reference of the land's bidirectional reflectance (`brdf_declination`), or
         None (Lambertian): on the land (not the water) the light times F / F(nadir, noon) of
-        `brdf.factor`, with the ellipsoid's normal (the relief's shading apart)."""
+        `brdf.factor`, with the ellipsoid's normal (the relief's shading apart). `split`: return
+        the diffuse part and the sun glint apart (N, 3 each), for the caller to send the glint,
+        a specular image of the Sun, through a cloud with the direct beam's transmittance
+        instead of the diffuse light's (clouds.radiance)."""
         point = origin + d_ground[:, None] * rays
         normal = point / torch.linalg.norm(point, dim=1, keepdim=True)
         cosine = torch.clamp(dot(normal, sun.to(point.dtype)), min=0.0).to(torch.float32)
@@ -953,12 +956,14 @@ class Atmosphere:
         glint = self.glint(rays.to(torch.float32), normal.to(torch.float32),
                            sun.to(torch.float32), speed)  # fmt: skip
         water = on_water & ground
-        lit = lit + torch.where(water, glint, 0.0)[:, None] * math.pi * k
+        spec = torch.where(water, glint, 0.0)[:, None] * math.pi * k
         # rays that miss the ground have no point there (dropped below): one on the ground
         on_ground = torch.where(ground[:, None], point, point / torch.linalg.norm(
             point, dim=1, keepdim=True) * R0)
-        lit = lit * self.light_transmittance(on_ground, sun)
-        return torch.where(ground[:, None], lit, 0.0)
+        light = self.light_transmittance(on_ground, sun)
+        lit = torch.where(ground[:, None], lit * light, 0.0)
+        spec = torch.where(ground[:, None], spec * light, 0.0)
+        return (lit, spec) if split else lit + spec
 
     def sun_disc(self, rays, sun, k_rgb, origin=None):
         """Radiance (N, 3) of the solar disc along rays (N, 3, unit), before the air: the solar

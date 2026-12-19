@@ -162,6 +162,10 @@ class Globe:
         if min(self.taper) < 0 or sum(self.taper) > 1:
             raise ValueError("volume_taper needs low, high >= 0 and low + high <= 1")
         self.shadows = bool(config.get("cloud_shadows", True))
+        # the sun glint under a cloud: the direct beam of the cloud scaled as its two-stream
+        # is (the forward peak, a fraction g of the scattering, left in the beam: van de Hulst's
+        # similarity), exp(-(1 - g) tau (1 / mu0 + 1 / mu)); False: exp(-tau (1 / mu0 + 1 / mu))
+        self.glint_tau = (1 - self.g) if bool(config.get("glint_forward_peak", True)) else 1.0
         self.jitter_seed = int(config.get("volume_jitter_seed", 1))
         self.skip_samples = int(config.get("skip_samples", 16))
         self.skip_max_path_m = float(config.get("skip_max_path_m", 60e3))

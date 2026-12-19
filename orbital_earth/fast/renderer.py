@@ -402,6 +402,7 @@ class FastRenderer:
         c.height_scale = globe.height_scale
         c.steps = globe.steps
         c.g1 = 1 - globe.g
+        c.glint_tau = float(getattr(globe, "glint_tau", 1 - globe.g))
         c.edge, c.amplitude = globe.edge, globe.amplitude
         if len(globe.scales) > 4:
             raise NotImplementedError("FastRenderer: at most 4 noise octaves")

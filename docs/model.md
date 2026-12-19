@@ -339,6 +339,30 @@ form: over more than a few hours convective clouds would be elsewhere or gone.
 
 The ground and the air under a cloud are shaded by the cloud's two-stream transmission.
 
+**The sun glint under a cloud** is a mirror image of the Sun, so it is not shaded like the
+diffuse ground. The two-stream transmission 2/(2 + (1 − g)τ) counts the light a cloud
+scatters on downwards as transmitted; it spreads over the sky, and only a direct beam keeps the
+direction that makes a reflection seen in the glint. So the glint is kept apart from the
+ground's lambertian light and crosses the clouds as a beam: on the way down the Sun's column
+(the same column as the shadows), on the way up to the camera the march's optical depth, with a
+transmittance exp(−(1 − g) τ (1/μ0 + 1/μ)). The factor (1 − g) is the similarity relation the
+two-stream already uses (van de Hulst 1974; delta scaling with f = g): of a droplet cloud's
+scattering (g = 0.85), the forward peak within a few degrees counts as unscattered, since it
+blurs the glint by tens of metres, less than a pixel. `glint_forward_peak: false` (a key of the
+globe's settings) takes the bare Beer–Lambert exp(−τ (1/μ0 + 1/μ)) instead. Until 2026-12-19
+the glint was transmitted like the diffuse light: in `tests/test_render.py` a cloud over the
+mirror point under a zenith Sun let through 14 % of the clear glint; it now lets through less
+than 0.3 % (10⁻⁶ with the bare law), so the glint no longer shows through thick clouds as a
+bright haze. In the disk view 08 (GOES-19's at 22:20Z) 5 % of the pixels darken (at most by
+0.061 in radiance; the pixel that falls most with the bare law, from 0.313 to 0.149, falls to
+0.272), a 120-pixel window on the glint's core by 0.7 % (3 % with the bare law), and no pixel
+brightens. The bare law leaves the thin clouds over the glint as dark holes: their reflectance
+was retrieved over the glint's background assuming it reaches through them diffusely
+(R = r + (1 − r) R_b), which the scaled beam matches better. Not changed: the Sun's disc seen
+through a cloud, and the cirrus veil of the tiles, still take the diffuse transmission. We have
+not re-read van de Hulst (1974) for this paragraph; the relation is the one the higher-order
+table of the air uses above.
+
 **Angular reflectance (`cloud_shading="table"`, the default).** The march's closed form for a
 uniform slab, μ0 ρm(τ, μ0, μ) with ρm = (1 + (1 − g)μ/μ0)/μ · (1 − e^(−τa))/a, a = 1/μ + (1 − g)/μ0,
 has no phase function: no forward peak, no glory or cloudbow, and a thin cloud that does not

@@ -450,9 +450,12 @@ def radiance(view, k, u, v, globe, atm, patch, k_rgb, samples=1, chunk=8_000_000
         rays = pixel_rays(rotation, k, u, v)
     ground, d_ground = ray_sphere(origin, rays)
     albedo = ground_albedo(rays, origin, d_ground, turn, k[0, 0], float(samples), globe.ground)
-    surface = atm.surface(albedo, rays, ground, d_ground, origin, sun, k_rgb, turn, patch,
-                          footprint=(d_ground / k[0, 0] / samples).to(torch.float32),
-                          wind=getattr(globe, "wind", None), brdf=atm.brdf_declination(globe))
+    # the ground's diffuse light and its sun glint apart: under a cloud the glint, an image of
+    # the Sun, passes with the direct beam's transmittance (`beam`), not the diffuse light's
+    surface, specular = atm.surface(albedo, rays, ground, d_ground, origin, sun, k_rgb, turn,
+                                    patch, footprint=(d_ground / k[0, 0] / samples).to(
+                                        torch.float32), wind=getattr(globe, "wind", None),
+                                    brdf=atm.brdf_declination(globe), split=True)  # fmt: skip
     del albedo
     # the albedo around where each ray meets the ground, for the multiple scattering
     ms_albedo = None
@@ -479,6 +482,10 @@ def radiance(view, k, u, v, globe, atm, patch, k_rgb, samples=1, chunk=8_000_000
     cloud_light = torch.zeros((len(rays), 3), dtype=torch.float32, device=device)
     cloud_shade = torch.ones(len(rays), dtype=torch.float32, device=device)
     air_shade = torch.ones(len(rays), dtype=torch.float32, device=device)
+    # the clouds' direct transmittance to the glint, the view ray's and the Sun ray's: exp(-s tau
+    # (1 / mu + 1 / mu0)), s = `globe.glint_tau` (1 - g: the forward peak kept in the beam)
+    beam = torch.ones(len(rays), dtype=torch.float32, device=device)
+    glint_tau = float(getattr(globe, "glint_tau", 1 - globe.g))
 
     def veil(final):
         """The cirrus veil (its optical depth tau) at `cirrus_veil_height_m` over everything,
@@ -551,7 +558,9 @@ def radiance(view, k, u, v, globe, atm, patch, k_rgb, samples=1, chunk=8_000_000
     def done(d0=None):
         far = torch.full_like(d_ground, 1e12)
         end = torch.where(ground, d_ground, far)
-        lit = surface * veil_shadow()[:, None]
+        shadow = veil_shadow()[:, None]
+        lit = surface * shadow
+        spec = specular * shadow
         k = torch.tensor(k_rgb, dtype=torch.float32, device=device)
         e_sun = math.pi * k
         if d0 is None:  # no ray reaches the clouds
@@ -559,7 +568,7 @@ def radiance(view, k, u, v, globe, atm, patch, k_rgb, samples=1, chunk=8_000_000
                                                aerosol=aerosol)  # fmt: skip
             disc = atm.sun_disc(rays, sun, k_rgb, origin) * (end >= 1e11).to(torch.float32)[:, None]
             disc = disc * float(sun_disc)
-            final = lit * trans + disc * straight + light * math.pi * k
+            final = (lit + spec) * trans + disc * straight + light * math.pi * k
             if emission is not None:
                 final = final + trans * emission
         else:
@@ -570,6 +579,7 @@ def radiance(view, k, u, v, globe, atm, patch, k_rgb, samples=1, chunk=8_000_000
             below = ((in_full - in_top) * e_sun * air_shade[:, None]
                      + t_full * cloud_shade[:, None] * lit)  # fmt: skip
             final = in_top * e_sun + t_top * cloud_light + seen[:, None] * below
+            final = final + t_full * spec * beam[:, None]
             # the solar disc on the rays to space, through the air (and a cloud in front)
             disc = atm.sun_disc(rays, sun, k_rgb, origin) * (~ground).to(torch.float32)[:, None]
             final = final + seen[:, None] * straight * disc * float(sun_disc)
@@ -689,6 +699,7 @@ def radiance(view, k, u, v, globe, atm, patch, k_rgb, samples=1, chunk=8_000_000
         # what is below a cloud is seen with its two-stream (direct plus diffuse) transmission
         # 2 / (2 + (1 - g) tau), tau = -ln trans of the ray
         seen[part] = 2 / (2 - g1 * torch.log(torch.clamp(trans, min=1e-30)))
+        beam[part] = torch.clamp(trans, min=1e-30) ** glint_tau
         cloud_light[part] = light.T
         shade = torch.ones(len(part), dtype=torch.float32, device=device)
         if globe.shadows:
@@ -707,6 +718,9 @@ def radiance(view, k, u, v, globe, atm, patch, k_rgb, samples=1, chunk=8_000_000
             m = (2 + 3 * mu0) / 5
             diffuse = 2 / (2 + g1 * column / m)
             shade = torch.where(hit, diffuse, shade)
+            # the Sun's direct beam through the column (the glint's way down)
+            beam[part] = beam[part] * torch.where(hit, torch.exp(-glint_tau * column
+                                                                 / mu0), 1.0)  # fmt: skip
             # the air under the local cloud top shares the ground's shadow: its share of the
             # scattering (mostly below the clouds) from the shell top down
             share = atm.share_below(top, float(top_r - EARTH_RADIUS))
