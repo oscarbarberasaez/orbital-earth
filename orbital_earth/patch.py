@@ -215,19 +215,23 @@ def own_reflectance(own):
 
 
 def veil_arrays_tau(atm, arrays, device):
-    """The retrieval's veil optical depth of a patch's maps (with the halo), or None."""
+    """The retrieval's veil optical depth of a patch's maps and the halo's (thin outflow
+    around the high clouds; None without it or with `cirrus_halo` 0), or None."""
     if "veil_tau" not in arrays:
         return None
     veil_tau = torch.as_tensor(arrays["veil_tau"], device=device).float()
-    if atm.cirrus_halo and "veil_halo_tau" in arrays:  # thin outflow around high clouds
+    halo = None
+    if atm.cirrus_halo and "veil_halo_tau" in arrays:
         halo = torch.as_tensor(arrays["veil_halo_tau"], device=device).float()
-        veil_tau = torch.maximum(veil_tau, atm.cirrus_halo * halo)
-    return veil_tau
+        halo.mul_(atm.cirrus_halo)
+    return veil_tau, halo
 
 
-def veil_source(atm, mask, r_own, veil_tau=None):
+def veil_source(atm, mask, r_own, veil_tau=None, share=False):
     """The cirrus veil's sheet before its streaks (cirrus_veil): tau_v = max(sheet, alpha
-    tau_own,ice) (float32, H x W), r_own the own reflectance (H x W)."""
+    tau_own,ice, halo) (float32, H x W), r_own the own reflectance (H x W), `veil_tau` the
+    retrieval's and the halo's (veil_arrays_tau). `share`: also the share (H x W) of tau_v
+    that is cirrus (the retrieval's or the visible texels'), not the halo alone."""
     rows, cols = r_own.shape
     block = max(1, (1 << 22) // cols)
     alpha = blur_edge(mask.float(), 3.0)
@@ -237,14 +241,23 @@ def veil_source(atm, mask, r_own, veil_tau=None):
         tau_v[r0 : r0 + block] = (alpha[r0 : r0 + block] * 2 * r
                                   / ((1 - r) * (1 - atm.cirrus_g)))  # fmt: skip
     del alpha, r
+    halo = None
     if veil_tau is not None:
+        veil_tau, halo = veil_tau if isinstance(veil_tau, tuple) else (veil_tau, None)
         # a continuous sheet: the retrieval is 1 km, stepped by its colormap and minutes away
         # from the image; the fibres give the detail
         sheet = torch.clamp(blur_edge(veil_tau, atm.veil_smooth), max=atm.veil_max_tau)
         del veil_tau
         torch.maximum(tau_v, sheet, out=tau_v)
         del sheet
-    return tau_v
+    if halo is None:
+        return (tau_v, torch.ones_like(tau_v)) if share else tau_v
+    cirrus = tau_v.clone() if share else None
+    torch.maximum(tau_v, halo, out=tau_v)  # (the halo is smooth: kilometres, not texels)
+    del halo
+    if not share:
+        return tau_v
+    return tau_v, torch.clamp(cirrus / torch.clamp(tau_v, min=1e-6), 0, 1)
 
 
 def veil_block_coarse(atm, arrays, device):
@@ -291,7 +304,7 @@ def cirrus_veil(atm, mask, r_own, veil_tau=None, origin=(0, 0), wide=None):
     dev = atm.device
     rows, cols = r_own.shape
     block = max(1, (1 << 22) // cols)
-    tau_v = veil_source(atm, mask, r_own, veil_tau)
+    tau_v, own = veil_source(atm, mask, r_own, veil_tau, share=True)
     del veil_tau
     q = VEIL_Q  # orientation at 1/8 resolution
     h8, w8 = -(-rows // q), -(-cols // q)
@@ -341,10 +354,14 @@ def cirrus_veil(atm, mask, r_own, veil_tau=None, origin=(0, 0), wide=None):
     result = torch.empty((rows, cols), dtype=torch.float16, device=dev)
     for r0 in range(0, rows, block):
         part = slice(r0, r0 + block)
-        t_v, f, c = tau_v[part], fil[part], coh_f[part]
-        tau = t_v * (base + (1 - base) * 2.2 * f * c + (1 - base) * (1 - c) * 0.6)
-        edge = torch.clamp(t_v / atm.veil_edge_tau + 0.8 * (f - 0.4), 0, 1)
-        result[part] = (tau * edge * edge * (3 - 2 * edge)).half()
+        t_v, f, c, s = tau_v[part], fil[part], coh_f[part], own[part]
+        fibres = base + (1 - base) * 2.2 * f * c + (1 - base) * (1 - c) * 0.6
+        # frayed edges where the streaks are coherent; elsewhere a thin veil fades smoothly
+        edge = torch.clamp(t_v / atm.veil_edge_tau + 0.8 * c * (f - 0.4), 0, 1)
+        # fibres and edges only on the cirrus (its share s of tau_v): the halo, a mean of
+        # the outflow the retrieval misses, stays a smooth sheet without invented detail
+        tau = t_v * (s * fibres * edge * edge * (3 - 2 * edge) + (1 - s))
+        result[part] = tau.half()
     return result
 
 

@@ -71,7 +71,7 @@ def luma(image):
     return image[..., 0] * a + image[..., 1] * b + image[..., 2] * c
 DEFAULTS = {
     "block": 32, "background_percentile": 20.0, "glint_block": 256, "glint_range": (0.06, 0.35),
-    "veil_halo_km": 40.0, "veil_halo_tau": 0.3, "seam_km": 60.0, "glint_max_cloud": 0.5,
+    "veil_halo_km": 25.0, "veil_halo_tau": 0.06, "seam_km": 60.0, "glint_max_cloud": 0.5,
     "glint_tilt": (14.0, 28.0), "glint_soft": 0.05, "strip_blend_tiles": 1,
     "own_chroma": 0.1, "ocean_background_max": 0.15, "ocean_reflectance": (0.002, 0.007, 0.022),
     "land_saturation": (0.08, 0.25),
@@ -389,21 +389,36 @@ def column_bounds(top, thick, min_thick=50.0, gap=100.0):
     return np.maximum(top, thick + gap).astype(np.float32), thick.astype(np.float32)
 
 
-def veil_halo(top, deg, halo_km, halo_tau):
+def veil_halo(top, deg, halo_km, halo_tau, lat_max=0.0, cell_km=2.0):
     """Thin cirrus around every retrieved high cloud (tops above 6.5 km): the passive retrieval
-    misses the thin edges of the outflow, which photographs show as wide veils around storms
-    and fronts. Optical depth `halo_tau` times the high-cloud fraction within `halo_km`."""
+    misses the thin edges of the outflow. Optical depth `halo_tau` exp(-d / `halo_km`), d the
+    distance to the nearest high cloud (on cells of ~`cell_km`, the east-west scale of each
+    1-degree band of rows its own: rows from `lat_max` down, `deg` per pixel). Fitted to
+    GOES-18's clear sea at 22:20 UTC on 2026-09-22 (docs/model.md, Cirrus)."""
     if halo_km <= 0 or halo_tau <= 0:
         return np.zeros(top.shape, np.float32)
+    from scipy.ndimage import distance_transform_edt
+
+    h, w = top.shape
+    km = math.radians(deg) * 6371.0
+    f = max(1, int(cell_km / km))
     high = (np.isfinite(top) & (top > 6500)).astype(np.float32)
-    sigma = halo_km * 1000 / (math.radians(deg) * 6.371e6)
-    small = max(1, int(sigma / 8))  # the wide blur on a coarser grid
-    h, w = high.shape
-    size = (max(1, w // small), max(1, h // small))
-    coarse = cv2.resize(high, size, interpolation=cv2.INTER_AREA)
-    coarse = cv2.GaussianBlur(coarse, (0, 0), sigma / small)
-    share = cv2.resize(coarse, (w, h), interpolation=cv2.INTER_LINEAR)
-    return (halo_tau * np.clip(2 * share, 0, 1)).astype(np.float32)
+    size = (max(1, -(-w // f)), max(1, -(-h // f)))
+    coarse = cv2.resize(high, size, interpolation=cv2.INTER_AREA) > 0
+    hc = coarse.shape[0]
+    dist = np.full(coarse.shape, np.inf, np.float32)
+    band = max(1, round(1.0 / (f * deg)))
+    pad = int(math.ceil(6 * halo_km / (f * km)))  # beyond, exp(-d / L) < 0.25 %
+    for r0 in range(0, hc, band):
+        a0, a1 = max(0, r0 - pad), min(hc, r0 + band + pad)
+        if not coarse[a0:a1].any():
+            continue
+        lat = lat_max - (min(r0 + band, hc) + r0) / 2 * f * deg
+        cos = max(math.cos(math.radians(lat)), 0.05)
+        part = distance_transform_edt(~coarse[a0:a1], sampling=(f * km, f * km * cos))
+        dist[r0 : r0 + band] = part[r0 - a0 : r0 - a0 + band]
+    halo = (halo_tau * np.exp(-dist / halo_km)).astype(np.float32)
+    return cv2.resize(halo, (w, h), interpolation=cv2.INTER_LINEAR)
 
 
 def cot_texture(tau, deg, smooth_km=1.0, mean_km=20.0):
@@ -1058,7 +1073,7 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
         veil_tau = veil_optical_depth(props[0], props[1], deg)
         np.save(output / "veil_tau.npy", veil_tau.astype(np.float16))
         np.save(output / "cot.npy", cot_texture(props[1], deg).astype(np.float16))
-        halo = veil_halo(props[0], deg, o["veil_halo_km"], o["veil_halo_tau"])
+        halo = veil_halo(props[0], deg, o["veil_halo_km"], o["veil_halo_tau"], lat_max)
         np.save(output / "veil_halo_tau.npy", halo.astype(np.float16))
         del halo, thick_m
         columns = {"retrieved_fraction": float(np.isfinite(props[0][::7, ::7]).mean()),

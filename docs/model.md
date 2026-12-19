@@ -445,10 +445,31 @@ on the Warp backend (within the timing noise).
 retrieved optical thickness on bright decks) shades the cloud tops by their slope and casts
 soft shadows along the Sun's azimuth.
 
-**Cirrus.** The retrieval's thin high clouds (and a halo of 40 km around high clouds) form a
+**Cirrus.** The retrieval's thin high clouds (and a halo around high clouds) form a
 two-dimensional ice veil at 10 km. It is smoothed along its streaks and given synthetic
 filaments oriented by the data. It brightens what lies below it and dims the sunlight on the
-ground. The veil is a function of the place, not of the patch it is computed in: its noises
+ground.
+
+- The halo stands for the thin outflow the passive retrieval misses: optical depth
+  0.06 exp(−d / 25 km), d the distance to the nearest retrieved high cloud (top above 6.5 km),
+  built with the tiled product (`data.patch.veil_halo`). It is fitted to GOES-18's red band
+  over the sea at 22:20 UTC on 2026-09-22, where the render (global product, no veil) has no
+  cloud and VIIRS passed within 30 minutes of ABI's scan: ABI's mean excess over the render,
+  less its mean 150–300 km from any high cloud, is 0.0136, 0.0112, 0.0088, 0.0062, 0.0047,
+  0.0021 and 0.0015 in reflectance factor at 5–10, 10–15, 15–20, 20–30, 30–40, 40–60 and
+  60–80 km; the veil's two-stream reflectance x / (1 + x) of the fitted halo gives 0.0129,
+  0.0110, 0.0091, 0.0068, 0.0046, 0.0026 and 0.0012 (an own fit; A1 study's data). The pixels
+  the passes saw hours before ABI give a stronger, wider excess (τ0 0.19, 45 km): clouds that
+  moved, which the product's wind field moves instead.
+- Fibres and frayed edges are drawn only on the cirrus, in its share of the sheet (the
+  retrieval's thin high clouds and the visible cirrus texels); the halo stays a smooth sheet,
+  a mean of the outflow without invented detail. The edges fray along the streaks only where
+  the streaks' direction is coherent; elsewhere a thin veil fades smoothly.
+- Until 2026-12-19 the halo was 0.3 times twice the high clouds' share within a Gaussian of
+  40 km (clipped to 1): a plateau of τ = 0.3 between and around high clouds, frayed by
+  the fibres. On the same pixels it predicted 4–5 times ABI's excess (0.063, 0.060, 0.055,
+  0.047, 0.038, 0.026 and 0.014 in the bins above): a whitish film with fibres over clear sea
+  beside every front. The veil is a function of the place, not of the patch it is computed in: its noises
 are read at the texels' coordinates on the global grid, its filaments in eight fixed
 directions mixed by the local streak direction, and every smoothing is local (no wrap at a
 patch's edges, no mean over the patch). Two patches over the same ground draw the same fibres

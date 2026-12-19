@@ -983,3 +983,26 @@ def test_the_lights_bspline_read_keeps_their_flux_and_draws_no_texel_square():
 
     assert crease(line["bilinear"]) > 60  # the kink: ~2 n at the centre
     assert crease(line["bspline"]) < 4  # the B-spline's curvature: 2 / (2/3) at most
+
+
+def test_the_cirrus_halo_stays_a_smooth_sheet_without_fibres():
+    # the halo alone (no retrieved cirrus, no visible cirrus texels): the veil is the halo's
+    # smooth sheet, no fibres nor frayed edges; on the retrieval's cirrus the fibres stay
+    from orbital_earth.patch import cirrus_veil
+
+    atm = Atmosphere(device="cpu")
+    n = 192
+    y, x = torch.meshgrid(torch.arange(n, dtype=torch.float32),
+                          torch.arange(n, dtype=torch.float32), indexing="ij")  # fmt: skip
+    halo = 0.06 * torch.exp(-x / 60.0)  # decaying eastwards, smooth
+    mask = torch.zeros((n, n), dtype=torch.bool)
+    r_own = torch.zeros((n, n), dtype=torch.float16)
+    none = torch.zeros((n, n))
+    veil = cirrus_veil(atm, mask, r_own, (none, halo.clone())).float()
+    # the halo itself, smoothed along the streaks (away from the edges, within 5 %)
+    inner = (slice(40, -40), slice(40, -40))
+    assert float(((veil - halo)[inner] / halo[inner]).abs().max()) < 0.05
+    cirrus = 0.5 * (1 + torch.sin(y / 9.0)) * (1 + torch.sin(x / 13.0))
+    fibrous = cirrus_veil(atm, mask, r_own, (cirrus, halo.clone())).float()
+    rough = (fibrous[2:] - 2 * fibrous[1:-1] + fibrous[:-2]).abs().mean()
+    assert float(rough) > 20 * float((veil[2:] - 2 * veil[1:-1] + veil[:-2]).abs().mean())

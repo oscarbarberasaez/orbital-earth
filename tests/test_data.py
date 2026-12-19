@@ -599,3 +599,27 @@ def test_the_composites_white_city_centres_are_saturated_not_dimmer():
     v = lights_value(pixels)[0]
     assert v[0] == 1.0 and v[1] == 1.0
     assert radiance_of(v[1]) == radiance_of(v[0]) > radiance_of(v[2])
+
+
+def test_the_cirrus_halo_decays_with_the_distance_to_the_high_cloud():
+    # a high cloud's disc of 10 km at 0 and at 60 N: the halo tau0 exp(-d / L) at d km from
+    # its edge, east-west and north-south alike (each band's own scale), 0 far away
+    pytest.importorskip("scipy")
+    from orbital_earth.data.patch import veil_halo
+
+    deg = 0.01  # ~1.1 km a pixel north-south
+    km = np.radians(deg) * 6371.0
+    for lat0 in (0.0, 60.0):
+        h, w = 400, int(400 / np.cos(np.radians(lat0)))
+        y, x = np.mgrid[0:h, 0:w]
+        dy = (y - h / 2) * km
+        dx = (x - w / 2) * km * np.cos(np.radians(lat0))
+        top = np.where(np.hypot(dx, dy) < 10, 9000.0, np.nan).astype(np.float32)
+        halo = veil_halo(top, deg, 25.0, 0.06, lat_max=lat0 + h / 2 * deg)
+        for d in (20.0, 50.0, 100.0):  # from the cloud's edge
+            expected = 0.06 * np.exp(-d / 25.0)
+            east = halo[h // 2, w // 2 + int((10 + d) / (km * np.cos(np.radians(lat0))))]
+            north = halo[h // 2 - int((10 + d) / km), w // 2]
+            for got in (east, north):
+                assert abs(got - expected) < 0.12 * expected + 2e-4, (lat0, d, got, expected)
+        assert halo[0, 0] < 1e-3 and abs(halo[h // 2, w // 2] - 0.06) < 1e-3
