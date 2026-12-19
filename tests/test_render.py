@@ -923,3 +923,29 @@ def test_the_sun_glint_crosses_a_thick_cloud_as_a_direct_beam():
     assert cloudy.max() < 3e-3 * clear[1]  # (1 - g) tau ~3.4 twice: ~1e-3
     beer, _ = glint_of(35.0, -20.0, forward=False)
     assert beer.max() < 1e-6 * clear[1]  # tau ~22 twice
+
+
+def test_the_glint_is_weighted_by_the_texels_share_of_open_water(tmp_path):
+    """With the product's fractions.png the glint is the open water's share of the texel's
+    (a coast, a lake) instead of all or nothing from the albedo's colour; all water gives the
+    albedo's own decision back, no water no glint."""
+    from orbital_earth.globe import _fractions_texture
+
+    atm = Atmosphere({"multiple_scattering": False, "steps": 8, "sun_steps": 8}, "cpu")
+    globe = synthetic_globe(atm)
+    r = EarthRenderer.from_parts(globe, None, atm, CameraModel())
+    cam = nadir_camera(0.0, -20.0, size=(4, 4), fov=0.5)  # the ocean, the Sun overhead
+    sun = _sun_over(0.0, -20.0)
+    legacy = r.render(cam, WHEN, sun=sun).reshape(-1, 3).mean(0)
+    out = {}
+    for share in (255, 128, 0):
+        image = np.zeros((90, 180, 3), np.uint8)
+        image[:, :90, 2] = share  # R (OpenCV's BGR): the open water's share, x 255
+        cv2.imwrite(str(tmp_path / "fractions.png"), image)
+        globe.fractions = _fractions_texture(tmp_path / "fractions.png", "cpu")
+        out[share] = r.render(cam, WHEN, sun=sun).reshape(-1, 3).mean(0)
+    globe.fractions = None
+    assert np.allclose(out[255], legacy, rtol=2e-3)
+    glint = out[255] - out[0]
+    assert glint[1] > 0.5 * out[255][1]  # the glint dominates the nadir view of the sea
+    assert np.allclose((out[128] - out[0]) / glint, 128 / 255, atol=0.01)

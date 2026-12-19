@@ -135,6 +135,22 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   local wind: at 4 m/s instead of 7 its lobe is ~20 % narrower, and the tail an oblique view
   sees 30° from the mirror direction (facets tilted 15°) is half as bright, 40° away ~5 times
   fainter.
+- **Coasts and lakes.** A product built since 2026-12-19 carries each texel's shares of open
+  water and of ice and snow (fractions.png; in a tiled product's blocks, `fractions`): the
+  water's share is the Blue Marble's own water mask at ~490 m (512 px a level-7 tile, the
+  same mask the builders classify with) averaged over the texel's area, times one less the
+  sea ice's concentration. The glint is weighted by the water's share and the land's
+  bidirectional reflectance by the land's (one less the two shares; ice stays Lambertian),
+  each texel's albedo being already the area mean of the two colours. Before, a texel was
+  water or not by its own blurred colour (dark and blue): along a coast the mixed texels,
+  darker than the land, were taken as land and drew a dark fillet without glint between the
+  bright land and the glinting sea. In the gallery's view 09 (the Mediterranean at 11:17 UTC,
+  globe-2026-09-22T1117) the 3037 pixels of that fillet go from sRGB (41, 66, 89) to (95, 119,
+  132), the sea beside them (99, 120, 144); across the coast in column 1600 the luminance went
+  85, 74, 58, 50 down to the shore and back up to 129 at sea, now 149, 145, 139, 131, 127
+  falling smoothly to the sea's. A product without the map (built before) keeps the binary
+  test. Clear water's colour is still the deep ocean's reflectance scaled to at most 0.15
+  (turbid shallows), now scaled as a whole: a clip per channel at 0.15 changed its hue.
 - **The terminator.** Neither the glint nor the ground's light is cut where the Sun crosses the
   geometric horizon (μ0 = 0): there the refracted Sun is still ~0.6° up, and the light
   transmittance T_light, read from the table built along the refracted ray, already carries

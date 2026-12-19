@@ -20,6 +20,7 @@ from orbital_earth.data.patch import (
     reflectance,
     srgb_decode,
     terrain_patch,
+    water_fraction,
     water_mask,
 )
 from orbital_earth.data.scene import clamp_box, tile_grid, tile_px, visible_region
@@ -50,6 +51,27 @@ def test_water_mask_takes_navy_and_dark_coastal_water_and_leaves_desert_and_clou
     image = np.concatenate([np.full((8, 8, 3), c, np.uint8) for c in colours], axis=1)
     mask = water_mask(image)
     assert [bool(mask[4, 8 * i + 4]) for i in range(5)] == [True, True, True, False, False]
+
+
+def test_the_water_fraction_is_the_share_of_the_texel_area_on_the_coast(tmp_path):
+    # a Blue Marble tile (512 px) with the coast at x = 200 (sea west, desert east) and a
+    # round lake; at 96 px a tile (the global layer's texel, 16/3 source pixels each) the
+    # coast's texel 37 (source 197.3 to 202.7) is half water, the open sea all water, the
+    # desert none; the lake's area is kept (the mean of the fraction is the mean of the mask)
+    tile = np.empty((512, 512, 3), np.uint8)
+    tile[:, :200] = (10, 20, 60)
+    tile[:, 200:] = (190, 150, 110)
+    yy, xx = np.mgrid[:512, :512]
+    lake = (yy - 300) ** 2 + (xx - 380) ** 2 < 40**2
+    tile[lake] = (10, 20, 60)
+    cv2.imwrite(str(tmp_path / "3_7.jpg"), tile[..., ::-1], [cv2.IMWRITE_JPEG_QUALITY, 100])
+    frac = water_fraction(tmp_path, [3], [7], 96)
+    assert frac.shape == (96, 96)
+    assert np.all(frac[:, :36] > 0.99) and np.all(frac[:150 * 96 // 512, 40:] < 0.01)
+    assert np.allclose(frac[:40, 37], 0.5, atol=0.07)
+    mask = water_mask(tile)
+    assert abs(float(frac.mean()) - float(mask.mean())) < 2e-3
+    assert water_fraction(tmp_path, [3], [8], 96).max() == 0.0  # a missing tile: no water
 
 
 def test_terrain_patch_samples_the_global_grid_on_the_patch_grid(tmp_path):

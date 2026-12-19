@@ -158,6 +158,9 @@ class TiledLayer:
                 g = Path(self.index["globe"])
                 maps = {"own": cv2.imread(str(g / "own.png"))[..., ::-1],
                         "surface": cv2.imread(str(g / "surface.png"))[..., ::-1]}  # fmt: skip
+                if (g / "fractions.png").exists():  # open water and ice (x 255)
+                    maps["fractions"] = np.ascontiguousarray(
+                        cv2.imread(str(g / "fractions.png"))[..., ::-1][..., :2])
                 for name in ("tops", "thick"):
                     if (g / f"{name}.npy").exists():
                         maps[name] = np.load(g / f"{name}.npy").astype(np.float32)
@@ -347,7 +350,7 @@ class TiledLayer:
         lut = torch.tensor(srgb_decode_table(), dtype=torch.float32, device=device)
         out = {}
         for name in list(arrays.keys()):
-            if name in ("surface", "terrain"):  # the ground does not move
+            if name in ("surface", "terrain", "fractions"):  # the ground does not move
                 if isinstance(arrays, _Joined):
                     out[name] = arrays.region(name, r0, r1, c0, c1)
                 else:

@@ -53,6 +53,8 @@ class Patch(NamedTuple):
     fade: torch.Tensor | None = None
     feather: torch.Tensor | None = None
     focus: torch.Tensor | None = None
+    # the texels' shares of open water and of ice and snow, two (H, W) float16 maps, or ()
+    fractions: tuple = ()
 
 
 def _read_rgb(path):
@@ -75,6 +77,8 @@ def load_patch(folder, atm, g, texture_dtype=torch.float16):
     arrays = {"own": _read_rgb(folder / "own.png")}
     if (folder / "surface.png").exists():
         arrays["surface"] = _read_rgb(folder / "surface.png")
+    if (folder / "fractions.png").exists():
+        arrays["fractions"] = _read_rgb(folder / "fractions.png")[..., :2]
     for name in PATCH_MAPS:
         if (folder / f"{name}.npy").exists():
             arrays[name] = np.load(folder / f"{name}.npy")
@@ -154,6 +158,11 @@ def patch_from_arrays(arrays, meta, atm, g, texture_dtype=torch.float16, veil_wi
         codes = torch.as_tensor(arrays["surface"], device=device)
         clear = tuple(lut[codes[..., c].long()].half().contiguous() for c in range(3))
         del codes
+    fractions = ()
+    if atm.patch_surface and "fractions" in arrays:  # open water and ice, x 255
+        codes = torch.as_tensor(arrays["fractions"], device=device)
+        fractions = tuple((codes[..., c].float() / 255.0).half().contiguous() for c in range(2))
+        del codes
     veil_map = None
     if atm.cirrus and "cirrus" in arrays:
         mask = torch.as_tensor(arrays["cirrus"], device=device)
@@ -192,7 +201,7 @@ def patch_from_arrays(arrays, meta, atm, g, texture_dtype=torch.float16, veil_wi
                if atm.terrain_shading and "terrain" in arrays else None)  # fmt: skip
     box = [torch.tensor(x, dtype=torch.float64, device=device) for x in (lat0, lat1, lon0, span)]
     return Patch(*box, cover, tau_map, atlas, levels, top, clear, relief, terrain, veil_map,
-                 thick)  # fmt: skip
+                 thick, fractions=fractions)  # fmt: skip
 
 
 VEIL_Q = 8  # the cirrus veil's orientation grid: 1/8 of the texels

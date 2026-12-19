@@ -52,8 +52,10 @@ def _renderer(device, backend="torch", aod=False, **kwargs):
     """A renderer of the synthetic globe; `aod`: with a day's aerosol map, optical depth 0.03 at
     180 W to 0.33 at 180 E (the profile's times ~0.25 to ~2.6); "mix": also its share of
     continental species, 0 at 90 S to 1 at 90 N; "brdf": no aerosol map, the land's
-    bidirectional reflectance on."""
-    brdf = aod == "brdf"
+    bidirectional reflectance on; "fractions": that, and the texels' shares of open water (0
+    to 1 from 180 W to 0 E, none on the land) and of ice (on the land, 0 to 1 northwards)."""
+    fractions = aod == "fractions"
+    brdf = aod in ("brdf", "fractions")
     aod = False if brdf else aod
     atm = Atmosphere({"multiple_scattering": False, "steps": 8, "sun_steps": 8,
                       "surface_brdf": brdf}, device)  # fmt: skip
@@ -62,6 +64,13 @@ def _renderer(device, backend="torch", aod=False, **kwargs):
         lon = -180 + (np.arange(180) + 0.5) * 2
         globe.aod = torch.tensor(np.tile(0.03 + 0.3 * (lon + 180) / 360, (90, 1)),
                                  dtype=torch.float32, device=atm.device)  # fmt: skip
+    if fractions:
+        from orbital_earth.globe import Texture
+
+        share = np.zeros((90, 180, 3), np.float32)
+        share[:, :90, 0] = np.linspace(0.0, 1.0, 90)[None, :]
+        share[:, 90:, 1] = np.linspace(1.0, 0.0, 90)[:, None]
+        globe.fractions = Texture.from_linear(share, atm.device, torch.uint8)
     if aod == "mix":
         lat = 90 - (np.arange(90) + 0.5) * 2
         globe.aod_continental = torch.tensor(np.tile(((lat + 90) / 180)[:, None], (1, 180)),
@@ -90,7 +99,7 @@ def test_the_backend_choice():
         assert _renderer("cpu", backend="auto", quality="realtime").quality == "exact"
 
 
-@pytest.mark.parametrize("aod", [False, True, "mix", "brdf"])
+@pytest.mark.parametrize("aod", [False, True, "mix", "brdf", "fractions"])
 @pytest.mark.parametrize("device", WARP_DEVICES)
 def test_warp_matches_torch_on_a_synthetic_globe(device, aod):
     # the same maths: with the reference's jitter ("exact"), the two backends agree to float
@@ -144,6 +153,8 @@ def _tiled_product(folder):
             own[np.sin(x / 3.0 + r) * np.sin(y / 4.0 + c) < -0.2] = 8  # broken: clear holes
             np.savez_compressed(folder / f"b{r:03d}_{c:03d}.npz", own=own,
                                 surface=np.full((px, px, 3), 60, np.uint8),
+                                fractions=np.stack([(4 * x).astype(np.uint8),
+                                                    (4 * y).astype(np.uint8)], -1),
                                 tops=np.full((px, px), 2000.0 + 1000.0 * (c - 38), np.float16),
                                 thick=np.full((px, px), 1000.0, np.float16))  # fmt: skip
     (folder / "index.json").write_text(json.dumps({

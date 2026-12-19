@@ -225,6 +225,7 @@ class Globe:
         self._lights_file = None  # night lights read on first use, see `lights`
         self.lights = None  # night lights (Texture of one channel), see load_globe
         self.wind = None  # the surface wind speed (m/s) map of the sun glint, see load_globe
+        self.fractions = None  # shares of open water and of ice (Texture), see load_globe
         self.aod = None  # the day's aerosol optical depth at 550 nm (map), see load_globe
         self.aod_continental = None  # its share of continental species (map), see load_globe
         # the albedo of the multiple scattering's ground (clouds included), on a coarse grid
@@ -382,6 +383,21 @@ def _lights_texture(path, device, dtype, reduce=1):
     return Texture.from_srgb(codes, device, dtype)
 
 
+def _fractions_texture(path, device, reduce=1):
+    """The pyramid (8-bit storage) of fractions.png (data.patch: R the texel's share of open
+    water, G of ice and snow, B 0; linear shares x 255), at 1 / `reduce` of its resolution:
+    the shares averaged by area as the albedo."""
+    import cv2
+
+    codes = cv2.imread(str(path), cv2.IMREAD_COLOR)[..., ::-1]
+    # the shares' codes as sRGB codes of the same linear values (the textures' 8-bit storage)
+    table = texel_store(torch.arange(256, dtype=torch.float32) / 255.0, torch.uint8).numpy()
+    codes = table[codes]
+    if reduce > 1:
+        return Texture.from_linear(srgb_reduced(codes, reduce, device), device, torch.uint8)
+    return Texture.from_srgb(codes, device, torch.uint8)
+
+
 def srgb_reduced(codes, factor, device="cpu"):
     """The linear float32 image (H / factor, W / factor, C; a tensor on `device`) of 8-bit
     sRGB `codes` (H, W, C), each texel the mean of a factor x factor block in linear light,
@@ -408,7 +424,9 @@ def load_globe(folder, atm, config=None, dtype=torch.float16, reduce=1):
     geometric thickness) when the product has them and the atmosphere's `real_tops` (default
     True), else on the uniform top `patch_low_top_m`, as before. The sun glint takes the
     wind over the sea from wind10.npy (m/s, the product's instant) when the product has it,
-    else the atmosphere's uniform `wind_m_s`. The air's aerosol follows the day's optical depth
+    else the atmosphere's uniform `wind_m_s`. The texels' shares of open water (the glint's)
+    and of ice (no land BRDF) come from fractions.png when the product has it, else from the
+    albedo (Atmosphere.surface). The air's aerosol follows the day's optical depth
     at 550 nm from aerosol.npy (data.aerosol: GEOS-FP) when the product has it and the
     atmosphere's `aerosol_map` (default True), else the profile's everywhere (tau550, ~0.13);
     its phase mixes in the continental average by the day's share of continental species
@@ -464,6 +482,8 @@ def load_globe(folder, atm, config=None, dtype=torch.float16, reduce=1):
     globe.meta = meta
     if (folder / "lights.png").exists():  # city lights (orbital_earth.data.lights)
         globe._lights_file = (folder / "lights.png", device, dtype, reduce)
+    if (folder / "fractions.png").exists():  # open water and ice by area (data.patch)
+        globe.fractions = _fractions_texture(folder / "fractions.png", device, reduce)
     if (folder / "wind10.npy").exists():  # the 10 m wind (orbital_earth.data.winds)
         globe.wind = smooth_wind(torch.as_tensor(np.load(folder / "wind10.npy").astype(
             np.float32), device=device))  # fmt: skip

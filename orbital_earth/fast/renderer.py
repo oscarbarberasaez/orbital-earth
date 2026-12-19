@@ -378,6 +378,9 @@ class FastRenderer:
         decl = self.renderer.atmosphere.brdf_declination(globe)
         s.brdf = int(decl is not None)
         s.brdf_decl = 0.0 if decl is None else float(decl)
+        fractions = getattr(globe, "fractions", None)  # open water and ice by area
+        s.has_fractions = int(fractions is not None)
+        s.fractions = self._tex(fractions) if s.has_fractions else s.ground
         return s
 
     def _lights(self):
@@ -474,6 +477,8 @@ class FastRenderer:
         p.relief_h = p.relief_e = p.relief_n = h
         p.terrain_e = p.terrain_n = h
         p.veil = h
+        p.frac_w = p.frac_i = h
+        p.has_fractions = 0
         p.colour = self.surface.ground
         p.has_clear = p.has_terrain = p.has_veil = p.has_fade = 0
         p.focus = self._array(torch.zeros(4, dtype=torch.float64, device=self.renderer.device))
@@ -553,6 +558,10 @@ class FastRenderer:
             p.terrain_e = p.terrain_n = stub
         p.has_veil = int(patch.veil is not None)
         p.veil = self._array(patch.veil, keep=keep) if p.has_veil else stub
+        fractions = getattr(patch, "fractions", ())
+        p.has_fractions = int(bool(fractions))
+        p.frac_w, p.frac_i = ((self._array(m, keep=keep) for m in fractions) if fractions
+                              else (stub, stub))  # fmt: skip
         p.has_fade = int(getattr(patch, "fade", None) is not None)
         if p.has_fade:
             p.fade, p.feather = float(patch.fade), float(patch.feather)

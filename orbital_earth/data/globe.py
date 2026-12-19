@@ -77,7 +77,7 @@ def build_globe(inputs, output, tile_px=96, merge=True, at=None, advect=True, **
                        sea_ice_tiles=inputs.sea_ice, sea_ice_conc=inputs.sea_ice_conc,
                        strip=strip, nbar=inputs.nbar,
                        **options)  # fmt: skip
-    for name in ("surface.png", "own.png", "tops.npy", "thick.npy", "fits.npz"):
+    for name in ("surface.png", "fractions.png", "own.png", "tops.npy", "thick.npy", "fits.npz"):
         if (work / name).exists():
             shutil.move(str(work / name), str(output / name))
     from .lights import add_lights

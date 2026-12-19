@@ -209,6 +209,8 @@ class Surface:
     has_aod_c: int
     brdf: int  # the land's bidirectional reflectance on (1) or Lambertian (0)
     brdf_decl: float  # the declination (rad) of its noon reference
+    fractions: Tex  # shares of open water (R) and of ice (G) by area (globe.fractions)
+    has_fractions: int
 
 
 @wp.struct
@@ -297,6 +299,9 @@ class Patch:
     terrain_n: wp.array2d(dtype=wp.float16)
     has_veil: int
     veil: wp.array2d(dtype=wp.float16)
+    has_fractions: int  # the shares of open water and of ice (patch.Patch.fractions)
+    frac_w: wp.array2d(dtype=wp.float16)
+    frac_i: wp.array2d(dtype=wp.float16)
     has_fade: int
     fade: float
     feather: float
@@ -1188,6 +1193,17 @@ def brdf_factor(mu_s: float, mu_v: float, cos_xi: float, mu_noon: float, v: floa
 
 
 @wp.func
+def albedo_shares(air: Air, albedo: wp.vec3):
+    """Atmosphere.shares: open water and ice from an albedo with no map of them."""
+    water = float(0.0)
+    if albedo[0] < air.water_red and albedo[2] > air.water_ratio * albedo[0]:
+        water = 1.0
+    darkest = wp.min(albedo[0], wp.min(albedo[1], albedo[2]))
+    ice = wp.clamp((darkest - air.ice_lo) / (air.ice_hi - air.ice_lo), 0.0, 1.0)
+    return wp.vec2(water, (1.0 - water) * ice)
+
+
+@wp.func
 def surface_radiance_at(geo: Geo, lt: Light, air: Air, surf: Surface, pt: Patch, ray: wp.vec3d,
                         d: wp.float64, point: wp.vec3d, normal: wp.vec3d, lat: float, lon: float,
                         footprint: float):  # fmt: skip
@@ -1199,15 +1215,31 @@ def surface_radiance_at(geo: Geo, lt: Light, air: Air, surf: Surface, pt: Patch,
     albedo = prefiltered(surf.ground, lat, lon, footprint) * surf.ground.scale
     cosine = wp.float32(wp.max(wp.dot(normal, lt.sun), wp.float64(0.0)))
     albedo = wp.max(albedo - air.path, 0.1 * albedo)
+    share = wp.vec2(0.0)
+    have = int(0)
+    if surf.has_fractions != 0:
+        fr = prefiltered(surf.fractions, lat, lon, footprint)
+        share = wp.vec2(fr[0], fr[1])
+        have = 1
     lit_cos = cosine
-    if pt.on != 0 and (pt.has_clear != 0 or pt.has_terrain != 0):
+    if pt.on != 0 and (pt.has_clear != 0 or pt.has_terrain != 0 or pt.has_fractions != 0):
         inside, lat_p, lon_p = patch_coords(pt, lat, lon)
         w = patch_weight(pt, inside, lat, lon, wp.float32(d / geo.k00))
         if pt.has_clear != 0:
             clear = wp.vec3(grid_bilinear(pt.clear_r, lat_p, lon_p),
                             grid_bilinear(pt.clear_g, lat_p, lon_p),
                             grid_bilinear(pt.clear_b, lat_p, lon_p))  # fmt: skip
+            if have == 0 and pt.has_fractions != 0:
+                share = albedo_shares(air, albedo)  # the global layer's
+                have = 1
             albedo = albedo + w * (clear - albedo)
+        if pt.has_fractions != 0:
+            if have == 0:
+                share = albedo_shares(air, albedo)
+                have = 1
+            mine = wp.vec2(grid_bilinear(pt.frac_w, lat_p, lon_p),
+                           grid_bilinear(pt.frac_i, lat_p, lon_p))  # fmt: skip
+            share = share + w * (mine - share)
         if pt.has_terrain != 0:
             ge = grid_bilinear(pt.terrain_e, lat_p, lon_p)
             gn = grid_bilinear(pt.terrain_n, lat_p, lon_p)
@@ -1215,23 +1247,23 @@ def surface_radiance_at(geo: Geo, lt: Light, air: Air, surf: Surface, pt: Patch,
             slope_cos = wp.max(wp.dot(n, wp.vec3(lt.sun)), 0.0)
             shaded = (1.0 - air.terrain_sky) * slope_cos + air.terrain_sky * cosine
             lit_cos = cosine + w * (shaded - cosine)
+    if have == 0:
+        share = albedo_shares(air, albedo)
     lit = wp.cw_mul(lt.k_rgb, albedo) * lit_cos
-    water = albedo[0] < air.water_red and albedo[2] > air.water_ratio * albedo[0]
-    if surf.brdf != 0 and not water:
+    land = wp.clamp(1.0 - share[0] - share[1], 0.0, 1.0)
+    if surf.brdf != 0 and land > 0.0:
         view = -wp.vec3(ray)
         f = brdf_factor(cosine, wp.dot(wp.vec3(normal), view), wp.dot(view, wp.vec3(lt.sun)),
                         wp.cos(lat - surf.brdf_decl), air.brdf_v, air.brdf_g)  # fmt: skip
         f = wp.min(f, air.brdf_max)
-        darkest = wp.min(albedo[0], wp.min(albedo[1], albedo[2]))
-        land = 1.0 - wp.clamp((darkest - air.ice_lo) / (air.ice_hi - air.ice_lo), 0.0, 1.0)
         lit = lit * (1.0 + land * (f - 1.0))
     speed = air.wind
     if surf.has_wind != 0:
         speed = wp.max(grid_bilinear(surf.wind, lat, lon), 0.5)
     spec = wp.vec3(0.0)
-    if water:
+    if share[0] > 0.0:
         gl = glint(wp.vec3(ray), wp.vec3(normal), wp.vec3(lt.sun), speed)
-        spec = (gl * PI) * lt.k_rgb
+        spec = (gl * PI * share[0]) * lt.k_rgb
     return wp.cw_mul(lit, sunlit), wp.cw_mul(spec, sunlit)
 
 

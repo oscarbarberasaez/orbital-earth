@@ -228,6 +228,30 @@ def assemble_days(folder, rows, cols, size=512):
     return days
 
 
+def water_fraction(folder, rows, cols, size=512):
+    """The area fraction of water (float32 (H, W), 0 to 1) of each pixel at `size` pixels a
+    tile: the water mask (`water_mask`) of the Blue Marble's own tiles (512 pixels, ~490 m at
+    level 7), averaged over each pixel's area; 0 where a tile is missing. A coarse product's
+    coasts and lakes are partly water, not a binary class read from its blurred colour."""
+    out = np.zeros((len(rows) * size, len(cols) * size), np.float32)
+
+    def read(i, j):
+        path = Path(folder) / f"{rows[i]}_{cols[j]}.jpg"
+        tile = cv2.imread(str(path), cv2.IMREAD_COLOR) if path.exists() else None
+        if tile is None:
+            return None
+        mask = water_mask(tile[..., ::-1]).astype(np.float32)
+        if mask.shape[0] == size and mask.shape[1] == size:
+            return mask
+        return cv2.resize(mask, (size, size), interpolation=cv2.INTER_AREA)
+
+    def place(i, j, tile):
+        out[i * size : (i + 1) * size, j * size : (j + 1) * size] = tile
+
+    _tiles(rows, cols, read, place)
+    return out
+
+
 def water_mask(clear):
     """Water of a Blue Marble image (uint8 RGB): dark and blue (its oceans are navy; shallow
     seas lighter but still bluer than red; near some coasts almost black), with JPEG speckle
@@ -761,6 +785,7 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
     clear = assemble(clear_tiles, rows, cols, size, coding="srgb")
     water = water_mask(clear)
     land = ~water
+    water_area = water_fraction(clear_tiles, rows, cols, size)  # coasts and lakes, by area
     # the mappings of the Blue Marble onto the day, on the pixels the day saw: where it saw
     # nothing (the polar night, a gap) the day is black, and the Blue Marble's ice white there
     # pulled the land's gain below zero
@@ -805,6 +830,7 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
             inland = water & (z > 1) & comp_ok & (lum_c > o["lake_dark"])
             inland = cv2.dilate(inland.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
             water &= ~inland
+            water_area[inland] = 0.0
             land = ~water
             del z, inland
         composite_fraction = float(comp_ok[land][::7].mean()) if land.any() else 0.0
@@ -899,8 +925,12 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
     deep = (np.asarray(fixed["deep"], np.float32) if fixed is not None
             else np.array([np.median(lin[..., c][water]) if water.any() else 1.0
                            for c in range(3)], np.float32))  # fmt: skip
-    surface_water = np.minimum(np.array(o["ocean_reflectance"], np.float32)
-                               * lin / np.maximum(deep, 1e-4), 0.15)  # fmt: skip
+    surface_water = (np.array(o["ocean_reflectance"], np.float32)
+                     * lin / np.maximum(deep, 1e-4))  # fmt: skip
+    # at most 0.15 (turbid shallows), scaled as a whole: a clip per channel turned the
+    # brightest shallows grey
+    surface_water *= np.minimum(1.0, 0.15 / np.maximum(surface_water.max(axis=-1,
+                                                                         keepdims=True), 1e-6))
     bm_land = np.array(o["land_gain"], np.float32) * lin + np.array(o["land_offset"], np.float32)
     surface_land = bm_land if comp_ok is None else mix * comp + (1 - mix) * bm_land
     nbar_meta = None
@@ -950,6 +980,18 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
     del lin, comp, mix, bm_land, comp_white
     surface_water = conc[..., None] * ice_rgb + (1 - conc[..., None]) * surface_water
     surface_full = np.where(land[..., None], surface_land, surface_water)
+    # the shares of each texel's area (fractions.png, 8 bits): R open water (the sun glint),
+    # G ice and snow (land ice, and the sea ice's concentration over the water); the rest is
+    # snow-free land (its bidirectional reflectance)
+    sea_conc = np.where(water, conc, 0.0)
+    open_water = water_area * (1 - sea_conc)
+    ice_share = ice * (1 - water_area) + water_area * sea_conc
+    fractions = np.zeros((h, w, 3), np.uint8)
+    fractions[..., 0] = np.clip(open_water * 255 + 0.5, 0, 255).astype(np.uint8)
+    fractions[..., 1] = np.clip(ice_share * 255 + 0.5, 0, 255).astype(np.uint8)
+    cv2.imwrite(str(output / "fractions.png"), fractions[..., ::-1])
+    water_area_fraction = float(water_area[::7, ::7].mean())
+    del sea_conc, open_water, ice_share, fractions, water_area
     del surface_land, surface_water
     encoded = (srgb_encode(surface_full) * 255 + 0.5).astype(np.uint8)
     cv2.imwrite(str(output / "surface.png"), encoded[..., ::-1])
@@ -1053,6 +1095,8 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
                           for q in (50, 75, 90, 99)},
         "encoding": "own reflectance and clear surface, sRGB transfer, 8 bits",
         "clear_tiles": str(clear_tiles), "land_fraction": land_fraction,
+        "water_area_fraction": water_area_fraction,
+        "fractions": "fractions.png: R open water, G ice and snow (shares of the texel, x 255)",
         "land_mapping_rgb": mapping[::16].tolist(), "land_fit_gain_offset": land_fit,
         "ice_fraction": ice_fraction, "ice_fit_gain_offset": ice_fit,
         "sea_ice": str(sea_ice_tiles) if sea_ice_tiles else None,

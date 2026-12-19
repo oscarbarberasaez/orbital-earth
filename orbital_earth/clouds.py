@@ -450,13 +450,18 @@ def radiance(view, k, u, v, globe, atm, patch, k_rgb, samples=1, chunk=8_000_000
         rays = pixel_rays(rotation, k, u, v)
     ground, d_ground = ray_sphere(origin, rays)
     albedo = ground_albedo(rays, origin, d_ground, turn, k[0, 0], float(samples), globe.ground)
+    fractions = getattr(globe, "fractions", None)  # shares of open water and ice, by area
+    if fractions is not None:
+        fractions = ground_albedo(rays, origin, d_ground, turn, k[0, 0], float(samples),
+                                  fractions)[:, :2]  # fmt: skip
     # the ground's diffuse light and its sun glint apart: under a cloud the glint, an image of
     # the Sun, passes with the direct beam's transmittance (`beam`), not the diffuse light's
     surface, specular = atm.surface(albedo, rays, ground, d_ground, origin, sun, k_rgb, turn,
                                     patch, footprint=(d_ground / k[0, 0] / samples).to(
                                         torch.float32), wind=getattr(globe, "wind", None),
-                                    brdf=atm.brdf_declination(globe), split=True)  # fmt: skip
-    del albedo
+                                    brdf=atm.brdf_declination(globe), split=True,
+                                    fractions=fractions)  # fmt: skip
+    del albedo, fractions
     # the albedo around where each ray meets the ground, for the multiple scattering
     ms_albedo = None
     if getattr(globe, "ms_albedo", None) is not None and bool(ground.any()):

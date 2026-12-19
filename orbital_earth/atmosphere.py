@@ -888,6 +888,13 @@ class Atmosphere:
             albedo[:, 2] > cfg["blue_over_red"] * albedo[:, 0]
         )
 
+    def shares(self, albedo):
+        """The shares (N, 2) of open water and of ice and snow of surface albedos (N, 3)
+        without a map of them: the water's mask (dark and blue, 0 or 1), and `ice_share` of
+        the rest."""
+        water = self.water_mask(albedo).to(torch.float32)
+        return torch.stack([water, (1 - water) * self.ice_share(albedo)], dim=1)
+
     def ice_share(self, albedo):
         """The share (N,) of ice and snow of a surface albedo (N, 3) with no map of them: its
         darkest channel over the ramp `ice_albedo`."""
@@ -907,7 +914,7 @@ class Atmosphere:
         return declination(getattr(globe, "day", None) or meta.get("day"))
 
     def surface(self, albedo, rays, ground, d_ground, origin, sun, k_rgb, turn, patch=None,
-                wind=None, footprint=None, brdf=None, split=False):
+                wind=None, footprint=None, brdf=None, split=False, fractions=None):
         """Radiance (N, 3) of the ground at the bottom of the atmosphere, before the air in
         front of it: the global albedo (N, 3; 0 on the night side) with the path reflectance
         removed, replaced inside a patch by its own surface, shaded by the patch's relief,
@@ -920,7 +927,10 @@ class Atmosphere:
         normal (the relief's shading apart). `split`: return
         the diffuse part and the sun glint apart (N, 3 each), for the caller to send the glint,
         a specular image of the Sun, through a cloud with the direct beam's transmittance
-        instead of the diffuse light's (clouds.radiance)."""
+        instead of the diffuse light's (clouds.radiance). `fractions`: each point's shares
+        (N, 2) of open water and of ice and snow (the product's fractions.png, by area), or None:
+        then, and inside a patch without them, read from the albedo (`shares`). The glint is
+        weighted by the open water's share, the land's BRDF by the rest's (not ice)."""
         point = origin + d_ground[:, None] * rays
         normal = point / torch.linalg.norm(point, dim=1, keepdim=True)
         cosine = torch.clamp(dot(normal, sun.to(point.dtype)), min=0.0).to(torch.float32)
@@ -929,7 +939,9 @@ class Atmosphere:
         # the refracted solar disc, which sets ~0.8 deg below the geometric horizon
         albedo = self.correct(albedo)
         inside = lat_p = lon_p = None
-        if patch is not None and (patch.clear or patch.terrain is not None):
+        share = None if fractions is None else fractions.to(torch.float32)
+        patch_shares = patch is not None and bool(getattr(patch, "fractions", ()))
+        if patch is not None and (patch.clear or patch.terrain is not None or patch_shares):
             fixed = times(point, turn.T).to(torch.float32)
             r = torch.linalg.norm(fixed, dim=1)
             lat = geodetic(torch.arcsin(torch.clamp(fixed[:, 2] / r, -1, 1)))
@@ -939,7 +951,16 @@ class Atmosphere:
         if patch is not None and patch.clear:
             clear = torch.stack([grid_bilinear(m, lat_p, lon_p) for m in patch.clear],
                                 dim=1)  # fmt: skip
+            if share is None and patch_shares:
+                share = self.shares(albedo)  # the global layer's, from its albedo
             albedo = albedo + inside[:, None] * (clear - albedo)
+        if patch_shares:
+            if share is None:
+                share = self.shares(albedo)
+            mine = torch.stack([grid_bilinear(m, lat_p, lon_p) for m in patch.fractions], dim=1)
+            share = share + inside[:, None] * (mine.to(torch.float32) - share)
+        if share is None:
+            share = self.shares(albedo)
         lit_cos = cosine
         if patch is not None and patch.terrain is not None:
             ge = grid_bilinear(patch.terrain[0], lat_p, lon_p)
@@ -950,7 +971,7 @@ class Atmosphere:
             shaded = (1 - self.terrain_sky) * slope_cos + self.terrain_sky * cosine
             lit_cos = cosine + inside * (shaded - cosine)
         lit = k * albedo * lit_cos[:, None]
-        on_water = self.water_mask(albedo)
+        open_water = share[:, 0]
         if brdf is not None:
             from .brdf import factor
 
@@ -962,7 +983,7 @@ class Atmosphere:
                        dot(view, sun.to(torch.float32)), torch.cos(lat - brdf), self.brdf_v,
                        self.brdf_g)  # fmt: skip
             f = torch.clamp(f, max=self.brdf_max)
-            land = torch.where(on_water, 0.0, 1.0 - self.ice_share(albedo))
+            land = torch.clamp(1.0 - share[:, 0] - share[:, 1], 0.0, 1.0)
             lit = lit * (1 + land * (f - 1))[:, None]
         speed = None
         if wind is not None:
@@ -972,8 +993,7 @@ class Atmosphere:
             speed = grid_bilinear(wind, lat, torch.atan2(fixed[:, 1], fixed[:, 0]))
         glint = self.glint(rays.to(torch.float32), normal.to(torch.float32),
                            sun.to(torch.float32), speed)  # fmt: skip
-        water = on_water & ground
-        spec = torch.where(water, glint, 0.0)[:, None] * math.pi * k
+        spec = torch.where(ground, glint * open_water, 0.0)[:, None] * math.pi * k
         # rays that miss the ground have no point there (dropped below): one on the ground
         on_ground = torch.where(ground[:, None], point, point / torch.linalg.norm(
             point, dim=1, keepdim=True) * R0)

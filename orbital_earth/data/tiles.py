@@ -80,6 +80,7 @@ def _build_box(args):
         build_patch(kw["tiles"], _box(*rows, *cols), work, kw["blue_marble"], **rest)
         own = cv2.imread(str(work / "own.png"), cv2.IMREAD_COLOR)[..., ::-1]
         surface = cv2.imread(str(work / "surface.png"), cv2.IMREAD_COLOR)[..., ::-1]
+        fractions = cv2.imread(str(work / "fractions.png"), cv2.IMREAD_COLOR)[..., ::-1][..., :2]
         maps = {k: np.load(work / f"{k}.npy") for k in MAPS if (work / f"{k}.npy").exists()}
         top_px = (r0 - rows[0]) * TILE_PX
         left_px = margin * TILE_PX
@@ -95,7 +96,8 @@ def _build_box(args):
                     continue
                 sl = (slice(y, y + size), slice(x, x + size))
                 arrays = {"own": np.ascontiguousarray(own[sl]),
-                          "surface": np.ascontiguousarray(surface[sl])}  # fmt: skip
+                          "surface": np.ascontiguousarray(surface[sl]),
+                          "fractions": np.ascontiguousarray(fractions[sl])}  # fmt: skip
                 for k, v in maps.items():
                     arrays[k] = np.ascontiguousarray(v[sl])
                 tmp = out / (block_name(br, bc) + ".part")
@@ -144,8 +146,9 @@ def build_tiles(inputs, output, globe, at=None, workers=4, build_tiles=8, margin
              "meant_for_utc": None if at is None else str(at),
              "deg_per_px": SPAN / TILE_PX, "block_deg": SPAN * block_tiles,
              "block_px": TILE_PX * block_tiles, "rows": ROWS // block_tiles,
-             "cols": COLS // block_tiles, "maps": ["own", "surface", *MAPS],
-             "encoding": "own and surface: 8-bit sRGB codes (RGB); maps: as the patch's",
+             "cols": COLS // block_tiles, "maps": ["own", "surface", "fractions", *MAPS],
+             "encoding": "own and surface: 8-bit sRGB codes (RGB); fractions: the shares of "
+                         "open water and of ice x 255 (two channels); maps: as the patch's",
              "globe": str(globe), "level": gibs.LEVEL,
              "strip": None if not strip else {"lon": float(strip[1]), "side": strip[2],
                                               "day": strip[3]}}  # fmt: skip

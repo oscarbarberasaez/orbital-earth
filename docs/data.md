@@ -152,6 +152,14 @@ The clear surface they write is:
   gain over ~50 km (`data.nbar.albedo`; the background Rb stays the composite's);
 - on water, a clear ocean shaded like the Blue Marble's shallow seas.
 
+With the clear surface they write each texel's shares of open water and of ice and snow
+(fractions.png in a global product, R and G in 1/255; `fractions`, two channels, in a tiled
+product's blocks): the water's, the Blue Marble's water mask at its own ~490 m averaged over
+the texel, times one less the sea ice's concentration, none on inland water drawn as land;
+the ice's, the land ice's on the rest and the sea ice's concentration on the water. The
+renderer weights the glint by the first (docs/model.md, Coasts and lakes); a product without
+them falls back to the texel's colour.
+
 The sun glint is taken as background only where the satellite's geometry lets the sea glint:
 the angle of the sea facet that would mirror the Sun into the satellite of the pass drawn
 there, from its orbital elements, under ~14–28° (`seams.glint_tilt_grid`; on the images the
