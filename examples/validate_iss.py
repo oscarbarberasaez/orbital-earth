@@ -192,6 +192,9 @@ def main():
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     p.add_argument("--globe", required=True)
+    p.add_argument("--tiles", help="a tiled product of the photographs' instant (~490 m): "
+                   "the views assembled from it instead of the global product alone")
+    p.add_argument("--supersample", type=int, default=1, help="rays a pixel on a side")
     p.add_argument("--photos", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--env-width", type=int, default=4096)
@@ -206,7 +209,7 @@ def main():
     meta = json.loads((a.photos / "photos.json").read_text())
     if a.only:
         meta = {k: v for k, v in meta.items() if k in a.only.split(",")}
-    r = EarthRenderer(a.globe, memory_fraction=a.memory_fraction)
+    r = EarthRenderer(a.globe, memory_fraction=a.memory_fraction, tiles=a.tiles)
     device = r.device
     k_lum = r.camera_model.k_luminance
     results = {}
@@ -238,7 +241,7 @@ def main():
         rot_enu = rotation(*pose)
         k = np.array([[fx, 0, w / 2], [0, fx, h / 2], [0, 0, 1.0]])
         cam = Camera(position, axes @ rot_enu, k, w, h)
-        rad = r.render(cam, when, night=False)
+        rad = r.render(cam, when, supersample=a.supersample, night=False)
         lum = look.luminance_cd_m2(rad, k_lum)
         exposure = lum * t * s / n**2  # lux s x q-free camera exposure units
         np.save(a.output / f"{pid}-radiance.npy", rad.astype(np.float16))
