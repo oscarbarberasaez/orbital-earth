@@ -615,26 +615,28 @@ and the limb; for the telephotos, around the direction to the catalogue's centre
 incompatible poses) and are left out. On the 35 others (five scenes: the Tibesti and the Nile
 obliquely, the Sahara at nadir, the Nile delta and the Mediterranean, the Levant coast from
 Syria, the Levant coast and the Dead Sea at 78–290 mm), each pixel's rendered luminance with
-the photo's own settings, E = L t S / N², is compared with the photo's luminance:
+the photo's own settings, E = L t S / N², is compared with the photo's luminance (the figures
+below: `validation/iss_exposure.py` on globe-2026-09-22T1117-v10, a product built `--at`
+11:17 UTC with this release's atmosphere; it holds the earlier figures, γ 0.74 and 1.0 stop,
+and fails on both):
 
 - what it tests: the exposure's scaling with t S / N² (1.66 stops across the photographs) and,
-  weakly, the radiance across scenes (the rendered luminances span only 1.8 stops);
-- with one response fitted to all (log-linear, γ = 0.74, 18 % grey at E = 7.55) the photos'
-  offsets have a standard deviation of 0.17 stops; each scene evaluated on a response fitted to
-  the four others, 0.24 stops (from −0.38 to +0.56); two photographs of one scene at f/14 and
+  weakly, the radiance across scenes (the rendered luminances span only 1.5 stops);
+- with one response fitted to all (log-linear, γ = 0.87, 18 % grey at E = 8.1) the photos'
+  offsets have a standard deviation of 0.13 stops; each scene evaluated on a response fitted to
+  the four others, 0.19 stops (from −0.32 to +0.42); two photographs of one scene at f/14 and
   f/22 differ by up to ~0.4 stops: the exposure holds to ~0.2–0.5 stops, not better;
-- absolute: the fitted 18 % grey sits 1.0 stop below the standard's (CIPA DC-004 and
+- absolute: the fitted 18 % grey sits 0.9 stop below the standard's (CIPA DC-004 and
   ISO 12232: E = 10/q = 15.4): the catalogue JPEGs render brighter than the standard and/or the
-  rendered radiance is low; JPEGs cannot tell them apart. The slope of the response (0.74 on all the blocks, 0.76 on the land alone) is not the
+  rendered radiance is low; JPEGs cannot tell them apart. The slope of the response (0.87 on all the blocks, 0.80 on the land alone) is not the
   sRGB-decoded JPEG's of a linear camera either: the camera's tone curve and the render's
   contrast are confounded;
 - the open sea against the land beside it (`--globe`: the blocks of open water in the
   product, cloud-free in the photo, against the land blocks, through the response fitted on
   the land): in the 10 photographs that show it the rendered sea is still brighter than the
-  photographs by a median of 0.22 stops (0.05–0.51; 1.0 in one 290 mm view of 59 blocks).
-  The changes of this release to the scattering and to the glint lowered it by 0.3–0.35 stops
-  (the Nile delta's Mediterranean: from 0.45 to 0.15; the Levant coast seen from Syria: from
-  0.83 to 0.48). That residual depends on the response's slope below the
+  photographs by a median of 0.41 stops (−0.08 to 0.67): the Nile delta's Mediterranean as
+  the photographs (−0.05 and −0.08), the Levant coast seen from Syria 0.46–0.67 brighter (on
+  the earlier product of the docs, 0.15 and 0.48). That residual depends on the response's slope below the
   land's luminances, which JPEGs leave uncertain. The Levant coast seen from Syria lies ~20°
   from the mirror direction of the Sun, where the Cox–Munk glint of the 4 m/s GFS wind is
   bright; the photographs show none there. On the Dead Sea (facets tilted ~8° from the mirror
@@ -726,7 +728,7 @@ straightforward computation):
   resolution (the tiled product, 1080p from 420 km, `validation/half_resolution.py`): 0.75,
   0.3–0.9 % of luminance per pixel on average (0.07–0.2 % over 4 × 4 blocks); 0.5, 0.6–1.6 %
   (0.2–0.4 %), the oblique view and the night the most; at the limb's sharp edge 2.4 % and
-  3.8 %. 1.7 × faster at 0.75 and 3.2 × at 0.5 (RTX 5080), less than the ray counts' 1.8 ×
+  3.8 %. 1.76 × faster at 0.75 and 3.2 × at 0.5 (RTX 5080), less than the ray counts' 1.78 ×
   and 4 ×.
 - **GPU memory** (`memory.plan`): within a budget, 16-bit textures; else 8-bit sRGB ones (the
   source images' own coding; mip levels requantised: luminance within 0.5 %, 0.03 % on
