@@ -1,7 +1,7 @@
 {
  "name": "iss_exposure",
- "claim": "35 ISS photographs, settings over 1.66 stops: one response (gamma 0.74) leaves 0.17 stops, 0.24 held out; 18 % grey 1.0 stop below ISO 12232 (docs/model.md)",
- "passed": false,
+ "claim": "35 ISS photographs, settings over 1.66 stops: one response (gamma 0.87) leaves 0.13 stops, 0.19 held out; 18 % grey 0.9 stop below ISO 12232 (docs/model.md)",
+ "passed": true,
  "checks": [
   {
    "check": "photographs >= 35",
@@ -32,46 +32,46 @@
    "holds": true
   },
   {
-   "check": "offsets' std. dev. (0.17 stops)",
+   "check": "offsets' std. dev. (0.13 stops)",
    "value": 0.128,
    "op": "<=",
-   "bound": 0.175,
+   "bound": 0.135,
    "holds": true
   },
   {
-   "check": "held out, std. dev. (0.24 stops)",
+   "check": "held out, std. dev. (0.19 stops)",
    "value": 0.187,
    "op": "<=",
-   "bound": 0.245,
+   "bound": 0.195,
    "holds": true
   },
   {
-   "check": "gamma >= 0.735",
+   "check": "gamma >= 0.865",
    "value": 0.874,
    "op": ">=",
-   "bound": 0.735,
+   "bound": 0.865,
    "holds": true
   },
   {
-   "check": "gamma <= 0.745",
+   "check": "gamma <= 0.875",
    "value": 0.874,
    "op": "<=",
-   "bound": 0.745,
-   "holds": false
-  },
-  {
-   "check": "18 % grey vs ISO 12232 >= -1.05 stops",
-   "value": -0.925,
-   "op": ">=",
-   "bound": -1.05,
+   "bound": 0.875,
    "holds": true
   },
   {
-   "check": "18 % grey vs ISO 12232 <= -0.95 stops",
+   "check": "18 % grey vs ISO 12232 >= -0.975 stops",
+   "value": -0.925,
+   "op": ">=",
+   "bound": -0.975,
+   "holds": true
+  },
+  {
+   "check": "18 % grey vs ISO 12232 <= -0.875 stops",
    "value": -0.925,
    "op": "<=",
-   "bound": -0.95,
-   "holds": false
+   "bound": -0.875,
+   "holds": true
   }
  ],
  "numbers": {
@@ -418,10 +418,10 @@
   ],
   "globe": "/home/oscar/orbital-earth-products/globe-2026-09-22T1117-v10"
  },
- "seconds": 766.8,
+ "seconds": 1230.8,
  "environment": {
-  "commit": "d531a6665d46cdb173e64d1a1277fc0c0e92202c",
-  "dirty": false,
+  "commit": "edfa0d00a9c9b8b2f3d899b6fccb1692220e2445",
+  "dirty": true,
   "python": "3.12.3",
   "platform": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
   "packages": {
@@ -434,6 +434,6 @@
   "gpu": [
    "NVIDIA GeForce RTX 5080, 621.47"
   ],
-  "utc": "2026-12-19T00:13:35Z"
+  "utc": "2026-12-19T01:00:25Z"
  }
 }

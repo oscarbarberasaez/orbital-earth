@@ -13,9 +13,12 @@ response to all (blocks of 16 px), leaving out the two 95 mm photographs whose p
 (150526, 150527), and evaluates each scene on a response fitted to the others.
 
 Claim (docs/model.md, "Validation against ISS photographs"; README, "Exposure"): 35
-photographs, the settings span 1.66 stops; one response for all (gamma 0.74) leaves the
-photos' offsets a standard deviation of 0.17 stops, each scene held out 0.24; the fitted 18 %
-grey 1.0 stop below the standard output sensitivity's (CIPA DC-004, after ISO 12232).
+photographs, the settings span 1.66 stops; one response for all (gamma 0.87) leaves the
+photos' offsets a standard deviation of 0.13 stops, each scene held out 0.19; the fitted 18 %
+grey 0.9 stop below the standard output sensitivity's (CIPA DC-004, after ISO 12232). Measured
+on 2026-12-19 on a product built with the final atmosphere (globe-2026-09-22T1117-v10); the
+figures before (gamma 0.74, 0.17 / 0.24 stops, 1.0 stop) were measured on a product of
+2026-12-17 that no longer exists.
 
 Needs a CUDA GPU (~5 GB free) and a global product of the day (`--globe`; the docs' run used
 one built `--at` 11:17 UTC, the photos' time); downloads 37 x ~0.2 MB into
@@ -167,15 +170,15 @@ def main():
         "photographs <= 35": (s["photos"], "<=", 35),
         "settings' span >= 1.655 stops": (s["exposure_range_stops"], ">=", 1.655),
         "settings' span <= 1.665 stops": (s["exposure_range_stops"], "<=", 1.665),
-        "offsets' std. dev. (0.17 stops)": (s["offset_spread_stops_sd"], "<=", 0.175),
-        "held out, std. dev. (0.24 stops)": (s["held_out_spread_stops_sd"], "<=", 0.245),
-        "gamma >= 0.735": (s["fit_gamma"], ">=", 0.735),
-        "gamma <= 0.745": (s["fit_gamma"], "<=", 0.745),
-        "18 % grey vs ISO 12232 >= -1.05 stops": (s["fit_vs_iso_stops"], ">=", -1.05),
-        "18 % grey vs ISO 12232 <= -0.95 stops": (s["fit_vs_iso_stops"], "<=", -0.95),
+        "offsets' std. dev. (0.13 stops)": (s["offset_spread_stops_sd"], "<=", 0.135),
+        "held out, std. dev. (0.19 stops)": (s["held_out_spread_stops_sd"], "<=", 0.195),
+        "gamma >= 0.865": (s["fit_gamma"], ">=", 0.865),
+        "gamma <= 0.875": (s["fit_gamma"], "<=", 0.875),
+        "18 % grey vs ISO 12232 >= -0.975 stops": (s["fit_vs_iso_stops"], ">=", -0.975),
+        "18 % grey vs ISO 12232 <= -0.875 stops": (s["fit_vs_iso_stops"], "<=", -0.875),
     }  # fmt: skip
     return report("iss_exposure", "35 ISS photographs, settings over 1.66 stops: one response "
-                  "(gamma 0.74) leaves 0.17 stops, 0.24 held out; 18 % grey 1.0 stop below "
+                  "(gamma 0.87) leaves 0.13 stops, 0.19 held out; 18 % grey 0.9 stop below "
                   "ISO 12232 (docs/model.md)", checks, numbers, time.time() - t0)  # fmt: skip
 
 
