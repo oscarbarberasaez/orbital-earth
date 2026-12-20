@@ -586,16 +586,28 @@ what lies below it and dims the sunlight on the ground.
   sheet. The edges fray along the streaks only where the streaks' direction is coherent;
   elsewhere a thin veil fades smoothly.
 - The retrieval's high clouds without an optical thickness get τ = 0.4 (`thin_tau` of
-  `data.patch.veil_optical_depth`), not measured. Over Huvadhu atoll (ISS075-E-39846 and
+  `data.patch.veil_optical_depth`; the build setting `veil_thin_tau`). Fitted on 2026-12-20
+  against geostationary red reflectance (4 km cells over sea where the veil is at least 80 %
+  this default and the product otherwise nearly clear, NOAA-20's pass within 20 min, the
+  background's bias per geometry box taken from clear cells; the product built without moving
+  its clouds, so the veil stays where NOAA-20 saw it): GOES-18 ABI band 2 at 21:40 UTC on
+  2026-09-22 gives τ = 0.27 (5–95 % by bootstrap of 2° blocks 0.24–0.31, 5876 cells; the
+  render's median excess over ABI +0.010 in reflectance factor at 0.4); Himawari-9 AHI band 3
+  at 04:40 UTC, out of sample, 0.40 (0.35–0.48, 3113 cells; −0.005 at 0.27). The tolerance
+  fixed beforehand, 0.27 ± (0.3 × 0.27 + 0.03) = 0.16–0.38, is missed, so the default stays
+  0.4: the two satellites' intervals together span 0.24–0.48. 77 % of ABI's cells are cloudy in its own mask: the veil is a real
+  cloud there. Over Huvadhu atoll (ISS075-E-39846 and
   39849, 2026-08-17 08:58 UTC) 82 % of the high-cloud pixels of NOAA-20's retrieval (07:47,
   70 min earlier) have none: a sheet of τ ≈ 0.34–0.40 (after the smoothing) over the
   photographs' left third, where they show at most a faint haze. Seen obliquely it is a band
   ~35 JPEG codes brighter than the sea beside it (the photographs: flat within ~5), its
   fibres, aligned along the streaks over ~100 km, drawn in perspective as straight bright
   lines fanning out like light shafts (without the veil: no band, no lines; without
-  shadows or the glint's forward share: unchanged). The veil's τ times 0.4 leaves ~5 codes.
-  Not changed: one scene; `thin_tau` would want a fit against a geostationary imager, as the
-  halo's.
+  shadows or the glint's forward share: unchanged). The veil's τ times 0.4 leaves ~5 codes;
+  with `veil_thin_tau` 0.27 the band (median of the left third's bottom against the sea on the
+  right, the photographs' own gradient removed) goes from ~30 codes to 12–16, the lines
+  remain. So the band is not thin_tau's error alone (probably the veil there thinned or moved in
+  the 70 min after the retrieval; not measured).
 - Until 2026-12-19 the halo was 0.3 times twice the high clouds' share within a Gaussian of
   40 km (clipped to 1): a plateau of τ = 0.3 between and around high clouds, frayed by
   the fibres, 4–5 times GOES's excess: a whitish film with fibres over clear sea

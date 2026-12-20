@@ -76,6 +76,8 @@ def luma(image):
 DEFAULTS = {
     "block": 32, "background_percentile": 20.0, "glint_block": 256, "glint_range": (0.06, 0.35),
     "veil_halo_km": 25.0, "veil_halo_tau": 0.0, "seam_km": 60.0, "glint_max_cloud": 0.5,
+    # the optical depth of the retrieval's high clouds without one (veil_optical_depth)
+    "veil_thin_tau": 0.4,
     "glint_tilt": (14.0, 28.0), "glint_soft": 0.05, "strip_blend_tiles": 1,
     "own_chroma": 0.1, "ocean_background_max": 0.15, "ocean_reflectance": (0.002, 0.007, 0.022),
     # which excess over the land's background is cloud (land_cloud_weight): the saturation of
@@ -1428,7 +1430,7 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
             del props, top_m, thick_m, cirrus, luma_own, r_own, tau_own
     if cloud_props and extras:
         np.save(output / "cirrus.npy", cirrus)
-        veil_tau = veil_optical_depth(props[0], props[1], deg)
+        veil_tau = veil_optical_depth(props[0], props[1], deg, thin_tau=o["veil_thin_tau"])
         np.save(output / "veil_tau.npy", veil_tau.astype(np.float16))
         np.save(output / "cot.npy", cot_texture(props[1], deg).astype(np.float16))
         halo = veil_halo(props[0], deg, o["veil_halo_km"], o["veil_halo_tau"], lat_max)

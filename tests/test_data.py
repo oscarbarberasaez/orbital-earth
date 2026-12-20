@@ -659,6 +659,23 @@ def test_the_cirrus_halo_decays_with_the_distance_to_the_high_cloud():
         assert halo[0, 0] < 1e-3 and abs(halo[h // 2, w // 2] - 0.06) < 1e-3
 
 
+def test_the_high_clouds_without_an_optical_depth_get_the_builds_thin_tau():
+    # a field of high-cloud pixels, half with a retrieved tau of 1 and half without one: the
+    # veil is linear in thin_tau (the sheet of the pixels without one scales with it), and the
+    # build's setting (veil_thin_tau) is the function's default
+    from orbital_earth.data.patch import DEFAULTS, veil_optical_depth
+
+    top = np.full((64, 64), 9000.0, np.float32)
+    tau = np.full((64, 64), np.nan, np.float32)
+    tau[:, :32] = 1.0
+    deg = 0.005
+    v = {k: veil_optical_depth(top, tau, deg, thin_tau=k) for k in (0.0, 0.2, 0.4)}
+    assert np.allclose(v[0.2], v[0.0] + 0.5 * (v[0.4] - v[0.0]), atol=1e-6)
+    assert abs(float(v[0.4][32, 60]) - 0.4) < 1e-4 and abs(float(v[0.0][32, 4]) - 1.0) < 1e-4
+    assert np.allclose(veil_optical_depth(top, tau, deg),
+                       veil_optical_depth(top, tau, deg, thin_tau=DEFAULTS["veil_thin_tau"]))
+
+
 def test_the_ocean_of_the_relief_leaves_out_the_basins_below_sea_level():
     from orbital_earth.data.terrain import ocean_connected
 
