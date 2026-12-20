@@ -888,24 +888,35 @@ def _read(out):
 
 def test_a_lake_off_the_ocean_is_water_with_its_glint_and_the_days_colour(tmp_path):
     # a round lake of greenish water (the Dead Sea, a boreal lake) in a forest the Blue Marble
-    # draws whole (it misses the lake); GIBS's water mask has it. A cloud over its eastern
-    # part. As water (the default): its share of open water (the renderer's glint), its colour
-    # the day's where clear, the deep ocean's under the cloud, which stays cloud; its relief
-    # not flattened to 0 m. As land (the earlier rule): no glint
+    # draws whole (it misses the lake), its northern third turbid (+0.006 on the day); GIBS's
+    # water mask has it. A cloud over its eastern part. As water (the default): its share of
+    # open water (the renderer's glint); its colour the deep ocean's plus the day's excess
+    # over its darkest water (the air's path is the renderer's; the day's 8-bit codes are
+    # coarse at these levels), the deep ocean's under the
+    # cloud, which stays cloud; its relief not flattened to 0 m. As land (the earlier rule):
+    # no glint
     from orbital_earth.data.patch import build_patch
 
     yy, xx = np.mgrid[:512, :512]
     lake = (yy - 256) ** 2 + (xx - 256) ** 2 < 120**2
     lake_rgb = np.array([0.03, 0.06, 0.05])
     cloud = lake & (xx > 330)
+    turbid = lake & (yy < 176)
     day, bm, kw, land_day, lin, gain, offset = _lake_and_reef_tile(
-        tmp_path, 0, False, lake, [(lake, slice(None), lake_rgb), (cloud, slice(None), 0.5)])
+        tmp_path, 0, False, lake, [(lake, slice(None), lake_rgb),
+                                   (turbid, slice(None), lake_rgb + 0.006),
+                                   (cloud, slice(None), 0.5)])
     box = [79.0, 80.5, 9.5, 11.0]
     meta = build_patch(day, box, tmp_path / "water", bm, **kw)
     own, surface, fractions = _read(tmp_path / "water")
     clear_lake = lake & (xx < 300) & ((yy - 256) ** 2 + (xx - 256) ** 2 < 100**2)
     assert fractions[..., 0][clear_lake].min() > 0.99 and fractions[..., 0][~lake].max() == 0
-    assert np.allclose(np.median(surface[clear_lake], axis=0), lake_rgb, atol=0.006)
+    deep = np.array([0.002, 0.007, 0.022])
+    clear_lake &= yy > 180
+    assert np.allclose(np.median(surface[clear_lake], axis=0), deep, atol=0.003)
+    excess = np.median(surface[turbid & (xx < 300) & (yy > 150)], axis=0) - deep
+    assert np.all((excess > 0.003) & (excess < 0.009))
+    assert np.allclose(np.median(surface[cloud & (xx > 345)], axis=0), deep, atol=0.003)
     assert own[clear_lake].max() < 0.01
     assert own[cloud & (xx > 345)].min() > 0.4  # the cloud over the lake stays cloud
     assert meta["inland_water_fraction"] == pytest.approx(lake.mean(), abs=0.01)

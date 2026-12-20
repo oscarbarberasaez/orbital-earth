@@ -111,6 +111,39 @@ DEFAULTS = {
 }  # fmt: skip
 
 
+def lake_floor(values, ys, xs, shape, block, at=None, percentile=10.0, least=200):
+    """The clear lakes' floor of reflectance (float32 (m, 3), at the m points `at` = (ys, xs)
+    of the grid of `shape`, by default those of the samples): the `percentile` of `values`
+    (n, 3, top of the atmosphere, at the points (ys, xs)) over the samples in each block of
+    `block` x `block` pixels with at least `least` of them (else over all),
+    smoothed over 3 x 3 blocks and bilinear between the blocks' centres. The darkest water of a
+    region is taken as deep and clear: its excess over the deep ocean's reflectance is the air's
+    path, which the renderer adds itself."""
+    h, w = shape
+    nbh, nbw = -(-h // block), -(-w // block)
+    ids = (ys // block) * nbw + xs // block
+    grid = np.full((nbh * nbw, 3), np.nan, np.float32)
+    order = np.argsort(ids, kind="stable")
+    sorted_ids = ids[order]
+    starts = np.flatnonzero(np.r_[True, sorted_ids[1:] != sorted_ids[:-1]])
+    ends = np.r_[starts[1:], sorted_ids.size]
+    for a, b in zip(starts, ends, strict=True):
+        if b - a >= least:
+            grid[sorted_ids[a]] = np.percentile(values[order[a:b]], percentile, axis=0)
+    fallback = np.percentile(values, percentile, axis=0).astype(np.float32)
+    grid = np.where(np.isnan(grid), fallback, grid).reshape(nbh, nbw, 3)
+    grid = cv2.blur(grid, (3, 3), borderType=cv2.BORDER_REPLICATE)
+    if at is not None:
+        ys, xs = at
+    fy = np.clip((ys + 0.5) / block - 0.5, 0, nbh - 1)
+    fx = np.clip((xs + 0.5) / block - 0.5, 0, nbw - 1)
+    y0, x0 = np.minimum(fy.astype(np.int64), nbh - 1), np.minimum(fx.astype(np.int64), nbw - 1)
+    y1, x1 = np.minimum(y0 + 1, nbh - 1), np.minimum(x0 + 1, nbw - 1)
+    wy, wx = (fy - y0)[:, None], (fx - x0)[:, None]
+    return ((1 - wy) * ((1 - wx) * grid[y0, x0] + wx * grid[y0, x1])
+            + wy * ((1 - wx) * grid[y1, x0] + wx * grid[y1, x1])).astype(np.float32)  # fmt: skip
+
+
 def land_haze(total, background, deg, o):
     """A smooth grey offset over the land's clear background: the `land_haze_percentile` of the
     day's excess luminance over it in blocks of ~`land_haze_km`, bilinear between the blocks'
@@ -1102,17 +1135,34 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
         del shallow_rgb, shallow
     inland_fraction = 0.0
     if lake_day is not None:
-        # inland water: the day's colour where it saw it clear, else the clear composite's,
-        # else the deep ocean's (the Blue Marble's shading of the sea means nothing on a lake)
+        # inland water: the day's colour where it saw it clear, else the clear composite's
+        # (the Blue Marble's shading of the sea means nothing on a lake); both at the top of
+        # the atmosphere, taken to the surface as the deep ocean's reflectance plus the excess
+        # over the region's darkest lakes (lake_floor); without either, the deep ocean's
         deep_rgb = np.asarray(o["ocean_reflectance"], np.float32)
-        lake = np.broadcast_to(deep_rgb, (int(inland.sum()), 3))
+        ys, xs = np.nonzero(inland)
+        seen = lake_day
+        lake = total[inland]
         if comp is not None:
             m = mix[inland]
-            lake = m * comp[inland] + (1 - m) * lake
-        lake = lake_day[:, None] * total[inland] + (1 - lake_day[:, None]) * lake
-        surface_water[inland] = lake
+            lake = lake_day[:, None] * lake + (1 - lake_day[:, None]) * comp[inland]
+            seen = lake_day + (1 - lake_day) * m[:, 0]
+        ok = seen > 0.5
+        floor = (lake_floor(lake[ok], ys[ok], xs[ok], (h, w), o["glint_block"], at=(ys, xs))
+                 if ok.any() else deep_rgb)  # fmt: skip
+        excess = np.maximum(lake - floor, 0.0)
+        # a bright grey excess is a cloud the composite kept too (its clear days are few
+        # where clouds come every day): bright from `lake_clear` over 0.03 more, grey as the
+        # land's cloud test (land_excess_chroma); a coloured one is the lake (salt pans,
+        # sediment)
+        c0, c1 = o["land_excess_chroma"]
+        cloudy = (np.clip((luma(excess) - o["lake_clear"]) / 0.03, 0, 1)
+                  * np.clip((c1 - saturation(excess)) / (c1 - c0), 0, 1))  # fmt: skip
+        seen = seen * (1 - cloudy)
+        lake = seen[:, None] * (deep_rgb + excess) + (1 - seen[:, None]) * deep_rgb
+        surface_water[inland] = np.minimum(lake, 0.15)
         inland_fraction = float(inland[::7, ::7].mean())
-        del lake, lake_day
+        del lake, lake_day, seen, floor, ys, xs, ok, excess, cloudy
     bm_land = np.array(o["land_gain"], np.float32) * lin + np.array(o["land_offset"], np.float32)
     surface_land = bm_land if comp_ok is None else mix * comp + (1 - mix) * bm_land
     nbar_meta = None

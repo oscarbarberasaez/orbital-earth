@@ -159,9 +159,15 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   (its share of open water, as the sea's), and its colour is its own, not the Blue Marble's
   shading of the sea: the day's where the day sees it clear (its excess over the lake's clear
   background, the clear days' composite, else the day's low percentile around it, under
-  `lake_clear`, 0.02 in luminance), else the composite's, else the deep ocean's
-  reflectance. Its clouds are the excess over that background (the sea's, a low percentile
-  raised by the satellite's glint, is the land's brightness around a lake). The relief keeps
+  `lake_clear`, 0.02 in luminance), else the composite's. Both are reflectances at the top
+  of the atmosphere, with the air's path in them, which the renderer adds again: a lake's
+  surface is the deep ocean's reflectance plus its excess over the region's darkest lakes
+  (the 10th percentile of the lakes seen clear in blocks of `glint_block` pixels, taken as
+  deep clear water, as the sea's low percentile is), and the deep ocean's where neither sees
+  it clear or the excess is bright and grey (a cloud the composite kept: from `lake_clear`
+  to 0.03 more in luminance, the saturation of the land's cloud test; a coloured excess, salt
+  pans or sediment, stays). Its clouds are the excess over that background (the sea's, a low
+  percentile raised by the satellite's glint, is the land's brightness around a lake). The relief keeps
   its level there (the sea is flattened to 0 m). From 2026-12-19 to 2026-12-20 inland water
   was drawn as land, with the clear days' colour and no glint (`inland_water` "land" keeps
   that rule): the Dead Sea's glint, which the photographs show in sharp patches (below), was
