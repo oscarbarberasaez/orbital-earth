@@ -99,6 +99,10 @@ DEFAULTS = {
     # clear composite's, else the deep ocean's), or "land" (the rule until 2026-12-20: drawn
     # as land with the composite's colour, no glint)
     "inland_water": "water", "lake_clear": 0.02,
+    # a lake's bright excess is cloud as far as it is grey: 1 up to this saturation, 0 from
+    # the second (clouds over the boreal lakes ~0.10, 95 % under 0.26; the Dead Sea's
+    # evaporation ponds and salt ~0.42, which the land's (0.3, 0.6) took half for cloud)
+    "lake_excess_chroma": (0.2, 0.4),
     # shallow sea: the day's excess over the water's background is the bottom, not cloud, as
     # far as it is coloured (its saturation over `shallow_chroma`) where the relief's sea
     # floor is shallower than `shallow_depth` (m, full to the first, none from the second)
@@ -1285,10 +1289,10 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
                  if ok.any() else deep_rgb)  # fmt: skip
         excess = np.maximum(lake - floor, 0.0)
         # a bright grey excess is a cloud the composite kept too (its clear days are few
-        # where clouds come every day): bright from `lake_clear` over 0.03 more, grey as the
-        # land's cloud test (land_excess_chroma); a coloured one is the lake (salt pans,
-        # sediment)
-        c0, c1 = o["land_excess_chroma"]
+        # where clouds come every day): bright from `lake_clear` over 0.03 more, grey by its
+        # saturation (lake_excess_chroma); a coloured one is the lake (salt pans, evaporation
+        # ponds, sediment)
+        c0, c1 = o["lake_excess_chroma"]
         cloudy = (np.clip((luma(excess) - o["lake_clear"]) / 0.03, 0, 1)
                   * np.clip((c1 - saturation(excess)) / (c1 - c0), 0, 1))  # fmt: skip
         seen = seen * (1 - cloudy)

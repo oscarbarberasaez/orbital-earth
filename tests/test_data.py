@@ -1038,6 +1038,46 @@ def test_a_lake_off_the_ocean_is_water_with_its_glint_and_the_days_colour(tmp_pa
     assert fractions[..., 0][clear_lake].max() == 0  # no glint
 
 
+def test_a_lakes_green_evaporation_ponds_keep_their_colour_a_grey_cloud_does_not(tmp_path):
+    # a dark lake (0.03, 0.06, 0.05 on the day) whose southern part is green evaporation
+    # ponds, +(0.08, 0.096, 0.052): an excess of saturation 0.46, as the Dead Sea's ponds on
+    # 2026-09-22 (median 0.42), and a grey cloud (0.5) over its north-east; the month's
+    # composite is the day itself. The ponds keep their colour (the deep ocean's plus their
+    # excess); the land's chroma test (0.3, 0.6) took half of it for cloud. The cloud's
+    # excess is grey: the lake under it is the deep ocean's
+    from orbital_earth.data.patch import build_patch, luma
+
+    yy, xx = np.mgrid[:512, :512]
+    lake = (yy - 256) ** 2 + (xx - 256) ** 2 < 120**2
+    lake_rgb = np.array([0.03, 0.06, 0.05])
+    green = np.array([0.08, 0.096, 0.052])
+    ponds = lake & (yy > 300)
+    cloud = lake & (yy < 230) & (xx > 300)
+    day, bm, kw, *_ = _lake_and_reef_tile(
+        tmp_path, 0, False, lake, [(lake, slice(None), lake_rgb),
+                                   (ponds, slice(None), lake_rgb + green),
+                                   (cloud, slice(None), 0.5)])
+    comp = tmp_path / "comp"
+    comp.mkdir()
+    shutil.copy(day / "4_84.jpg", comp / "4_84.jpg")
+    cv2.imwrite(str(comp / "4_84.days.png"), np.full((512, 512), 10, np.uint8))
+    box = [79.0, 80.5, 9.5, 11.0]
+    deep = np.array([0.002, 0.007, 0.022])
+    inner = ((yy - 256) ** 2 + (xx - 256) ** 2 < 105**2)
+    on_ponds = ponds & inner & (yy > 315)
+    excess = {}
+    for name, chroma in (("lake", None), ("land", (0.3, 0.6))):
+        extra = {} if chroma is None else {"lake_excess_chroma": chroma}
+        build_patch(day, box, tmp_path / name, bm, clear_composite=comp, **kw, **extra)
+        _, surface, _ = _read(tmp_path / name)
+        excess[name] = np.median(surface[on_ponds], axis=0) - deep
+        if chroma is None:
+            assert np.allclose(np.median(surface[cloud & inner & (xx > 315)], axis=0), deep,
+                               atol=0.003)  # fmt: skip
+    assert np.allclose(excess["lake"], green, atol=0.012)
+    assert luma(excess["land"]) < 0.75 * luma(excess["lake"])
+
+
 def test_a_coloured_excess_over_a_shallow_sea_floor_is_its_bottom_not_cloud(tmp_path):
     # a deep ocean, a reef's turquoise (0.04, 0.09, 0.08) on a strip of rows, over a sea floor
     # 10 m deep west of 10.5 E and 500 m deep east of it (then land); a grey cloud on a

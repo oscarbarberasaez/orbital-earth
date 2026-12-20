@@ -167,8 +167,15 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   (the 10th percentile of the lakes seen clear in blocks of `glint_block` pixels, taken as
   deep clear water, as the sea's low percentile is), and the deep ocean's where neither sees
   it clear or the excess is bright and grey (a cloud the composite kept: from `lake_clear`
-  to 0.03 more in luminance, the saturation of the land's cloud test; a coloured excess, salt
-  pans or sediment, stays). Its clouds are the excess over that background (the sea's, a low
+  to 0.03 more in luminance, and grey from a saturation of 0.4 down to 0.2,
+  `lake_excess_chroma`; a coloured excess, salt pans, evaporation ponds or sediment, stays).
+  The bright excess (over 0.05 in luminance) of the boreal lakes north-west of Ontario
+  (2026-08-05, NOAA-21, clouds every day) has a median saturation of 0.10 (95 % under 0.26);
+  that of the Dead Sea's southern evaporation ponds and salt (2026-09-22) 0.42. Until
+  2026-12-20 the test took the land's (0.3, 0.6): 53 % of the Dead Sea's bright excess (in
+  luminance) went for cloud and its green ponds came out grey, (0.042, 0.045, 0.045) for
+  (0.074, 0.089, 0.072) now (median surface reflectance, a test box over the Levant built
+  with the tiles' fits); 15 % now, and over the boreal lakes 68 % for 72 %. Its clouds are the excess over that background (the sea's, a low
   percentile raised by the satellite's glint, is the land's brightness around a lake). The relief keeps
   its level there (the sea is flattened to 0 m). From 2026-12-19 to 2026-12-20 inland water
   was drawn as land, with the clear days' colour and no glint (`inland_water` "land" keeps
