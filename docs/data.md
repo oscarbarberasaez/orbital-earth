@@ -143,7 +143,15 @@ geostationary orbit comes out at ~2 km.
 The builders undo the GIBS true-colour enhancement. They take each pixel's own cloud
 reflectance against its clear background, r = (R − Rb) / (1 − Rb):
 
-- over water, the background is a local low percentile plus the sun glint;
+- over water, the background is a local low percentile plus the sun glint; over a sea floor
+  shallower than 30 m (ETOPO's bathymetry, with `terrain`; reefs, atolls' rims, banks), grown
+  by 1 km, the 75th percentile of the excess over that floor in blocks of 8 km is taken off as
+  well (`shallow_depth_m`, `shallow_block_km`, `shallow_percentile`): a reef is brighter than
+  the deep sea on every day and drew a white line along each atoll's ring. On the Maldives of
+  2026-09-22 (Huvadhu, 0.6° S–1.6° N) the mean own reflectance over the shallow floor went
+  from 0.031 (31 % of it above the renderer's cover threshold 0.03) to 0.012 (13 %), against
+  0.011 on the deep water within 8 km; a cloud crossing the reef keeps its excess over that
+  quartile;
 - over land, it is the clear-sky composite or the Blue Marble mapped onto the day, lifted by
   a smooth grey offset (`land_haze_max`, 0.03; the day's haze); the excess counts as cloud as
   far as it is grey (`land_cloud_test` "excess": its saturation 0.3–0.6), the earlier test of

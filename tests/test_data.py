@@ -726,3 +726,43 @@ def test_the_land_cloud_test_keeps_grey_excess_and_drops_coloured_and_haze():
     assert np.allclose(land_haze(rb + 0.02, rb, deg, o), 0.02, atol=1e-5)
     assert land_haze(total, rb, deg, o).max() < 1e-6
     assert np.allclose(land_haze(rb + 0.2, rb, deg, o), o["land_haze_max"])
+
+
+def test_the_shallow_share_reads_the_bathymetry_averaged_over_a_coarse_texel(tmp_path):
+    from orbital_earth.data.patch import shallow_share
+
+    # a 1-degree global grid of 1000 m deep sea with a reef (-5 m) in one cell at 30-31 N,
+    # 10-11 E (row 59, column 190)
+    z = np.full((180, 360), -1000, np.int16)
+    z[59, 190] = -5
+    np.save(tmp_path / "relief.npy", z)
+    fine = shallow_share(tmp_path / "relief.npy", 32.0, 8.0, 16, 16, 0.25, 30.0)
+    assert fine.max() > 0.5 and fine[:2].max() == 0  # the reef seen (bilinear); 31.5-32 N none
+    # texels of 2 degrees: the reef's cell is a quarter of its texel's area
+    coarse = shallow_share(tmp_path / "relief.npy", 32.0, 8.0, 2, 2, 2.0, 30.0)
+    assert abs(coarse[0, 1] - 0.25) < 1e-6 and coarse[1].max() == 0 and coarse[0, 0] == 0
+    assert shallow_share(tmp_path / "relief.npy", 32.0, 8.0, 16, 16, 0.25, 3.0).max() == 0
+
+
+def test_a_reef_brighter_than_the_sea_is_not_a_cloud_but_a_cloud_over_it_stays():
+    from orbital_earth.data.patch import shallow_bottom_clouds
+
+    deg = 0.0044  # ~490 m
+    h = w = 128
+    yy, xx = np.mgrid[:h, :w]
+    radius = np.hypot(yy - 64, xx - 64)
+    reef = np.abs(radius - 40) < 1.5  # an atoll's rim, 3 texels wide
+    water = np.ones((h, w), bool)
+    own = np.zeros((h, w, 3), np.float32)
+    own[reef] = 0.06  # the rim's excess, brighter on every day than the deep sea's background
+    own[(np.abs(radius - 40) >= 1.5) & (np.abs(radius - 40) < 2.5)] = 0.03  # its bleed
+    # a cumulus of ~1.5 km over the rim and the water beside it
+    cloud = np.hypot(yy - 64, xx - 104) < 1.6
+    own[cloud] = 0.4
+    out = shallow_bottom_clouds(own, water, reef, deg, km=8.0, margin_km=1.0, percentile=75.0)
+    near = np.abs(radius - 40) < 2.5
+    assert out[near & ~cloud].max() < 1e-6  # the rim and its bleed alone: no cloud
+    assert out[cloud].min() > 0.35  # the cloud over it keeps its excess (0.4 - 0.06)
+    assert np.array_equal(out[~near], own[~near])  # the deep sea untouched
+    assert np.array_equal(shallow_bottom_clouds(own, water, np.zeros_like(reef), deg, 8.0, 1.0,
+                                                75.0), own)  # fmt: skip

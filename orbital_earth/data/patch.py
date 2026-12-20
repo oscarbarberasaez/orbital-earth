@@ -80,6 +80,11 @@ DEFAULTS = {
     # a smooth grey offset of the land's background (land_haze): haze, dust, a darker background
     "land_haze_max": 0.03, "land_haze_km": 8.0, "land_haze_percentile": 10.0,
     "land_saturation": (0.08, 0.25),
+    # water over a sea floor shallower than this (ETOPO's bathymetry, with `terrain`), grown by
+    # `shallow_margin_km`: the `shallow_percentile` of its excess in blocks of `shallow_block_km`
+    # is the sea floor's, not cloud (shallow_bottom_clouds); 0: off
+    "shallow_depth_m": 30.0, "shallow_block_km": 8.0, "shallow_margin_km": 1.0,
+    "shallow_percentile": 75.0,
     # land surface = gain x the Blue Marble's linear value + offset: medians of the fits over
     # five regions on a VIIRS day (Red Sea, Arabia, India, Sahara, Baja California); with the
     # offset the Arabian sand comes to ~(0.46, 0.32, 0.21), as measured surface reflectances
@@ -387,6 +392,77 @@ def inland_water(terrain, lat_max, lon_min, height, width, deg):
     i, j = i.astype(np.int64), j.astype(np.int64)
     rows = np.asarray(grid[i.min() : i.max() + 1])
     return rows[(i - i.min())[:, None], j[None, :]] == 0
+
+
+def shallow_share(path, lat_max, lon_min, height, width, deg, depth):
+    """The share (0-1) of each texel of the patch grid whose relief (`terrain.prepare`'s grid,
+    the ETOPO 2022 surface with its bathymetry) lies above -`depth` m: the sea floor shallow
+    enough to be seen (reefs, banks), with land. Averaged over the texel when the texel is
+    coarser than the grid, bilinear otherwise."""
+    grid = np.load(path, mmap_mode="r")
+    rows_total, cols_total = grid.shape
+    d = 360.0 / cols_total
+    k = max(1, int(round(deg / d)))  # grid cells across a texel
+    i0 = max(0, int(math.floor((90.0 - lat_max) / d)) - k)
+    i1 = min(rows_total, int(math.ceil((90.0 - (lat_max - height * deg)) / d)) + k)
+    out = np.empty((height, width), np.float32)
+    step = max(1, min(width, int(16000 * deg / d)))  # columns of the patch per remap
+    for c0 in range(0, width, step):
+        wc = min(step, width - c0)
+        lo = lon_min + c0 * deg
+        j0 = int(math.floor((lo + 180.0) / d)) - k
+        j1 = int(math.ceil((lo + wc * deg + 180.0) / d)) + k
+        sub = (np.asarray(grid[i0:i1][:, np.arange(j0, j1) % cols_total]) > -depth)
+        sub = sub.astype(np.float32)
+        # the mean of the k x k cells around each point: OpenCV's box of an even k covers the
+        # cells i - k/2 .. i + k/2 - 1, centred half a cell before i
+        half = 0.5 if k % 2 == 0 else 0.0
+        if k > 1:
+            sub = cv2.blur(sub, (k, k))
+        rows = ((90.0 - lat_max) + (np.arange(height) + 0.5) * deg) / d - i0 - 0.5 + half
+        cols = ((lo + 180.0) + (np.arange(wc) + 0.5) * deg) / d - j0 - 0.5 + half
+        map_x = np.broadcast_to(cols[None, :].astype(np.float32), (height, wc))
+        map_y = np.broadcast_to(rows[:, None].astype(np.float32), (height, wc))
+        out[:, c0 : c0 + wc] = cv2.remap(sub, np.ascontiguousarray(map_x),
+                                         np.ascontiguousarray(map_y), cv2.INTER_LINEAR,
+                                         borderMode=cv2.BORDER_REPLICATE)  # fmt: skip
+    return out
+
+
+def shallow_bottom_clouds(own, water, shallow, deg, km, margin_km, percentile):
+    """`own` (H, W, 3) less the excess of a sea floor seen through the water: over the
+    shallows (`shallow`, bool, grown by `margin_km`: the bright bottom, misregistered by up to
+    ~1 km between the relief and the day, also lifts the water just beside it) a grey
+    background b, the `percentile` of the luminance of `own` over the shallows in blocks of
+    ~`km` (weighted between the blocks' centres), taken away as r' = (r - b) / (1 - b). A reef
+    or an atoll's rim, narrower than the Blue Marble resolves, is brighter on every day and its
+    excess was taken for a cloud (a white line along the ring); clouds cover a part of a rim
+    at a time and keep their excess over it."""
+    h, w = water.shape
+    texel_km = deg * 111.2
+    r = int(round(margin_km / texel_km))
+    zone = shallow
+    if r >= 1:
+        disc = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+        zone = cv2.dilate(shallow.astype(np.uint8), disc) > 0
+    zone = zone & water
+    if not zone.any():
+        return own
+    n = max(2, int(round(km / texel_km)))
+    hb, wb = -(-h // n), -(-w // n)
+    lum = np.where(zone, luma(own), np.nan).astype(np.float32)
+    pad = np.pad(lum, ((0, hb * n - h), (0, wb * n - w)), constant_values=np.nan)
+    blocks = pad.reshape(hb, n, wb, n).transpose(0, 2, 1, 3).reshape(hb, wb, n * n)
+    seen = np.isfinite(blocks).any(axis=-1)
+    level = np.zeros((hb, wb), np.float32)
+    if seen.any():
+        level[seen] = np.nanpercentile(blocks[seen], percentile, axis=-1)
+    # between the blocks' centres, weighted by the blocks that have shallows
+    up = lambda x: cv2.resize(x, (wb * n, hb * n), interpolation=cv2.INTER_LINEAR)[:h, :w]
+    weight = up(seen.astype(np.float32))
+    b = (up(level * seen) / np.maximum(weight, 1e-6))[..., None]
+    lifted = np.clip((own - b) / np.maximum(1 - b, 0.1), 0, 1)
+    return np.where(zone[..., None], lifted, own).astype(own.dtype)
 
 
 def cloud_columns(top, tau, cloudy, deg, own_tau=None, fill_km=3.0, default_top=2000.0,
@@ -997,6 +1073,14 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
     own_water = np.clip((total - rb_water) / np.clip(1 - rb_water, 0.1, None), 0, 1)
     own = np.where(water[..., None], own_water, own)
     own = np.where(sea_ice[..., None], 0.0, own)  # MODIS saw it clear
+    shallow = None
+    if terrain and o["shallow_depth_m"] > 0:
+        # a sea floor seen through the water (reefs, atolls' rims, banks) is brighter on every
+        # day: the upper quartile of its excess in each block is the floor's, not cloud
+        shallow = water & ~sea_ice & (shallow_share(terrain, lat_max, lon_min, h, w, deg,
+                                                    o["shallow_depth_m"]) > 0.05)  # fmt: skip
+        own = shallow_bottom_clouds(own, water, shallow, deg, o["shallow_block_km"],
+                                    o["shallow_margin_km"], o["shallow_percentile"])
     del rb_water, own_water, background
     # water surface: the Blue Marble's shading of shallow seas relative to its deep ocean (the
     # median of the water), in linear light, on a clear ocean's reflectance
