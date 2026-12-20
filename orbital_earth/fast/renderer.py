@@ -490,6 +490,7 @@ class FastRenderer:
         p.sub_scales = self.wp.vec3(1.0, 1.0, 1.0)
         p.sub_seed = 0
         p.sub_width = 1.0
+        p.sub_dome = 0.0
         p.sub_table = self._array(torch.zeros(2, dtype=torch.float32,
                                               device=self.renderer.device), keep=keep)  # fmt: skip
 
@@ -547,10 +548,10 @@ class FastRenderer:
         p.tau = self._array(patch.tau, keep=keep)
         p.top = self._array(patch.top, keep=keep)
         if getattr(patch, "subtexel", None) is not None:  # cumulus smaller than the texel
-            scales, seed, width, table = patch.subtexel
+            scales, seed, width, table, dome = patch.subtexel
             p.has_sub = 1
             p.sub_scales = self.wp.vec3(*scales)
-            p.sub_seed, p.sub_width = int(seed), float(width)
+            p.sub_seed, p.sub_width, p.sub_dome = int(seed), float(width), float(dome)
             p.sub_table = self._array(table.float().contiguous(), keep=keep)
         else:
             self._no_subtexel(p, keep=keep)

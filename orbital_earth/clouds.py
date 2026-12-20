@@ -220,12 +220,14 @@ def _medium(fixed, z, coverage, top_map, tau_map, height_scale, thickness, ampli
         inside, lat_p, lon_p = patch_coords(lat, lon, patch)
         w = patch_weight(inside, lat, lon, footprint, patch)
         s_p = grid_bilinear(patch.cover, lat_p, lon_p).float()
-        if patch.subtexel is not None:  # cumulus smaller than the texel, fixed on the ground
-            s_p = subtexel_cover(s_p, unit, patch.subtexel)
         tau_p = grid_bilinear(patch.tau, lat_p, lon_p).float()
         thick_p = grid_bilinear(patch.thick, lat_p, lon_p).float() * height_scale
         top_p = grid_bilinear(patch.top, lat_p, lon_p).float() * height_scale
-        h_p = (z - (top_p - thick_p)) / thick_p
+        base_p = top_p - thick_p
+        if patch.subtexel is not None:  # cumulus smaller than the texel, fixed on the ground
+            s_p, q = subtexel_cover(s_p, unit, patch.subtexel)
+            thick_p = thick_p * q  # a dome on the column's base, its optical depth kept
+        h_p = (z - base_p) / thick_p
         s = s + w * (s_p - s)
         tau = tau + w * (tau_p - tau)
         thick = thick + w * (thick_p - thick)

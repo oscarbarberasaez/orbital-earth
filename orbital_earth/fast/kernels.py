@@ -33,6 +33,7 @@ PI64 = wp.constant(wp.float64(math.pi))
 MIP_BIAS = wp.constant(-1.0)
 MU_MIN = wp.constant(0.02)  # clouds.MU_MIN
 MU_MIN_VIEW = wp.constant(0.05)  # clouds.MU_MIN_VIEW
+SUB_DOME_MIN = wp.constant(0.1)  # patch.SUBTEXEL_DOME_MIN
 K_MAX = wp.constant(50.0)  # cloud_optics.K_MAX
 CLOUD_SKY_ALBEDO = wp.constant(0.8)  # clouds.CLOUD_SKY_ALBEDO
 COS_80 = wp.constant(math.cos(math.radians(80.0)))  # brdf.COS_80
@@ -311,6 +312,7 @@ class Patch:
     sub_scales: wp.vec3  # the noise's three cells (m)
     sub_seed: int
     sub_width: float
+    sub_dome: float  # 0: flat tops
     sub_table: wp.array(dtype=wp.float32)  # thresholds for shares 0 .. 1
 
 
@@ -1502,10 +1504,10 @@ def value_noise(points: wp.vec3, scale_m: float, seed: int):
 
 @wp.func
 def subtexel_cover(pt: Patch, f: float, lat: float, lon: float):
-    """patch.subtexel_cover: the cumulus' cover at a ground point of cloudy share f (f
-    itself without them)."""
+    """patch.subtexel_cover: the cumulus' cover at a ground point of cloudy share f and the
+    share of its column's thickness it fills (f and 1 without them)."""
     if pt.has_sub == 0 or f <= 0.0:
-        return f
+        return wp.vec2(f, 1.0)
     cl_lat = wp.cos(lat)
     points = wp.vec3(cl_lat * wp.cos(lon), cl_lat * wp.sin(lon), wp.sin(lat)) * R
     n = float(0.0)
@@ -1520,8 +1522,12 @@ def subtexel_cover(pt: Patch, f: float, lat: float, lon: float):
     x = wp.clamp(f, 0.0, 1.0) * float(last)
     i0 = wp.min(int(wp.floor(x)), last - 1)
     a = x - float(i0)
-    t = pt.sub_table[i0] * (1.0 - a) + pt.sub_table[i0 + 1] * a
-    return wp.clamp((n - t) / pt.sub_width + 0.5, 0.0, 1.0)
+    above = n - (pt.sub_table[i0] * (1.0 - a) + pt.sub_table[i0 + 1] * a)
+    cover = wp.clamp(above / pt.sub_width + 0.5, 0.0, 1.0)
+    q = float(1.0)
+    if pt.sub_dome > 0.0 and f < 1.0:
+        q = wp.sqrt(wp.clamp(above / pt.sub_dome, SUB_DOME_MIN * SUB_DOME_MIN, 1.0))
+    return wp.vec2(cover, q)
 
 
 @wp.func
@@ -1599,11 +1605,14 @@ def medium_at(cl: Clouds, pt: Patch, lat: float, lon: float, w: float, lat_p: fl
     h_p = float(0.0)
     if w != 0.0:
         c4 = grid_bilinear4(pt.clouds4, lat_p, lon_p)
-        s_p = subtexel_cover(pt, c4[0], lat, lon)
+        sq = subtexel_cover(pt, c4[0], lat, lon)
+        s_p = sq[0]
         tau_p = c4[1]
         top_p = c4[2] * cl.height_scale
         thick_p = c4[3] * cl.height_scale
-        h_p = (z - (top_p - thick_p)) / thick_p
+        base_p = top_p - thick_p
+        thick_p = thick_p * sq[1]  # a dome on the column's base, its optical depth kept
+        h_p = (z - base_p) / thick_p
     s = s_p
     tau = tau_p
     thick = thick_p
@@ -1801,7 +1810,13 @@ def march_step(geo: Geo, l1: Light, l2: Light, two: int, cl: Clouds, pt: Patch, 
             hs_p = h + dsi * down / thick
             if (h < 0.0 and hs_p < 0.0) or (h > 1.0 and hs_p > 1.0) or s_cov <= 0.0:
                 return light1, light2, trans, has_entered, entered, acc1, acc2
-        s_cov = subtexel_cover(pt, s_cov, lat, lon)
+        if pt.has_sub != 0:
+            sq = subtexel_cover(pt, s_cov, lat, lon)
+            s_cov = sq[0]
+            if sq[1] != 1.0:  # a dome on the column's base
+                base = top_p - thick
+                thick = thick * sq[1]
+                h = (z - base) / thick
     else:
         cover = grid_bilinear(cl.coverage, lat, lon)
         no_cover = cover * (1.0 + wp.max(cl.amplitude, 0.0)) < cl.edge * 0.9999
@@ -1818,7 +1833,13 @@ def march_step(geo: Geo, l1: Light, l2: Light, two: int, cl: Clouds, pt: Patch, 
             h_p = (z - (top_p - thick_p)) / thick_p
             if cl.skip_empty != 0 and no_cover and s_p <= 0.0:
                 return light1, light2, trans, has_entered, entered, acc1, acc2
-            s_p = subtexel_cover(pt, s_p, lat, lon)
+            if pt.has_sub != 0:
+                sq = subtexel_cover(pt, s_p, lat, lon)
+                s_p = sq[0]
+                if sq[1] != 1.0:
+                    base_p = top_p - thick_p
+                    thick_p = thick_p * sq[1]
+                    h_p = (z - base_p) / thick_p
         else:
             if cl.skip_empty != 0 and no_cover:
                 return light1, light2, trans, has_entered, entered, acc1, acc2

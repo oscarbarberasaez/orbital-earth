@@ -358,7 +358,8 @@ def test_warp_matches_torch_through_a_tiled_patch(tmp_path, device, subtexel):
         (tmp_path / backend).mkdir()
         r = _renderer(device, backend, **kwargs)
         if subtexel:
-            r.atmosphere.subtexel = {"ell_m": 6000.0, "r_c": 0.5, "width": 0.08, "seed": 7919}
+            r.atmosphere.subtexel = {"ell_m": 6000.0, "r_c": 0.5, "width": 0.08, "dome": 0.2,
+                                     "seed": 7919}  # fmt: skip
         r = _with_tiles(r, _tiled_product(tmp_path / backend))
         r._tiled_need = lambda view, camera: (10.0, 12.0, 10.0, 12.0)
         r.patch, r.tiled_box = r._assemble(box), box
@@ -373,10 +374,11 @@ def test_warp_matches_torch_through_a_tiled_patch(tmp_path, device, subtexel):
 def test_the_subtexel_cumulus_keep_each_texels_cloud_in_the_mean():
     # a texel of own luminance r and cover c becomes the cumulus' reflectance r_c over a share
     # c r / r_c of it: the cloud's reflectance c r in the mean over the ground, the cumulus
-    # whole (cover 0 or 1) but on their edges, none where the texel has no cloud
+    # whole (cover 0 or 1) but on their edges, none where the texel has no cloud; their domes
+    # from a tenth of the column's height at the edge to all of it, a full texel flat
     from orbital_earth.patch import subtexel_cover, subtexel_params
 
-    sub = {"ell_m": 400.0, "r_c": 0.4, "width": 0.08, "seed": 7919}
+    sub = {"ell_m": 400.0, "r_c": 0.4, "width": 0.08, "dome": 0.2, "seed": 7919}
     params = subtexel_params(sub, "cpu")
     g = torch.Generator().manual_seed(3)
     lat = 0.7 + torch.rand(200000, generator=g, dtype=torch.float64) * 0.02
@@ -384,11 +386,18 @@ def test_the_subtexel_cumulus_keep_each_texels_cloud_in_the_mean():
     unit = torch.stack([torch.cos(lat) * torch.cos(lon), torch.cos(lat) * torch.sin(lon),
                         torch.sin(lat)], dim=1).float()  # fmt: skip
     for share in (0.0, 0.02, 0.1, 0.25, 0.5, 0.8, 1.0):
-        cover = subtexel_cover(torch.full((len(unit),), share), unit, params)
+        cover, q = subtexel_cover(torch.full((len(unit),), share), unit, params)
         assert abs(float(cover.mean()) - share) < 0.01, share
         whole = float(((cover == 0) | (cover == 1)).float().mean())
         assert whole > 0.85, (share, whole)
-    assert float(subtexel_cover(torch.zeros(len(unit)), unit, params).max()) == 0.0
+        assert float(q.min()) >= 0.1 - 1e-6 and float(q.max()) <= 1.0
+        if share == 1.0:
+            assert bool((q == 1).all())
+        elif share > 0:  # higher inside the cumulus than at their edges
+            edge = (cover > 0.05) & (cover < 0.95)
+            inner = cover == 1
+            assert float(q[inner].mean()) > float(q[edge].mean()) + 0.2, share
+    assert float(subtexel_cover(torch.zeros(len(unit)), unit, params)[0].max()) == 0.0
 
 
 def test_the_patch_with_subtexel_cumulus_keeps_the_relief_and_dims_by_share():

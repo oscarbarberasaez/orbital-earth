@@ -84,7 +84,7 @@ DEFAULTS = {
     # `shallow_margin_km`: the `shallow_percentile` of its excess in blocks of `shallow_block_km`
     # is the sea floor's, not cloud (shallow_bottom_clouds); 0: off
     "shallow_depth_m": 30.0, "shallow_block_km": 8.0, "shallow_margin_km": 1.0,
-    "shallow_percentile": 75.0,
+    "shallow_percentile": 90.0,
     # land surface = gain x the Blue Marble's linear value + offset: medians of the fits over
     # five regions on a VIIRS day (Red Sea, Arabia, India, Sahara, Baja California); with the
     # offset the Arabian sand comes to ~(0.46, 0.32, 0.21), as measured surface reflectances
@@ -1083,7 +1083,7 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
     shallow = None
     if terrain and o["shallow_depth_m"] > 0:
         # a sea floor seen through the water (reefs, atolls' rims, banks) is brighter on every
-        # day: the upper quartile of its excess in each block is the floor's, not cloud
+        # day: the 90th percentile of its excess in each block is the floor's, not cloud
         shallow = water & ~sea_ice & (shallow_share(terrain, lat_max, lon_min, h, w, deg,
                                                     o["shallow_depth_m"]) > 0.05)  # fmt: skip
         own = shallow_bottom_clouds(own, water, shallow, deg, o["shallow_block_km"],

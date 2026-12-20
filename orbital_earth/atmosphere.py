@@ -253,12 +253,14 @@ class Atmosphere:
         self.patch_cover = tuple(float(x) for x in config.get("patch_cover", (0.03, 0.08)))
         # cumulus smaller than the patch's texel (patch.subtexel_cumulus): off by default;
         # {"ell_m": noise cell (m), "r_c": the cumulus' own reflectance, "width": edge width in
-        # noise units, "seed"}
+        # noise units, "dome": the noise above the edge where a cumulus reaches its column's
+        # full height (0: flat tops), "seed"}
         sub = config.get("subtexel_cumulus") or {}
         self.subtexel = None
         if float(sub.get("ell_m", 0.0)) > 0:
             self.subtexel = {"ell_m": float(sub["ell_m"]), "r_c": float(sub.get("r_c", 0.35)),
                              "width": float(sub.get("width", 0.08)),
+                             "dome": float(sub.get("dome", 0.0)),
                              "seed": int(sub.get("seed", 7919))}  # fmt: skip
         # block of the local clear ocean used by `clean_ground`
         self.ground_block = int(config.get("ground_block", 32))

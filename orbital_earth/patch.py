@@ -55,8 +55,8 @@ class Patch(NamedTuple):
     focus: torch.Tensor | None = None
     # the texels' shares of open water and of ice and snow, two (H, W) float16 maps, or ()
     fractions: tuple = ()
-    # cumulus smaller than the texel (subtexel_cumulus): (scales (m), seed, width, table), or
-    # None; `cover` is then each texel's cloudy share f
+    # cumulus smaller than the texel (subtexel_cumulus): (scales (m), seed, width, table,
+    # dome), or None; `cover` is then each texel's cloudy share f
     subtexel: tuple | None = None
 
 
@@ -281,19 +281,30 @@ def subtexel_params(sub, device):
     key = (scales, sub["seed"], sub["width"])
     if key not in _SUBTEXEL_TABLES:
         _SUBTEXEL_TABLES[key] = subtexel_table(*key)
-    return scales, sub["seed"], sub["width"], _SUBTEXEL_TABLES[key].to(device)
+    return (scales, sub["seed"], sub["width"], _SUBTEXEL_TABLES[key].to(device),
+            sub.get("dome", 0.0))
+
+
+SUBTEXEL_DOME_MIN = 0.1  # a cumulus' height at its edge, of its column's
 
 
 def subtexel_cover(f, unit, subtexel):
     """The cloud's cover at ground points (unit vectors (N, 3)) of cloudy shares f (N): the
-    noise above the share's threshold (subtexel_table), a soft step of `width`."""
-    scales, seed, width, table = subtexel
+    noise above the share's threshold (subtexel_table), a soft step of `width`; and the share
+    q of its column's thickness the cumulus fills from the base (a dome: sqrt of the noise
+    above the threshold over `dome`, at least SUBTEXEL_DOME_MIN; 1 with no dome, a full
+    texel, f = 1, or none, f = 0: there the global layer's column blends in unchanged)."""
+    scales, seed, width, table, dome = subtexel
     n = subtexel_noise(unit, scales, seed)
     x = torch.clamp(f, 0, 1) * (len(table) - 1)
     i0 = torch.clamp(torch.floor(x).long(), max=len(table) - 2)
     a = x - i0
-    t = table[i0] * (1 - a) + table[i0 + 1] * a
-    return torch.clamp((n - t) / width + 0.5, 0, 1)
+    above = n - (table[i0] * (1 - a) + table[i0 + 1] * a)
+    cover = torch.clamp(above / width + 0.5, 0, 1)
+    if dome <= 0:
+        return cover, torch.ones_like(cover)
+    q = torch.sqrt(torch.clamp(above / dome, SUBTEXEL_DOME_MIN**2, 1.0))
+    return cover, torch.where((f >= 1) | (f <= 0), 1.0, q)
 
 
 VEIL_Q = 8  # the cirrus veil's orientation grid: 1/8 of the texels
