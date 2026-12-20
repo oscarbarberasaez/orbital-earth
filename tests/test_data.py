@@ -711,7 +711,8 @@ def test_download_lists_every_layer_with_its_box(monkeypatch, tmp_path):
     monkeypatch.setattr(gibs, "download_colormaps", lambda root: {})
     box = ["10", "12", "20", "22"]
     cli.main(["download", "--data", str(tmp_path), "--date", "2026-09-22", "--yes", "--box",
-              *box, "--what", "viirs,bluemarble,cloudprops,sea-ice,night-lights,clear-days",
+              *box, "--what",
+              "viirs,bluemarble,water-mask,cloudprops,sea-ice,night-lights,clear-days",
               "--clear-span", "2026-09-20", "2026-09-21", "--satellites", "NOAA21"])
     layers = [c[0] for c in calls]
     assert gibs.BLUE_MARBLE in layers and gibs.SEA_ICE in layers and gibs.NIGHT_LIGHTS in layers
@@ -719,6 +720,24 @@ def test_download_lists_every_layer_with_its_box(monkeypatch, tmp_path):
     assert [c[1] for c in calls if c[0] == gibs.true_colour("NOAA21")] == [
         "2026-09-22", "2026-09-20", "2026-09-21"]
     assert all(c[2] == [10.0, 12.0, 20.0, 22.0] for c in calls)
+    assert [c for c in calls if c[0] == gibs.WATER_MASK] == [
+        (gibs.WATER_MASK, "static", [10.0, 12.0, 20.0, 22.0], 8, "png")]
+
+
+def test_static_layers_are_fetched_from_their_own_set_and_format(monkeypatch, tmp_path):
+    # the Blue Marble (500 m set, served as .jpeg, stored as .jpg) and the water mask (250 m
+    # set, PNG): the static URL had the Blue Marble's set and format written in
+    from orbital_earth.data import gibs
+
+    urls = []
+    monkeypatch.setattr(gibs, "fetch", lambda url, path: (urls.append((url, path)), ("new", 1))[1])
+    gibs.download(tmp_path, gibs.BLUE_MARBLE, "static", [10.2, 10.4, 20.0, 20.2], 7, "500m", "jpg")
+    gibs.download(tmp_path, gibs.WATER_MASK, "static", [10.2, 10.4, 20.0, 20.2], 8, "250m", "png")
+    (bm_url, bm_path), (wm_url, wm_path) = urls
+    assert bm_url.endswith("/BlueMarble_NextGeneration/default/500m/7/35/88.jpeg")
+    assert bm_path.name == "35_88.jpg"
+    assert wm_url.endswith("/MODIS_Water_Mask/default/250m/8/70/177.png")
+    assert wm_path == tmp_path / "MODIS_Water_Mask" / "static" / "8" / "70_177.png"
 
 
 def _dods(values):

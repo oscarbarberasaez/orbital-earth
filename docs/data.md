@@ -16,6 +16,7 @@ date of your choice and build products from them:
 | VIIRS Corrected Reflectance true colour, NOAA-21, NOAA-20, S-NPP (daily, GIBS level 7, ~490 m; from each satellite's VIIRS L1B products, whose DOIs are in `references.bib`) | NASA EOSDIS GIBS (WMTS EPSG:4326) | clouds of the day; seams merged from the three satellites | NASA open data; GIBS asks for: "We acknowledge the use of imagery provided by services from NASA's Global Imagery Browse Services (GIBS), part of NASA's Earth Science Data and Information System (ESDIS)." |
 | VIIRS true colour of the days around the date (one satellite) | NASA EOSDIS GIBS | clear-sky composite: the land surface without clouds | as above |
 | Blue Marble Next Generation (static, level 7) | NASA EOSDIS GIBS / NASA Earth Observatory | land and water masks, surface where the composite has no clear day | NASA open data; acknowledge NASA Earth Observatory (R. Stöckli et al., 2005 technical report) |
+| Water Mask (MODIS/SRTM), GIBS's static layer `MODIS_Water_Mask` ("250m" set, level 8, ~245 m; PNG with a palette, ~150 MB for the globe) | NASA EOSDIS GIBS | the water's class and its share of each texel: coasts, lakes (the Blue Marble's colour misses most small ones) | NASA open data, as for GIBS above (the mask's own paper, Carroll et al. 2009 on MOD44W, not read: its version and date here are GIBS's description only) |
 | VIIRS NOAA-20 Cloud Top Height and Cloud Optical Thickness (daily, level 6 of the "1km" set; CLDPROP_L2_VIIRS_NOAA20, doi:10.5067/VIIRS/CLDPROP_L2_VIIRS_NOAA20.011) | NASA EOSDIS GIBS | cirrus veil, texture of the cloud decks, glint test | NASA open data, as above |
 | ETOPO 2022 30 arc-second surface elevation (GeoTIFF, ~1.6 GB) | NOAA NCEI | relief shading of the land; inland water | CC0-1.0 (public domain dedication); cite doi:10.25921/fd45-gt74 |
 | Two-line elements of NOAA-21, NOAA-20 and S-NPP | CelesTrak | the seams between the passes of a daily mosaic | CelesTrak Usage Policy (https://celestrak.org/usage-policy.php; data from the US Space Force catalogue) |
@@ -34,7 +35,8 @@ them. BibTeX entries for these products (and for the methods of `model.md`) are 
 
 ## Layout
 
-    <root>/gibs/<layer>/<date>/<level>/<row>_<col>.jpg|png    GIBS tiles
+    <root>/gibs/<layer>/<date>/<level>/<row>_<col>.jpg|png    GIBS tiles (static layers: <date> "static";
+                                                                the water mask at level 8)
     <root>/gibs/colormaps/<name>.xml                           colormaps of the cloud retrievals
     <root>/clear/<layer>/<first>_<last>/                        clear-sky composite
     <root>/etopo/etopo2022-30s-surface.npy                      relief (decoded)
@@ -55,7 +57,7 @@ clear composite is ~14 GB.
     orbital-earth terrain  --data D:/earth
 
 `--what` selects the inputs
-(`viirs,bluemarble,cloudprops,sea-ice,sea-ice-conc,night-lights,clear-days,etopo,tle,winds,aerosol,nbar`),
+(`viirs,bluemarble,water-mask,cloudprops,sea-ice,sea-ice-conc,night-lights,clear-days,etopo,tle,winds,aerosol,nbar`),
 `--box` restricts the tiles to a region (lat_min lat_max lon_min lon_max), and `--clear-span`
 sets the days of the composite (default: the calendar month of the date). `--at UTC` adds, with
 `viirs`, the strip of the next or the previous day that a render at that instant needs (below);
