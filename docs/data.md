@@ -179,7 +179,9 @@ The clear surface they write is:
   gain over ~50 km (`data.nbar.albedo`; the background Rb stays the composite's);
 - on water, a clear ocean shaded like the Blue Marble's shallow seas, plus, over a sea floor
   shallower than 30–60 m, the day's coloured excess (reefs, banks; docs/model.md, Shallow
-  seas); on inland water its own colour (the day's where clear, else the composite's).
+  seas); on inland water its own colour (the day's where clear, else the composite's; a
+  bright excess over the region's darkest lakes is cloud only as far as it is grey,
+  `lake_excess_chroma`, so evaporation ponds and salt keep theirs).
 
 With the clear surface they write each texel's shares of open water and of ice and snow
 (fractions.png in a global product, R and G in 1/255; `fractions`, two channels, in a tiled
