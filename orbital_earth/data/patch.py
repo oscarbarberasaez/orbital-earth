@@ -394,6 +394,9 @@ def inland_water(terrain, lat_max, lon_min, height, width, deg):
     return rows[(i - i.min())[:, None], j[None, :]] == 0
 
 
+REMAP_BLOCK = 16000  # shallow_share: texels per remap each way
+
+
 def shallow_share(path, lat_max, lon_min, height, width, deg, depth):
     """The share (0-1) of each texel of the patch grid whose relief (`terrain.prepare`'s grid,
     the ETOPO 2022 surface with its bathymetry) lies above -`depth` m: the sea floor shallow
@@ -403,29 +406,33 @@ def shallow_share(path, lat_max, lon_min, height, width, deg, depth):
     rows_total, cols_total = grid.shape
     d = 360.0 / cols_total
     k = max(1, int(round(deg / d)))  # grid cells across a texel
-    i0 = max(0, int(math.floor((90.0 - lat_max) / d)) - k)
-    i1 = min(rows_total, int(math.ceil((90.0 - (lat_max - height * deg)) / d)) + k)
     out = np.empty((height, width), np.float32)
-    step = max(1, min(width, int(16000 * deg / d)))  # columns of the patch per remap
-    for c0 in range(0, width, step):
-        wc = min(step, width - c0)
-        lo = lon_min + c0 * deg
-        j0 = int(math.floor((lo + 180.0) / d)) - k
-        j1 = int(math.ceil((lo + wc * deg + 180.0) / d)) + k
-        sub = (np.asarray(grid[i0:i1][:, np.arange(j0, j1) % cols_total]) > -depth)
-        sub = sub.astype(np.float32)
-        # the mean of the k x k cells around each point: OpenCV's box of an even k covers the
-        # cells i - k/2 .. i + k/2 - 1, centred half a cell before i
-        half = 0.5 if k % 2 == 0 else 0.0
-        if k > 1:
-            sub = cv2.blur(sub, (k, k))
-        rows = ((90.0 - lat_max) + (np.arange(height) + 0.5) * deg) / d - i0 - 0.5 + half
-        cols = ((lo + 180.0) + (np.arange(wc) + 0.5) * deg) / d - j0 - 0.5 + half
-        map_x = np.broadcast_to(cols[None, :].astype(np.float32), (height, wc))
-        map_y = np.broadcast_to(rows[:, None].astype(np.float32), (height, wc))
-        out[:, c0 : c0 + wc] = cv2.remap(sub, np.ascontiguousarray(map_x),
-                                         np.ascontiguousarray(map_y), cv2.INTER_LINEAR,
-                                         borderMode=cv2.BORDER_REPLICATE)  # fmt: skip
+    # by blocks of texels (OpenCV's remap takes fewer than 32767 rows and columns each way)
+    step = max(1, int(REMAP_BLOCK / max(1.0, deg / d)))
+    for r0 in range(0, height, step):
+        hr = min(step, height - r0)
+        top = lat_max - r0 * deg
+        i0 = max(0, int(math.floor((90.0 - top) / d)) - k)
+        i1 = min(rows_total, int(math.ceil((90.0 - (top - hr * deg)) / d)) + k)
+        for c0 in range(0, width, step):
+            wc = min(step, width - c0)
+            lo = lon_min + c0 * deg
+            j0 = int(math.floor((lo + 180.0) / d)) - k
+            j1 = int(math.ceil((lo + wc * deg + 180.0) / d)) + k
+            sub = (np.asarray(grid[i0:i1][:, np.arange(j0, j1) % cols_total]) > -depth)
+            sub = sub.astype(np.float32)
+            # the mean of the k x k cells around each point: OpenCV's box of an even k covers
+            # the cells i - k/2 .. i + k/2 - 1, centred half a cell before i
+            half = 0.5 if k % 2 == 0 else 0.0
+            if k > 1:
+                sub = cv2.blur(sub, (k, k))
+            rows = ((90.0 - top) + (np.arange(hr) + 0.5) * deg) / d - i0 - 0.5 + half
+            cols = ((lo + 180.0) + (np.arange(wc) + 0.5) * deg) / d - j0 - 0.5 + half
+            map_x = np.broadcast_to(cols[None, :].astype(np.float32), (hr, wc))
+            map_y = np.broadcast_to(rows[:, None].astype(np.float32), (hr, wc))
+            out[r0 : r0 + hr, c0 : c0 + wc] = cv2.remap(
+                sub, np.ascontiguousarray(map_x), np.ascontiguousarray(map_y), cv2.INTER_LINEAR,
+                borderMode=cv2.BORDER_REPLICATE)  # fmt: skip
     return out
 
 

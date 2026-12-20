@@ -742,6 +742,18 @@ def test_the_shallow_share_reads_the_bathymetry_averaged_over_a_coarse_texel(tmp
     coarse = shallow_share(tmp_path / "relief.npy", 32.0, 8.0, 2, 2, 2.0, 30.0)
     assert abs(coarse[0, 1] - 0.25) < 1e-6 and coarse[1].max() == 0 and coarse[0, 0] == 0
     assert shallow_share(tmp_path / "relief.npy", 32.0, 8.0, 16, 16, 0.25, 3.0).max() == 0
+    # read by blocks of texels (OpenCV's remap takes < 32767 each way): the same share
+    import orbital_earth.data.patch as dp
+
+    block = dp.REMAP_BLOCK
+    try:
+        dp.REMAP_BLOCK = 5
+        np.testing.assert_array_equal(
+            shallow_share(tmp_path / "relief.npy", 32.0, 8.0, 16, 16, 0.25, 30.0), fine)
+        np.testing.assert_array_equal(
+            shallow_share(tmp_path / "relief.npy", 32.0, 8.0, 2, 2, 2.0, 30.0), coarse)
+    finally:
+        dp.REMAP_BLOCK = block
 
 
 def test_a_reef_brighter_than_the_sea_is_not_a_cloud_but_a_cloud_over_it_stays():
