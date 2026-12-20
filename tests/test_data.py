@@ -728,6 +728,27 @@ def test_the_land_cloud_test_keeps_grey_excess_and_drops_coloured_and_haze():
     assert np.allclose(land_haze(rb + 0.2, rb, deg, o), o["land_haze_max"])
 
 
+def test_snow_on_high_ground_is_where_the_retrieval_sees_no_cloud_around():
+    from orbital_earth.data.patch import DEFAULTS, snow_without_cloud
+
+    # texels of 1 km: a 4500 m ridge in columns 10-29 over 3000 m ground; a retrieved cloud at
+    # row 5, column 20; the columns 25-29 come from another strip (the retrieval unknown)
+    deg = 1.0 / 111.2
+    relief = np.full((40, 40), 3000.0, np.float32)
+    relief[:, 10:30] = 4500.0
+    cloud = np.zeros((40, 40), bool)
+    cloud[5, 20] = True
+    known = np.ones(40, bool)
+    known[25:] = False
+    snow = snow_without_cloud(relief, cloud, known, deg, DEFAULTS)
+    assert not snow[:, :10].any() and not snow[:, 30:].any()  # low ground: never snow
+    assert not snow[:, 25:].any()  # nothing known there
+    assert not snow[5, 20] and not snow[15, 20]  # within 10 km of the cloud
+    assert snow[16, 20] and snow[39, 12]  # beyond 10 km of it, on the ridge
+    assert not snow_without_cloud(relief, cloud, known, deg,
+                                  {**DEFAULTS, "snow_elevation_m": 5000.0}).any()
+
+
 def test_the_shallow_share_reads_the_bathymetry_averaged_over_a_coarse_texel(tmp_path):
     from orbital_earth.data.patch import shallow_share
 

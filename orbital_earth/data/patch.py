@@ -32,6 +32,10 @@ Rb) per channel.
   ice in another year: the composite tells them apart. True colour cannot tell clouds from ice,
   so the ice gets no cloud of its own, and its surface is its own mapping of the Blue Marble
   onto the day (the land's single mapping stops short of the ice's white).
+- Snow on high ground that neither the Blue Marble nor the month's composite saw (a recent
+  snowfall on the Andes' volcanoes): land above `snow_elevation_m` with no cloud in the day's
+  retrieval within `snow_clear_km` (its cloud mask tells snow from cloud with the 1.6 um band,
+  true colour cannot). That bright excess is surface: the day's colour, no cloud of its own.
 - Sea ice the day's MODIS (Terra) saw under a clear sky, grown by a few pixels over the water
   (its 4 km grid left a rim of ice as cloud): surface of the sea ice's reflectance on the day
   (a low percentile of the day over it, per hemisphere), with no cloud of its own (the Blue
@@ -96,6 +100,9 @@ DEFAULTS = {
     # without the composite's view, the Blue Marble alone poleward of `ice_lat`
     "ice": True, "ice_lat": 60.0, "ice_luminance": 0.5, "ice_saturation": 0.2,
     "ice_composite_luminance": 0.32, "ice_composite_saturation": 0.2, "ice_fallback_gain": 0.85,
+    # snow on high ground the day's retrieval sees clear around (0 m: off)
+    # (the texels whose own luminance passes `snow_excess`)
+    "snow_elevation_m": 4000.0, "snow_clear_km": 10.0, "snow_excess": 0.03,
     # sea ice the day's MODIS saw (clear sky), grown by `sea_ice_grow_px` over the water: no
     # cloud of its own; its surface the `sea_ice_percentile` of the day over it per hemisphere,
     # or this reflectance where the day saw too little of it
@@ -434,6 +441,18 @@ def shallow_share(path, lat_max, lon_min, height, width, deg, depth):
                 sub, np.ascontiguousarray(map_x), np.ascontiguousarray(map_y), cv2.INTER_LINEAR,
                 borderMode=cv2.BORDER_REPLICATE)  # fmt: skip
     return out
+
+
+def snow_without_cloud(relief, cloud, known, deg, o):
+    """Where the bright excess over land is snow, not cloud: ground above `snow_elevation_m`
+    (`relief`, m) with no cloud in the day's retrieval (`cloud`, bool) within `snow_clear_km`,
+    in the columns the retrieval covers (`known`, bool (W,)). The retrieval's cloud mask tells
+    snow from cloud (snow is dark at 1.6 um); true colour cannot, and a recent snowfall is
+    neither in the Blue Marble nor in the month's composite. Its satellite passes ~50 min
+    before the day's: a cumulus born on a peak in between, far from any other, is lost."""
+    k = 2 * max(1, int(round(o["snow_clear_km"] / (deg * 111.2)))) + 1
+    near = cv2.dilate(cloud.astype(np.uint8), np.ones((k, k), np.uint8)) > 0
+    return (relief > o["snow_elevation_m"]) & ~near & known[None, :]
 
 
 def shallow_bottom_clouds(own, water, shallow, deg, km, margin_km, percentile):
@@ -935,6 +954,7 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
         del cot
         cloud = cv2.blur(retrieved.astype(np.float32), (g, g))
         glint *= np.clip((o["glint_max_cloud"] - cloud) / soft + 0.5, 0, 1)
+        cot_cloud = retrieved
         del retrieved, cloud
     # under a whole deck the blocks' low percentile is the cloud itself: outside the glint the
     # clear background over water is at most a hazy ocean
@@ -1027,6 +1047,16 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
         del bm, bm_sat, confirmed
         own = np.where(ice[..., None], 0.0, own)
     del own_land
+    snow = np.zeros(land.shape, bool)
+    relief = None
+    if terrain:
+        relief = terrain_patch(terrain, lat_max, lon_min, h, w, deg)
+    if cloud_props and relief is not None and o["snow_elevation_m"] > 0:
+        snow = (land & ~ice & (luma(own) > o["snow_excess"])
+                & snow_without_cloud(relief, cot_cloud, ~from_strip, deg, o))  # fmt: skip
+        own = np.where(snow[..., None], 0.0, own)
+    if not extras:
+        relief = None
     # water: shallow seas and sediment are background too, as their excess over the deep
     # ocean on the local background
     deep_code = ([int(x) for x in fixed["deep_code"]] if fixed is not None
@@ -1147,6 +1177,9 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
             surface_ice = o["ice_fallback_gain"] * lin
         surface_land = np.where(ice[..., None], surface_ice, surface_land)
         del ice_seen, surface_ice
+    if snow.any():
+        # the snow as the day saw it
+        surface_land = np.where(snow[..., None], total, surface_land)
     del lin, comp, mix, bm_land, comp_white
     surface_water = conc[..., None] * ice_rgb + (1 - conc[..., None]) * surface_water
     surface_full = np.where(land[..., None], surface_land, surface_water)
@@ -1155,7 +1188,7 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
     # snow-free land (its bidirectional reflectance)
     sea_conc = np.where(water, conc, 0.0)
     open_water = water_area * (1 - sea_conc)
-    ice_share = ice * (1 - water_area) + water_area * sea_conc
+    ice_share = (ice | snow) * (1 - water_area) + water_area * sea_conc
     fractions = np.zeros((h, w, 3), np.uint8)
     fractions[..., 0] = np.clip(open_water * 255 + 0.5, 0, 255).astype(np.uint8)
     fractions[..., 1] = np.clip(ice_share * 255 + 0.5, 0, 255).astype(np.uint8)
@@ -1176,7 +1209,6 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
     sea_ice_conc_fraction = float((conc[::7, ::7] > 0).mean())
     del conc
     if terrain and extras:
-        relief = terrain_patch(terrain, lat_max, lon_min, h, w, deg)
         relief[water] = 0.0  # water stays flat
         np.save(output / "terrain.npy", relief.astype(np.float16))
         del relief

@@ -158,7 +158,17 @@ reflectance against its clear background, r = (R − Rb) / (1 − Rb):
   a smooth grey offset (`land_haze_max`, 0.03; the day's haze); the excess counts as cloud as
   far as it is grey (`land_cloud_test` "excess": its saturation 0.3–0.6), the earlier test of
   the day's saturation (`land_cloud_test` "day_saturation", 0.08–0.25, `land_haze_max` 0)
-  kept as an option.
+  kept as an option;
+- over land above 4000 m with no cloud in the day's retrieval within 10 km
+  (`snow_elevation_m`, `snow_clear_km`), an excess above 0.03 is snow, not cloud: it goes to
+  the surface with the day's colour and to the ice-and-snow share. A recent snowfall is in
+  neither the Blue Marble nor the month's composite (on the Altiplano of 2026-09-22 the
+  composite saw 0.14 where the day saw 0.33), and true colour cannot tell it from a cloud;
+  the retrieval's mask can (1.6 µm). Around Uyuni (20.7–19.8° S, 68.2–66.9° W) the clear land
+  far from the retrieval's clouds with an own reflectance above 0.03 went from 5.8 % to
+  2.4 %: the snow caps of the volcanoes left, the cumulus of the eastern range stayed. The
+  retrieval is NOAA-20's, ~50 min before NOAA-21: a cumulus born on a peak in between, 10 km
+  from any other, is lost.
 
 The clear surface they write is:
 
