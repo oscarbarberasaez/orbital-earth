@@ -251,7 +251,8 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   map: the share of continental species in the optical depth at 550 nm, (SO4 + OC + BC +
   nitrate + brown carbon) / (those + sea salt + dust), from GEOS-FP's per-species optical
   depths of the same mean (SUEXTTAU, OCEXTTAU, BCEXTTAU, NIEXTTAU, BREXTTAU, SSEXTTAU,
-  DUEXTTAU). A second table holds OPAC's *continental average* at 80 % relative humidity
+  DUEXTTAU; since 2026-12-19 the server no longer serves BREXTTAU, and a mean fetched since
+  is without brown carbon in the share, its file's `species` listing those used). A second table holds OPAC's *continental average* at 80 % relative humidity
   (Hess et al. 1998, Table 4: water soluble 7000, insoluble 0.4 and soot 8300 cm⁻³; at
   550 nm g = 0.7035, ω = 0.925, Ångström 1.42 between 0.5 and 0.8 µm; Table 3: 0.703, 0.925,
   1.42). Each ray reads the share where it reads the optical depth and takes the phase

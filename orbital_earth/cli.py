@@ -68,7 +68,6 @@ def cmd_download(a):
                 box[0], box[1], box[2], min(box[3], lon)]
             jobs += [(gibs.true_colour(s), other, gibs.LEVEL, "250m", "jpg", strip_box)
                      for s in a.satellites]  # fmt: skip
-    jobs = [job if len(job) == 6 else (*job, box) for job in jobs]
     if "bluemarble" in what:
         jobs.append((gibs.BLUE_MARBLE, "static", gibs.LEVEL, "500m", "jpg"))
     if "cloudprops" in what:
@@ -81,6 +80,9 @@ def cmd_download(a):
     if "clear-days" in what:
         jobs += [(gibs.true_colour(a.satellites[0]), d, gibs.LEVEL, "250m", "jpg")
                  for d in _days(*span)]  # fmt: skip
+    # every layer over `box` unless it has its own (the other day's strip): (layer, date,
+    # level, matrix, ext, box)
+    jobs = [job if len(job) == 6 else (*job, box) for job in jobs]
     tiles_total = sum(gibs.estimate(b, level)[0] for _, _, level, _, _, b in jobs)
     mb = sum(gibs.estimate(b, level, 36.0 if ext == "jpg" else 70.0)[1]
              for _, _, level, _, ext, b in jobs)  # fmt: skip

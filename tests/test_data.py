@@ -693,3 +693,92 @@ def test_the_land_cloud_test_keeps_grey_excess_and_drops_coloured_and_haze():
     assert np.allclose(land_haze(rb + 0.02, rb, deg, o), 0.02, atol=1e-5)
     assert land_haze(total, rb, deg, o).max() < 1e-6
     assert np.allclose(land_haze(rb + 0.2, rb, deg, o), o["land_haze_max"])
+
+
+def test_download_lists_every_layer_with_its_box(monkeypatch, tmp_path):
+    # the static and single-date layers (Blue Marble, cloud retrievals, sea ice, night lights,
+    # the clear days) were appended after the jobs got their box: "not enough values to unpack"
+    from orbital_earth import cli
+    from orbital_earth.data import gibs
+
+    calls = []
+
+    def fake(root, layer, date, box, level=7, matrix="250m", ext="jpg", workers=4):
+        calls.append((layer, date, list(box), level, ext))
+        return {"tiles": 1, "new": 0, "missing": 0, "failed": []}
+
+    monkeypatch.setattr(gibs, "download", fake)
+    monkeypatch.setattr(gibs, "download_colormaps", lambda root: {})
+    box = ["10", "12", "20", "22"]
+    cli.main(["download", "--data", str(tmp_path), "--date", "2026-09-22", "--yes", "--box",
+              *box, "--what", "viirs,bluemarble,cloudprops,sea-ice,night-lights,clear-days",
+              "--clear-span", "2026-09-20", "2026-09-21", "--satellites", "NOAA21"])
+    layers = [c[0] for c in calls]
+    assert gibs.BLUE_MARBLE in layers and gibs.SEA_ICE in layers and gibs.NIGHT_LIGHTS in layers
+    assert gibs.CLOUD_TOP in layers and gibs.CLOUD_COT in layers
+    assert [c[1] for c in calls if c[0] == gibs.true_colour("NOAA21")] == [
+        "2026-09-22", "2026-09-20", "2026-09-21"]
+    assert all(c[2] == [10.0, 12.0, 20.0, 22.0] for c in calls)
+
+
+def _dods(values):
+    """A DAP2 binary response holding one float32 array."""
+    flat = np.asarray(values, ">f4").ravel()
+    head = b"Dataset {\n} x;\n\nData:\n" + np.array([flat.size, flat.size], ">u4").tobytes()
+    return head + flat.tobytes()
+
+
+def test_the_aerosol_is_fetched_without_the_species_the_aggregate_no_longer_serves(
+        monkeypatch, tmp_path):  # fmt: skip
+    # on 2026-12-19 NCCS's aggregate no longer served brexttau (the download failed with
+    # "subsection not found"): the share is taken from the continental species it serves
+    from orbital_earth.data import aerosol as A
+
+    served = ["totexttau", "totangstr", "suexttau", "ocexttau", "bcexttau", "niexttau",
+              "ssexttau", "duexttau"]  # fmt: skip
+    das = ("Attributes {\n    lon {\n    }\n    lat {\n    }\n    time {\n"
+           '        String grads_size "26449";\n        String grads_min "01:30z01dec2017";\n'
+           '        String grads_step "180mn";\n    }\n'
+           + "".join(f"    {n} {{\n        String units \"1\";\n    }}\n" for n in served)
+           + "}\n")  # fmt: skip
+    assert A.variables(das) >= set(served) and "brexttau" not in A.variables(das)
+    value = {"totexttau": 0.2, "totangstr": 1.1, "suexttau": 0.03, "ocexttau": 0.02,
+             "bcexttau": 0.01, "niexttau": 0.04, "ssexttau": 0.06, "duexttau": 0.04}
+    asked = []
+
+    def get(url, timeout=120):
+        if url.endswith(".das"):
+            return das.encode()
+        name = url.split("?")[1].split(".")[0]
+        asked.append((name, url.split("[")[1].split("]")[0]))
+        return _dods(np.full((1, A.NLAT, A.NLON), value[name]))
+
+    monkeypatch.setattr(A, "_get", get)
+    out = A.download(tmp_path, "2026-08-17T08:57:50Z")
+    assert len(out) == 1
+    name = next(iter(out))
+    assert name == "aer-20260817_0730.npz"  # the mean centred at 07:30 is the nearest
+    index = (datetime(2026, 8, 17, 7, 30) - datetime(2017, 12, 1, 1, 30)).total_seconds() // 10800
+    assert {a[1] for a in asked} == {f"{int(index)}:{int(index)}"}
+    assert "brexttau" not in {a[0] for a in asked}
+    with np.load(tmp_path / "geosfp" / name) as z:
+        assert np.allclose(z["continental"], 0.1 / 0.2) and np.allclose(z["aod550"], 0.2)
+        assert "brexttau" not in z["species"].tolist() and "suexttau" in z["species"].tolist()
+    # no continental species at all, or no total: an error naming them
+    with pytest.raises(ValueError, match="does not serve"):
+        A.served_species(das.replace("    suexttau {", "    x1 {").replace(
+            "    ocexttau {", "    x2 {").replace("    bcexttau {", "    x3 {").replace(
+            "    niexttau {", "    x4 {"))
+    with pytest.raises(ValueError, match="totexttau"):
+        A.served_species(das.replace("    totexttau {", "    other {"))
+
+
+@pytest.mark.skipif(not os.environ.get("ORBITAL_EARTH_NETWORK"),
+                    reason="needs the network (ORBITAL_EARTH_NETWORK=1)")
+def test_geosfp_serves_the_fields_the_download_needs():
+    from orbital_earth.data import aerosol as A
+
+    das = A._get(A.BASE + ".das").decode()
+    cont, rest = A.served_species(das)
+    first, step, count = A.time_axis(das)
+    assert cont and rest and count > 0 and step.total_seconds() == 10800
