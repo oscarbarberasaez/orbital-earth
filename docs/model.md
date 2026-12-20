@@ -143,7 +143,9 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   the Blue Marble's own water mask at ~490 m (512 px a level-7 tile), which misses most small
   lakes: in the boreal forest north-west of Lake Superior (the level-7 tile 49.5–51.75° N,
   90–92.25° W) it marks 0.5 % water, GIBS's mask 16 %, and the photographs from the ISS
-  show those lakes. The glint is weighted by the water's share and the land's
+  show those lakes. Where GIBS's mask has water the Blue Marble draws as land, its shading of
+  the sea is not used (the clear ocean's colour): along the Levant coast it drew a fringe of
+  the land's colour, sRGB (68, 75, 58) on the texels of the water's edge, now (33, 38, 50). The glint is weighted by the water's share and the land's
   bidirectional reflectance by the land's (one less the two shares; ice stays Lambertian),
   each texel's albedo being already the area mean of the two colours. Before, a texel was
   water or not by its own blurred colour (dark and blue): along a coast the mixed texels,
@@ -180,7 +182,8 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
 - **Shallow seas.** Over a sea floor shallower than 30 m (ETOPO; down to none at 60 m,
   `shallow_depth`) the day's excess over the water's background is the bottom seen through
   the water as far as it is coloured (its saturation from 0.25 to 0.45, `shallow_chroma`;
-  clouds are grey): surface, added to the clear ocean's colour, not cloud. Until 2026-12-20
+  clouds are grey): surface, added to the clear ocean's colour, not cloud. Not on the texels
+  beside the land, where the day's coast a texel off the mask is a coloured excess too. Until 2026-12-20
   the turquoise of reefs and atolls, ~0.4–0.9 in saturation on the day over the Maldives
   (S-NPP, 2026-08-17), was taken for cloud, and the Blue Marble, dark there, gave the sea
   little of it. The excess is the top-of-atmosphere one, not divided by the air's two-way

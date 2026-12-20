@@ -948,6 +948,9 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
     # mask; else the Blue Marble's colour)
     water_area = water_fraction(clear_tiles, rows, cols, size, water_tiles)
     water = water_area >= 0.5 if water_tiles is not None else water_mask(clear)
+    # water the Blue Marble draws as land (lakes it misses, a coast a texel off): its shading
+    # of the sea means nothing there (it drew a fringe of the land's colour along the coasts)
+    unshaded = water & ~water_mask(clear) if water_tiles is not None else None
     land = ~water
     # inland water stays water (its glint) with a colour of its own (below); "land": drawn
     # as land, the earlier rule (below, with the composite)
@@ -1037,6 +1040,8 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
                        for c in range(3)])  # fmt: skip
     rb_water = np.stack([water_map[clear[..., c], c] - water_map[deep_code[c], c]
                          for c in range(3)], axis=-1)  # fmt: skip
+    if unshaded is not None:
+        rb_water[unshaded] = 0.0
     rb_water = background + cv2.dilate(np.maximum(rb_water, 0), np.ones((3, 3), np.uint8))
     if inland is not None and inland.any():
         # a lake's clear background: the composite's, else the low percentile around it, with
@@ -1099,7 +1104,11 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
         d0, d1 = o["shallow_depth"]
         shallow = np.clip((d1 - depth) / (d1 - d0), 0, 1).astype(np.float32)
         del depth
-        shallow *= water & (conc == 0)
+        # not on the texels beside the land: there the day's coast, a texel off the mask's
+        # (geolocation), is a coloured excess too (a fringe of the land's colour on the sea)
+        open_sea = cv2.erode(water.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+        shallow *= open_sea & (conc == 0)
+        del open_sea
         if inland is not None:
             shallow *= ~inland
         excess = np.maximum(total - rb_water, 0.0)
@@ -1124,6 +1133,9 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
                            for c in range(3)], np.float32))  # fmt: skip
     surface_water = (np.array(o["ocean_reflectance"], np.float32)
                      * lin / np.maximum(deep, 1e-4))  # fmt: skip
+    if unshaded is not None:
+        surface_water[unshaded] = np.array(o["ocean_reflectance"], np.float32)
+        del unshaded
     # at most 0.15 (turbid shallows), scaled as a whole: a clip per channel turned the
     # brightest shallows grey
     surface_water *= np.minimum(1.0, 0.15 / np.maximum(surface_water.max(axis=-1,

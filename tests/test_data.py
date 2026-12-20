@@ -857,7 +857,7 @@ def _lake_and_reef_tile(tmp_path, depth_west, ocean, lake=None, day_patches=()):
         clear[:], total[:] = (10, 20, 50), deep_day
         clear[:, 470:], total[:, 470:] = land_bm, land_day
         water = np.ones((512, 512), bool)
-        water[:, 470:] = False
+        water[:, 474:] = False  # GIBS's coast 4 px east of the Blue Marble's
     else:  # all land in the Blue Marble, a lake in GIBS's mask
         clear[:], total[:] = land_bm, land_day
         water = lake
@@ -957,6 +957,9 @@ def test_a_coloured_excess_over_a_shallow_sea_floor_is_its_bottom_not_cloud(tmp_
     assert own[103:113, deep_cols].mean() > 0.02  # deep: unchanged, the excess is own
     assert own[303:313, 20:280].min() > 0.3  # the grey cloud over the shallows
     assert 0.0 < meta["shallow_sea_fraction"] < 0.05
+    # water in GIBS's mask the Blue Marble draws as land: the clear ocean, not its land's colour
+    assert np.allclose(np.median(surface[200:290, 471:473].reshape(-1, 3), axis=0),
+                       [0.002, 0.007, 0.022], atol=0.003)  # fmt: skip
     meta = build_patch(day, box, tmp_path / "off", bm, shallow_depth=None, **kw)
     own, _, _ = _read(tmp_path / "off")
     assert own[on_reef].mean() > 0.02  # the earlier rule: the reef taken for cloud
