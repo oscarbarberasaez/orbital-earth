@@ -5,15 +5,19 @@ The renderer's aerosol (atmosphere.Atmosphere) is one vertical profile of optica
 where the ray meets the ground (or at its closest approach). Source: the GEOS-FP assimilation's
 3-hourly means of the aerosol diagnostics (collection tavg3_2d_aer_Nx, 0.25 x 0.3125 deg; NASA
 GMAO, the GEOS-5 Forward Processing system), served without an account by NCCS's OPeNDAP
-server, which keeps the latest months as one aggregate (from 2026-02-27 on 2026-12-18: older
-instants are not in it). Of it, at the mean nearest the instant: TOTEXTTAU, the total aerosol
+server, which serves the assimilation as one aggregate (its time axis, read from the DAS,
+started on 2017-12-01 on 2026-12-19; the docstring said 2026-02-27 before, read from a shorter
+aggregate on 2026-12-18). Of it, at the mean nearest the instant: TOTEXTTAU, the total aerosol
 optical depth at 550 nm, and TOTANGSTR, its Angstrom exponent (470-870 nm; stored, not yet used
 by the renderer), as the server's attributes name them; and the species' optical depths at
 550 nm, of which the share of the continental ones (sulfate SUEXTTAU, organic and black carbon
 OCEXTTAU and BCEXTTAU, nitrate NIEXTTAU, brown carbon BREXTTAU) against those with sea salt
 (SSEXTTAU) and dust (DUEXTTAU), which mixes OPAC's continental average into the renderer's
-maritime phase. Nine 3 MB requests (only those fields, at that time: OPeNDAP's constraint), in
-its binary encoding (DAP2: XDR, big-endian float32).
+maritime phase. The continental species are those the aggregate serves (its DAS): on
+2026-12-19 it no longer served BREXTTAU, and the share is taken without it (the file's
+`species` lists those used); the two totals, sea salt, dust and at least one continental
+species are required. Eight or nine 3 MB requests (only those fields, at that time: OPeNDAP's
+constraint), in its binary encoding (DAP2: XDR, big-endian float32).
 
     <root>/geosfp/aer-<YYYYMMDD_HHMM>.npz   aod550, angstrom and continental (the share) on
                                             GEOS-FP's own grid (data root)
@@ -53,7 +57,7 @@ def _get(url, timeout=120):
 
 def time_axis(das_text):
     """(first mean's centre as a UTC datetime, step, count) of the aggregate's time axis from
-    its DAS (GrADS attributes grads_min "01:30z27feb2026", grads_step "180mn", grads_size)."""
+    its DAS (GrADS attributes grads_min "01:30z01dec2017", grads_step "180mn", grads_size)."""
     block = das_text[das_text.index("    time {"):]
     block = block[: block.index("}")]
 
@@ -65,6 +69,23 @@ def time_axis(das_text):
     if not step.endswith("mn"):
         raise ValueError(f"unexpected time step {step!r}")
     return first, timedelta(minutes=int(step[:-2])), int(attr("grads_size"))
+
+
+def variables(das_text):
+    """The names of the variables a DAS lists (its blocks of attributes, one per variable,
+    indented by four spaces)."""
+    return set(re.findall(r"^    (\w+) \{", das_text, flags=re.MULTILINE))
+
+
+def served_species(das_text):
+    """(continental species, sea salt and dust) the aggregate serves, from its DAS: the
+    totals, sea salt and dust must be there and at least one continental species."""
+    names = variables(das_text)
+    missing = [n for n in (*FIELDS.values(), *MARINE_DUST) if n not in names]
+    cont = tuple(n for n in CONTINENTAL if n in names)
+    if missing or not cont:
+        raise ValueError(f"GEOS-FP's aggregate does not serve {missing or list(CONTINENTAL)}")
+    return cont, MARINE_DUST
 
 
 def nearest_index(at, first, step, count):
@@ -99,27 +120,31 @@ def download(root, at):
     bytes or "kept"}. A file of before the share is fetched again."""
     from ..frames import as_utc
 
-    first, step, count = time_axis(_get(BASE + ".das").decode())
+    das = _get(BASE + ".das").decode()
+    first, step, count = time_axis(das)
     index, centre = nearest_index(as_utc(at), first, step, count)
     path = folder(root) / f"aer-{centre:%Y%m%d_%H%M}.npz"
     if path.exists():
         with np.load(path) as z:
             if "continental" in z.files:
                 return {path.name: "kept"}
+    cont, rest = served_species(das)
     fields = {key: fetch_field(name, index) for key, name in FIELDS.items()}
-    species = {name: fetch_field(name, index) for name in CONTINENTAL + MARINE_DUST}
+    species = {name: fetch_field(name, index) for name in cont + rest}
     for key, values in {**fields, **species}.items():
         if not np.isfinite(values).all() or (values >= 0.5 * FILL).any():
             raise ValueError(f"GEOS-FP {key} at {centre} has missing values")
-    fields["continental"] = continental_share(species)
+    fields["continental"] = continental_share(species, cont)
     path.parent.mkdir(parents=True, exist_ok=True)
-    np.savez_compressed(path, utc=str(centre), source=BASE, **fields)
+    np.savez_compressed(path, utc=str(centre), source=BASE, species=np.array(cont + rest),
+                        **fields)  # fmt: skip
     return {path.name: path.stat().st_size}
 
 
-def continental_share(species):
-    """The continental species' share of the speciated optical depth (0 where there is none)."""
-    cont = sum(np.maximum(species[n], 0.0) for n in CONTINENTAL)
+def continental_share(species, continental=CONTINENTAL):
+    """The continental species' share of the speciated optical depth (0 where there is none);
+    `continental`: those of them to count (the ones served)."""
+    cont = sum(np.maximum(species[n], 0.0) for n in continental)
     rest = sum(np.maximum(species[n], 0.0) for n in MARINE_DUST)
     total = cont + rest
     return np.where(total > 0, cont / np.maximum(total, 1e-12), 0.0).astype(np.float32)
@@ -175,4 +200,4 @@ def add_aerosol(output, path):
 
 
 __all__ = ["add_aerosol", "continental_share", "download", "downloaded", "fetch_field",
-           "to_cells"]
+           "served_species", "to_cells"]

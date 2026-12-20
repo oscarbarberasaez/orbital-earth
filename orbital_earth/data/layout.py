@@ -52,6 +52,12 @@ class Inputs:
         return self._existing(self.root / "gibs" / gibs.BLUE_MARBLE / "static" / str(gibs.LEVEL))
 
     @property
+    def water_mask(self):
+        """GIBS's water mask tiles (data.gibs.WATER_MASK at WATER_MASK_LEVEL), or None."""
+        return self._existing(self.root / "gibs" / gibs.WATER_MASK / "static"
+                              / str(gibs.WATER_MASK_LEVEL))  # fmt: skip
+
+    @property
     def clear(self):
         layer = gibs.true_colour(self.satellite)
         first, last = self.clear_span

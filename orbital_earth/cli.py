@@ -68,9 +68,10 @@ def cmd_download(a):
                 box[0], box[1], box[2], min(box[3], lon)]
             jobs += [(gibs.true_colour(s), other, gibs.LEVEL, "250m", "jpg", strip_box)
                      for s in a.satellites]  # fmt: skip
-    jobs = [job if len(job) == 6 else (*job, box) for job in jobs]
     if "bluemarble" in what:
         jobs.append((gibs.BLUE_MARBLE, "static", gibs.LEVEL, "500m", "jpg"))
+    if "water-mask" in what:
+        jobs.append((gibs.WATER_MASK, "static", gibs.WATER_MASK_LEVEL, "250m", "png"))
     if "cloudprops" in what:
         jobs += [(layer, a.date, 6, "1km", "png") for layer in (gibs.CLOUD_TOP, gibs.CLOUD_COT)]
     if "sea-ice" in what:
@@ -81,9 +82,13 @@ def cmd_download(a):
     if "clear-days" in what:
         jobs += [(gibs.true_colour(a.satellites[0]), d, gibs.LEVEL, "250m", "jpg")
                  for d in _days(*span)]  # fmt: skip
+    # every layer over `box` unless it has its own (the other day's strip): (layer, date,
+    # level, matrix, ext, box)
+    jobs = [job if len(job) == 6 else (*job, box) for job in jobs]
     tiles_total = sum(gibs.estimate(b, level)[0] for _, _, level, _, _, b in jobs)
-    mb = sum(gibs.estimate(b, level, 36.0 if ext == "jpg" else 70.0)[1]
-             for _, _, level, _, ext, b in jobs)  # fmt: skip
+    kb = {gibs.WATER_MASK: 3.0}  # kB a tile: the water mask's PNGs are small
+    mb = sum(gibs.estimate(b, level, kb.get(layer, 36.0 if ext == "jpg" else 70.0))[1]
+             for layer, _, level, _, ext, b in jobs)  # fmt: skip
     print(f"{len(jobs)} GIBS layer-days, {tiles_total} tiles, ~{mb:.0f} MB"
           + (" + ETOPO 2022 (~1.6 GB)" if "etopo" in what else "")
           + (" + TLE" if "tle" in what else "")
@@ -189,7 +194,8 @@ def cmd_patch(a):
                        cloud_props=inputs.cloud_props, cloud_props_date=inputs.day, tle=tle,
                        merge_tiles=merge_tiles, merge_tles=merge_tles, day=inputs.day,
                        tile_px=a.tile_px, sea_ice_tiles=inputs.sea_ice,
-                       sea_ice_conc=inputs.sea_ice_conc, nbar=inputs.nbar)  # fmt: skip
+                       sea_ice_conc=inputs.sea_ice_conc, nbar=inputs.nbar,
+                       water_tiles=inputs.water_mask)  # fmt: skip
     print(json.dumps({k: meta[k] for k in ("box_deg", "shape", "deg_per_px")}))
 
 
@@ -312,10 +318,11 @@ def main(argv=None):
     data_args(p, date=False)
     p.add_argument("--date", required=True)
     p.add_argument("--what",
-                   default="viirs,bluemarble,cloudprops,sea-ice,sea-ice-conc,night-lights,"
-                   "clear-days,etopo,tle,winds,aerosol,nbar",
-                   help="comma-separated: viirs,bluemarble,cloudprops,sea-ice,sea-ice-conc,"
-                   "night-lights,clear-days,etopo,tle,winds,aerosol (with --at),nbar")  # fmt: skip
+                   default="viirs,bluemarble,water-mask,cloudprops,sea-ice,sea-ice-conc,"
+                   "night-lights,clear-days,etopo,tle,winds,aerosol,nbar",
+                   help="comma-separated: viirs,bluemarble,water-mask,cloudprops,sea-ice,"
+                   "sea-ice-conc,night-lights,clear-days,etopo,tle,winds,aerosol (with --at),"
+                   "nbar")  # fmt: skip
     p.add_argument("--satellites", nargs="+", default=["NOAA21", "NOAA20", "SNPP"])
     p.add_argument("--clear-span", nargs=2, metavar=("FIRST", "LAST"))
     p.add_argument("--box", type=float, nargs=4, metavar=("LAT_MIN", "LAT_MAX", "LON_MIN",

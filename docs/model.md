@@ -137,9 +137,15 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   fainter.
 - **Coasts and lakes.** A product built since 2026-12-19 carries each texel's shares of open
   water and of ice and snow (fractions.png; in a tiled product's blocks, `fractions`): the
-  water's share is the Blue Marble's own water mask at ~490 m (512 px a level-7 tile, the
-  same mask the builders classify with) averaged over the texel's area, times one less the
-  sea ice's concentration. The glint is weighted by the water's share and the land's
+  water's share is GIBS's water mask (MODIS and SRTM, ~250 m; docs/data.md) averaged over the
+  texel's area, times one less the sea ice's concentration; a texel is water where that
+  share is at least half. Without that mask (and in products built before 2026-12-20) it is
+  the Blue Marble's own water mask at ~490 m (512 px a level-7 tile), which misses most small
+  lakes: in the boreal forest north-west of Lake Superior (the level-7 tile 49.5–51.75° N,
+  90–92.25° W) it marks 0.5 % water, GIBS's mask 16 %, and the photographs from the ISS
+  show those lakes. Where GIBS's mask has water the Blue Marble draws as land, its shading of
+  the sea is not used (the clear ocean's colour): along the Levant coast it drew a fringe of
+  the land's colour, sRGB (68, 75, 58) on the texels of the water's edge, now (33, 38, 50). The glint is weighted by the water's share and the land's
   bidirectional reflectance by the land's (one less the two shares; ice stays Lambertian),
   each texel's albedo being already the area mean of the two colours. Before, a texel was
   water or not by its own blurred colour (dark and blue): along a coast the mixed texels,
@@ -151,14 +157,38 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   falling smoothly to the sea's. A product without the map (built before) keeps the binary
   test. Clear water's colour is still the deep ocean's reflectance scaled to at most 0.15
   (turbid shallows), now scaled as a whole: a clip per channel at 0.15 changed its hue.
-  Inland water (off the relief's ocean, docs/data.md) is drawn as land, with the clear days'
-  own colour and no glint. Until 2026-12-19 water below sea level counted as sea (the rule
-  was water above 1 m of relief), so the Sea of Galilee and the Dead Sea were drawn as sea
-  where the water mask covered them (green patches on the Sea of Galilee) and the lakes whose
-  bed ETOPO gives below sea level (Superior, Baikal) were sea over their deep parts. They now
-  take the clear days' colour whole; the Dead Sea's glint, which the photographs show in
-  sharp patches (below), is then missing. The Caspian stays sea (deep, with its glint; the
-  clear days' composite over it is grey and speckled where the Sun's glint was left in).
+  Inland water (off the relief's ocean, docs/data.md) is water since 2026-12-20: it glints
+  (its share of open water, as the sea's), and its colour is its own, not the Blue Marble's
+  shading of the sea: the day's where the day sees it clear (its excess over the lake's clear
+  background, the clear days' composite, else the day's low percentile around it, under
+  `lake_clear`, 0.02 in luminance), else the composite's. Both are reflectances at the top
+  of the atmosphere, with the air's path in them, which the renderer adds again: a lake's
+  surface is the deep ocean's reflectance plus its excess over the region's darkest lakes
+  (the 10th percentile of the lakes seen clear in blocks of `glint_block` pixels, taken as
+  deep clear water, as the sea's low percentile is), and the deep ocean's where neither sees
+  it clear or the excess is bright and grey (a cloud the composite kept: from `lake_clear`
+  to 0.03 more in luminance, the saturation of the land's cloud test; a coloured excess, salt
+  pans or sediment, stays). Its clouds are the excess over that background (the sea's, a low
+  percentile raised by the satellite's glint, is the land's brightness around a lake). The relief keeps
+  its level there (the sea is flattened to 0 m). From 2026-12-19 to 2026-12-20 inland water
+  was drawn as land, with the clear days' colour and no glint (`inland_water` "land" keeps
+  that rule): the Dead Sea's glint, which the photographs show in sharp patches (below), was
+  missing. Until 2026-12-19 water below sea level counted as sea (the rule was water above
+  1 m of relief), so the Sea of Galilee and the Dead Sea were drawn as sea where the water
+  mask covered them (green patches on the Sea of Galilee) and the lakes whose bed ETOPO gives
+  below sea level (Superior, Baikal) were sea over their deep parts. The Caspian stays sea
+  (deep, with its glint; the clear days' composite over it is grey and speckled where the
+  Sun's glint was left in).
+- **Shallow seas.** Over a sea floor shallower than 30 m (ETOPO; down to none at 60 m,
+  `shallow_depth`) the day's excess over the water's background is the bottom seen through
+  the water as far as it is coloured (its saturation from 0.25 to 0.45, `shallow_chroma`;
+  clouds are grey): surface, added to the clear ocean's colour, not cloud. Not on the texels
+  beside the land, where the day's coast a texel off the mask is a coloured excess too. Until 2026-12-20
+  the turquoise of reefs and atolls, ~0.4–0.9 in saturation on the day over the Maldives
+  (S-NPP, 2026-08-17), was taken for cloud, and the Blue Marble, dark there, gave the sea
+  little of it. The excess is the top-of-atmosphere one, not divided by the air's two-way
+  transmittance (~0.7–0.8 in green at these angles): the bottom comes out somewhat darker
+  than it is. Over a deeper floor the excess stays cloud (a coloured haze of dust).
 - **The terminator.** Neither the glint nor the ground's light is cut where the Sun crosses the
   geometric horizon (μ0 = 0): there the refracted Sun is still ~0.6° up, and the light
   transmittance T_light, read from the table built along the refracted ray, already carries
@@ -251,7 +281,8 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   map: the share of continental species in the optical depth at 550 nm, (SO4 + OC + BC +
   nitrate + brown carbon) / (those + sea salt + dust), from GEOS-FP's per-species optical
   depths of the same mean (SUEXTTAU, OCEXTTAU, BCEXTTAU, NIEXTTAU, BREXTTAU, SSEXTTAU,
-  DUEXTTAU). A second table holds OPAC's *continental average* at 80 % relative humidity
+  DUEXTTAU; since 2026-12-19 the server no longer serves BREXTTAU, and a mean fetched since
+  is without brown carbon in the share, its file's `species` listing those used). A second table holds OPAC's *continental average* at 80 % relative humidity
   (Hess et al. 1998, Table 4: water soluble 7000, insoluble 0.4 and soot 8300 cm⁻³; at
   550 nm g = 0.7035, ω = 0.925, Ångström 1.42 between 0.5 and 0.8 µm; Table 3: 0.703, 0.925,
   1.42). Each ray reads the share where it reads the optical depth and takes the phase

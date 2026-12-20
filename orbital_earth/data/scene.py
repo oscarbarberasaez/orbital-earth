@@ -116,6 +116,7 @@ def build_scene_patch(views, inputs, output, max_mpx=90.0, step_px=16, margin_de
                        cloud_props=inputs.cloud_props, cloud_props_date=inputs.day, tle=tle,
                        merge_tiles=merge_tiles, merge_tles=merge_tles, day=inputs.day,
                        tile_px=px, sea_ice_tiles=inputs.sea_ice, nbar=inputs.nbar,
+                       water_tiles=inputs.water_mask,
                        **options)  # fmt: skip
     scene = {"region": region, "box_deg": box, "tiles": [rows, cols], "tile_px": px,
              "texel_km": span / px * 111.2}  # fmt: skip

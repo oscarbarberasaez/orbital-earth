@@ -23,8 +23,8 @@ from pathlib import Path
 
 URL = ("https://gibs.earthdata.nasa.gov/wmts/epsg4326/best/{layer}/default/{date}/{matrix}/"
        "{level}/{row}/{col}.{ext}")  # fmt: skip
-STATIC_URL = ("https://gibs.earthdata.nasa.gov/wmts/epsg4326/best/{layer}/default/500m/"
-              "{level}/{row}/{col}.jpeg")  # fmt: skip
+STATIC_URL = ("https://gibs.earthdata.nasa.gov/wmts/epsg4326/best/{layer}/default/{matrix}/"
+              "{level}/{row}/{col}.{served}")  # fmt: skip
 COLORMAP_URL = "https://gibs.earthdata.nasa.gov/colormaps/v1.3/{name}.xml"
 AGENT = "orbital-earth/0.1"
 ATTRIBUTION = "NASA EOSDIS Global Imagery Browse Services (GIBS)"
@@ -42,6 +42,10 @@ SEA_ICE_LEVEL = 4  # 18 deg per 512-px tile, ~4 km
 NIGHT_LIGHTS = "VIIRS_Black_Marble"
 NIGHT_LIGHTS_DATE = "2016-01-01"
 NIGHT_LIGHTS_LEVEL = 5  # 9 deg per tile, ~2 km
+# water: GIBS's static "Water Mask (MODIS/SRTM)" ("250m" set, PNG with a palette: 1 water, 0
+# not), level 8 (1.125 deg per 512-px tile, ~245 m): lakes the Blue Marble's colour misses
+WATER_MASK = "MODIS_Water_Mask"
+WATER_MASK_LEVEL = 8
 COLORMAPS = {CLOUD_TOP: "MODIS_VIIRS_Cloud_Top_Height",
              CLOUD_COT: "MODIS_VIIRS_Cloud_Optical_Thickness"}  # fmt: skip
 
@@ -96,10 +100,11 @@ def download(root, layer, date, box, level=LEVEL, matrix="250m", ext="jpg", work
     folder = Path(root) / layer / date / str(level)
     folder.mkdir(parents=True, exist_ok=True)
     url = STATIC_URL if date == "static" else URL
-    if date == "static":
-        ext = "jpg"  # served as .jpeg, stored as .jpg like the dated imagery
+    # a static JPEG layer is served as .jpeg and stored as .jpg like the dated imagery
+    served = "jpeg" if ext == "jpg" else ext
     jobs = [(url.format(layer=layer, date=date, level=level, row=r, col=c, matrix=matrix,
-                        ext=ext), folder / f"{r}_{c}.{ext}") for r, c in todo]  # fmt: skip
+                        ext=ext, served=served), folder / f"{r}_{c}.{ext}")
+            for r, c in todo]  # fmt: skip
     with ThreadPoolExecutor(workers) as pool:
         results = list(pool.map(lambda job: fetch(*job), jobs))
     failed = [str(p) for (_, p), (s, _) in zip(jobs, results, strict=True) if s.startswith("f")]

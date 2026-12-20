@@ -16,13 +16,14 @@ date of your choice and build products from them:
 | VIIRS Corrected Reflectance true colour, NOAA-21, NOAA-20, S-NPP (daily, GIBS level 7, ~490 m; from each satellite's VIIRS L1B products, whose DOIs are in `references.bib`) | NASA EOSDIS GIBS (WMTS EPSG:4326) | clouds of the day; seams merged from the three satellites | NASA open data; GIBS asks for: "We acknowledge the use of imagery provided by services from NASA's Global Imagery Browse Services (GIBS), part of NASA's Earth Science Data and Information System (ESDIS)." |
 | VIIRS true colour of the days around the date (one satellite) | NASA EOSDIS GIBS | clear-sky composite: the land surface without clouds | as above |
 | Blue Marble Next Generation (static, level 7) | NASA EOSDIS GIBS / NASA Earth Observatory | land and water masks, surface where the composite has no clear day | NASA open data; acknowledge NASA Earth Observatory (R. Stöckli et al., 2005 technical report) |
+| Water Mask (MODIS/SRTM), GIBS's static layer `MODIS_Water_Mask` ("250m" set, level 8, ~245 m; PNG with a palette, ~150 MB for the globe) | NASA EOSDIS GIBS | the water's class and its share of each texel: coasts, lakes (the Blue Marble's colour misses most small ones) | NASA open data, as for GIBS above (the mask's own paper, Carroll et al. 2009 on MOD44W, not read: its version and date here are GIBS's description only) |
 | VIIRS NOAA-20 Cloud Top Height and Cloud Optical Thickness (daily, level 6 of the "1km" set; CLDPROP_L2_VIIRS_NOAA20, doi:10.5067/VIIRS/CLDPROP_L2_VIIRS_NOAA20.011) | NASA EOSDIS GIBS | cirrus veil, texture of the cloud decks, glint test | NASA open data, as above |
 | ETOPO 2022 30 arc-second surface elevation (GeoTIFF, ~1.6 GB) | NOAA NCEI | relief shading of the land; inland water | CC0-1.0 (public domain dedication); cite doi:10.25921/fd45-gt74 |
 | Two-line elements of NOAA-21, NOAA-20 and S-NPP | CelesTrak | the seams between the passes of a daily mosaic | CelesTrak Usage Policy (https://celestrak.org/usage-policy.php; data from the US Space Force catalogue) |
 | MODIS Terra Sea Ice extent (GIBS's daily layer of the MOD29 L2 swaths, doi:10.5067/MODIS/MOD29.061; level 4, ~4 km) | NASA EOSDIS GIBS | sea ice seen under a clear sky: surface, not cloud; its reflectance on the day | NASA open data, as above |
 | OSI SAF sea-ice concentration OSI-401-d (daily, 10 km polar stereographic NetCDF, ~17 MB a day) | EUMETSAT OSI SAF (thredds.met.no) | sea ice under the clouds (passive microwaves) | CC BY 4.0; acknowledge "EUMETSAT OSI SAF", doi:10.15770/EUM_SAF_OSI_NRT_2004 (OSI SAF flags this SSMIS product's inputs as unstable and recommends the AMSR2 one, OSI-408-a) |
 | NOAA GFS analyses, 1°, u, v and geopotential height at 925–150 hPa and the wind 10 m above the ground, every 6 h around the date (byte ranges of the GRIB2 files, ~16 MB a day; no DOI: NCEI DSI 6174) | NOAA Open Data Dissemination on AWS (noaa-gfs-bdp-pds) | the wind that moves the clouds to a product's instant (`data.winds`, `data.advect`); the sea's roughness for the sun glint (wind10.npy) | NOAA open data; acknowledge "NOAA Global Forecast System"; decoding needs `eccodes` |
-| NASA GMAO GEOS-FP, 3-hourly means of the aerosol diagnostics (collection `tavg3_2d_aer_Nx`, 0.25° × 0.3125°): the total aerosol optical depth at 550 nm (`TOTEXTTAU`), its Ångström exponent 470–870 nm (`TOTANGSTR`) and the optical depths of sea salt, dust, sulphate, organic, black and brown carbon and nitrate (`SSEXTTAU`, `DUEXTTAU`, `SUEXTTAU`, `OCEXTTAU`, `BCEXTTAU`, `BREXTTAU`, `NIEXTTAU`), the mean nearest the product's instant (nine fields: ~27 MB fetched, 6 MB kept) | NASA NCCS OPeNDAP (`opendap.nccs.nasa.gov/dods/GEOS-5/fp/0.25_deg/assim/tavg3_2d_aer_Nx`, no account; an aggregate of the latest months only) | the air's aerosol of the day: each ray's profile scaled by the optical depth where it goes and its phase mixed by the share of continental species (`data.aerosol`, aerosol.npy) | NASA open data; keep the attribution "NASA GMAO, GEOS-FP" |
+| NASA GMAO GEOS-FP, 3-hourly means of the aerosol diagnostics (collection `tavg3_2d_aer_Nx`, 0.25° × 0.3125°): the total aerosol optical depth at 550 nm (`TOTEXTTAU`), its Ångström exponent 470–870 nm (`TOTANGSTR`) and the optical depths of sea salt, dust, sulphate, organic, black and brown carbon and nitrate (`SSEXTTAU`, `DUEXTTAU`, `SUEXTTAU`, `OCEXTTAU`, `BCEXTTAU`, `BREXTTAU`, `NIEXTTAU`; those of them the aggregate serves: since 2026-12-19 it no longer serves `BREXTTAU`, and the share is taken without it), the mean nearest the product's instant (eight or nine fields: ~27 MB fetched, 6 MB kept) | NASA NCCS OPeNDAP (`opendap.nccs.nasa.gov/dods/GEOS-5/fp/0.25_deg/assim/tavg3_2d_aer_Nx`, no account; one aggregate, from 2017-12-01 on 2026-12-19) | the air's aerosol of the day: each ray's profile scaled by the optical depth where it goes and its phase mixed by the share of continental species (`data.aerosol`, aerosol.npy) | NASA open data; keep the attribution "NASA GMAO, GEOS-FP" |
 | OPAC 4.0, the optical properties of aerosol components (Hess et al. 1998; Zenodo doi:10.5281/zenodo.7275005, `opac_40b.zip`, 1 MB) | Zenodo | the aerosol's Mie phase function, single-scattering albedo and Ångström exponent (the maritime clean and continental average types; `data/aerosol_table.py` builds `orbital_earth/aerosol_table.json`, which ships with the package) | public domain (the Zenodo record's licence: "other-pd"); cite Hess, Koepke and Schult 1998, BAMS 79, 831–844 |
 | MODIS MCD43A4 v6.1 Nadir BRDF-Adjusted Reflectance (daily, 16-day window centred on the date; bands 1, 4, 3 and their mandatory quality; doi:10.5067/MODIS/MCD43A4.061), read at an overview of its cloud-optimised GeoTIFFs: 600 px a sinusoidal tile (1.85 km, ~0.19 GB a day for the globe) or 1200 (926 m) | Microsoft Planetary Computer, collection `modis-43A4-061` (an anonymous SAS token, no account) | the land's albedo (`data.nbar`) and, in the renderer, the anchor of its BRDF | NASA open data; acknowledge NASA LP DAAC (Schaaf and Wang, MCD43A4 v061) |
 | VIIRS Black Marble 2016 (annual night lights, level 5, ~100 MB; Román et al. 2018) | NASA EOSDIS GIBS / NASA Black Marble | city lights of the night side (lights.png, on the layer's own 20480 × 10240 grid) | NASA open data; acknowledge NASA Black Marble |
@@ -34,7 +35,8 @@ them. BibTeX entries for these products (and for the methods of `model.md`) are 
 
 ## Layout
 
-    <root>/gibs/<layer>/<date>/<level>/<row>_<col>.jpg|png    GIBS tiles
+    <root>/gibs/<layer>/<date>/<level>/<row>_<col>.jpg|png    GIBS tiles (static layers: <date> "static";
+                                                                the water mask at level 8)
     <root>/gibs/colormaps/<name>.xml                           colormaps of the cloud retrievals
     <root>/clear/<layer>/<first>_<last>/                        clear-sky composite
     <root>/etopo/etopo2022-30s-surface.npy                      relief (decoded)
@@ -55,7 +57,7 @@ clear composite is ~14 GB.
     orbital-earth terrain  --data D:/earth
 
 `--what` selects the inputs
-(`viirs,bluemarble,cloudprops,sea-ice,sea-ice-conc,night-lights,clear-days,etopo,tle,winds,aerosol,nbar`),
+(`viirs,bluemarble,water-mask,cloudprops,sea-ice,sea-ice-conc,night-lights,clear-days,etopo,tle,winds,aerosol,nbar`),
 `--box` restricts the tiles to a region (lat_min lat_max lon_min lon_max), and `--clear-span`
 sets the days of the composite (default: the calendar month of the date). `--at UTC` adds, with
 `viirs`, the strip of the next or the previous day that a render at that instant needs (below);
@@ -175,18 +177,21 @@ The clear surface they write is:
 - on land, the composite or the Blue Marble; with the date's MODIS NBAR downloaded, the NBAR
   with the composite's texture below 500 m, and in its gaps the composite scaled to it by a
   gain over ~50 km (`data.nbar.albedo`; the background Rb stays the composite's);
-- on water, a clear ocean shaded like the Blue Marble's shallow seas.
+- on water, a clear ocean shaded like the Blue Marble's shallow seas, plus, over a sea floor
+  shallower than 30–60 m, the day's coloured excess (reefs, banks; docs/model.md, Shallow
+  seas); on inland water its own colour (the day's where clear, else the composite's).
 
 With the clear surface they write each texel's shares of open water and of ice and snow
 (fractions.png in a global product, R and G in 1/255; `fractions`, two channels, in a tiled
-product's blocks): the water's, the Blue Marble's water mask at its own ~490 m averaged over
-the texel, times one less the sea ice's concentration, none on inland water drawn as land
-(water off the relief's ocean: `terrain` also writes etopo2022-30s-ocean.npy, the cells at or
+product's blocks): the water's, GIBS's water mask (~250 m; without it, the Blue Marble's
+own at ~490 m) averaged over the texel, times one less the sea ice's concentration; a texel
+is water where it is at least half. Inland water (off the relief's ocean: `terrain` also writes etopo2022-30s-ocean.npy, the cells at or
 below sea level joined to the world ocean or in another such region of more than 1e5 km² (the
 Caspian's basin alone), grown by one cell; the lakes below sea level, the Dead Sea and the Sea
 of Galilee, and the lakes whose bed ETOPO gives below sea level, as Superior or Baikal, are
 inland whole, where until 2026-12-19 only water above 1 m was; without that file the builders
-keep the earlier rule);
+keep the earlier rule) is water with its glint since 2026-12-20 (from 2026-12-19 drawn as
+land, `inland_water` "land");
 the ice's, the land ice's on the rest and the sea ice's concentration on the water. The
 renderer weights the glint by the first (docs/model.md, Coasts and lakes); a product without
 them falls back to the texel's colour.
