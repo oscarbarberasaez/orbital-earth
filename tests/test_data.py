@@ -574,6 +574,39 @@ def test_displacement_takes_each_cloud_back_to_its_own_pass(tmp_path):
     assert src_lon[1, 3] == 40.0 and src_lat[1, 3] == -1.0
 
 
+
+def test_the_product_moves_each_cloud_for_its_own_time_beside_a_seam(tmp_path, monkeypatch):
+    # a box of 40 x 20 deg at 50 N; the west half seen at 19:20, the east half 100 min earlier
+    # (the previous orbit's swath); a uniform 10 m/s eastward wind; the product for 19:31. Away
+    # from the seam each half moves 10 m/s for its own time: 6.6 km in the west (NW Ontario,
+    # 2026-08-05, where the moves smoothed over 600 km gave 21.6 km), 66.6 km in the east. Near
+    # the seam the time changes smoothly (no tear: the move is monotonic)
+    from orbital_earth.data import advect
+
+    pytest.importorskip("scipy")
+
+    _uniform_winds(tmp_path / "w.npz", u=10.0)
+    box = {"lat_min": 40.0, "lat_max": 60.0, "lon_min": -110.0, "lon_max": -70.0}
+    h, w = 200, 400  # 0.1 deg
+    np.save(tmp_path / "tops.npy", np.full((h, w), 3000.0, np.float32))
+    np.save(tmp_path / "thick.npy", np.full((h, w), 1000.0, np.float32))
+    cv2.imwrite(str(tmp_path / "own.png"), np.zeros((h, w, 3), np.uint8))
+    (tmp_path / "patch.json").write_text(json.dumps({"box_deg": box}))
+    t_west, t_east = 19 * 3600 + 20 * 60.0, 17 * 3600 + 40 * 60.0
+    monkeypatch.setattr(advect, "pass_times",
+                        lambda tle, day, lat, lon, strip=None: np.where(lon < -90.0, t_west,
+                                                                        t_east))  # fmt: skip
+    at = datetime.fromisoformat("2026-09-22T19:31:00+00:00")
+    advect.advect_product(tmp_path, tmp_path / "w.npz", at, None, "2026-09-22")
+    f = np.load(tmp_path / "advection.npz")
+    lat, lon = f["lat"], f["lon"]
+    i = int(np.argmin(np.abs(lat - 50.0)))
+    km = (lon - f["src_lon"][i]) * 111.2 * np.cos(np.radians(50.0))
+    west, east = lon < -96.0, lon > -84.0  # 430 km from the seam: ~3 sigma of 150 km
+    assert km[west] == pytest.approx(10 * 660 / 1000, rel=0.03)
+    assert km[east] == pytest.approx(10 * 6660 / 1000, rel=0.03)
+    assert np.all(np.diff(km) >= -0.01)  # from 6.6 to 66.6 km smoothly (float32 noise)
+
 def test_smooth_columns_keep_positive_thicknesses_and_ramp_a_jump_of_the_top():
     from orbital_earth.data.patch import smooth_columns
 

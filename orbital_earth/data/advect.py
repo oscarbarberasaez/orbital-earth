@@ -51,7 +51,7 @@ def pass_times(tle, day, lat, lon, strip=None):
 
 
 def displacement(winds, lat, lon, top, thick, t_obs, t_to, iterations=2, smooth_px=0.0,
-                 time_smooth_px=0.0, max_hours=None):  # fmt: skip
+                 time_smooth_px=0.0, max_hours=None, return_times=False):  # fmt: skip
     """Source (lat, lon) at the observation of the cloud found at (lat, lon) at `t_to` (s):
     traced back along the wind of the steering height (of the cloud tops `top`, `thick` given on
     the same grid), to the pass time of the source (iterated `iterations` times).
@@ -62,7 +62,8 @@ def displacement(winds, lat, lon, top, thick, t_obs, t_to, iterations=2, smooth_
     mismatch the mosaic already had there rather than cutting the clouds. `max_hours`: the
     clouds moved by at most that long (an observation further from `t_to` is moved as if
     made that long before or after it): moved for half a day a jet draws them into streaks
-    that no real cloud keeps, rather than nearer their true place."""
+    that no real cloud keeps, rather than nearer their true place. `return_times`: also the
+    time (s) each source was traced back to (`t_to` where none was observed)."""
     z_s = steering_height(top, thick)
     dlon = float(lon[0, 1] - lon[0, 0]) if lon.shape[1] > 1 else 360.0
     whole = abs(dlon * lon.shape[1] - 360.0) < 1e-6 * 360.0  # a global grid wraps in longitude
@@ -106,7 +107,8 @@ def displacement(winds, lat, lon, top, thick, t_obs, t_to, iterations=2, smooth_
         t_new = t_obs[i, j]
         t_src = np.where(np.isfinite(t_new), t_new, t_src)
     stay = ~known
-    return np.where(stay, lat, src_lat), np.where(stay, lon, src_lon)
+    out = np.where(stay, lat, src_lat), np.where(stay, lon, src_lon)
+    return (*out, np.where(stay, t_to, t_src)) if return_times else out
 
 
 def _warp(image, src_row, src_col, wrap):
@@ -117,7 +119,7 @@ def _warp(image, src_row, src_col, wrap):
 
 
 def advect_product(folder, winds_path, at, tle, day, strip=None, coarse=2, smooth_km=100.0,
-                   wind_smooth_deg=2.0, time_smooth_km=0.0, move_smooth_km=600.0,
+                   wind_smooth_deg=2.0, time_smooth_km=150.0, move_smooth_km=600.0,
                    max_hours=3.0):  # fmt: skip
     """Move the clouds of a product in `folder` (own.png and the cloud maps of `CLOUD_MAPS`
     that exist; its .json gives the box) to the instant `at` (UTC). The displacements are
@@ -125,7 +127,13 @@ def advect_product(folder, winds_path, at, tle, day, strip=None, coarse=2, smoot
     heights smoothed over `smooth_km` and the winds over `wind_smooth_deg`: a cloud system moves
     as one (per-texel heights tear the texture where low and high clouds lie side by side in a
     sheared wind, and the wind's own small-scale shear draws it into threads over hours), and
-    the pass times over `time_smooth_km` (see `displacement`).
+    the pass times over `time_smooth_km` (see `displacement`: two swaths seen ~100 min apart
+    meet at a straight edge, and a move that jumps there tore the clouds along it). The mean
+    velocity of the moves (move / time moved) is smoothed over `move_smooth_km` and each
+    texel moved by it for its own time: smoothing the moves themselves (until 2026-12-20)
+    mixed in those of the neighbouring swath, ~100 min away, up to ~2 x 600 km from a seam
+    (NW Ontario, 2026-08-05: 21.6 km in the 11 min since NOAA-21's pass instead of 7.0 km,
+    35 m/s where GFS gives ~10.5 m/s at the clouds' 2.2 km).
     Returns a summary for the product's metadata."""
     from .patch import srgb_decode, srgb_encode
 
@@ -149,21 +157,28 @@ def advect_product(folder, winds_path, at, tle, day, strip=None, coarse=2, smoot
     t_obs = pass_times(tle, day, lat_g, lon_g, strip)
     winds = Winds(winds_path, smooth_deg=wind_smooth_deg)
     smooth_px = smooth_km / (dlat * 111.2)
-    src_lat, src_lon = displacement(winds, lat_g, lon_g, tops_c, thick_c, t_obs, t_to,
-                                    smooth_px=smooth_px,
-                                    time_smooth_px=time_smooth_km / (dlat * 111.2),
-                                    max_hours=max_hours)  # fmt: skip
+    src_lat, src_lon, t_src = displacement(winds, lat_g, lon_g, tops_c, thick_c, t_obs, t_to,
+                                           smooth_px=smooth_px,
+                                           time_smooth_px=time_smooth_km / (dlat * 111.2),
+                                           max_hours=max_hours, return_times=True)  # fmt: skip
     wrap = abs(box["lon_max"] - box["lon_min"] - 360.0) < 1.0
     if move_smooth_km > 0:
-        # the moves themselves smoothed: the clouds go as wide sheets, without the tears of
-        # the swaths' different times nor the swirls of a jet's shear
+        # the moves' mean velocity smoothed: the clouds go as wide sheets, without the swirls
+        # of a jet's shear; each texel moved by it for its own time (t_to - t_src), weighted by
+        # the time moved: sum(move x sign) / sum(|time|), so a texel seen at t_to adds nothing
         from scipy.ndimage import gaussian_filter
 
         sigma = move_smooth_km / (dlat * 111.2)
         mode = ("nearest", "wrap" if wrap else "nearest")
-        d_lat = gaussian_filter(src_lat - lat_g, sigma, mode=mode)
-        d_lon = gaussian_filter((src_lon - lon_g + 180.0) % 360.0 - 180.0, sigma, mode=mode)
-        src_lat, src_lon = lat_g + d_lat, lon_g + d_lon
+        lag = t_to - t_src
+        sign = np.sign(lag)
+        weight = gaussian_filter(np.abs(lag), sigma, mode=mode)
+        d_lat = gaussian_filter((src_lat - lat_g) * sign, sigma, mode=mode)
+        d_lon = gaussian_filter(((src_lon - lon_g + 180.0) % 360.0 - 180.0) * sign, sigma,
+                                mode=mode)  # fmt: skip
+        per_s = 1.0 / np.maximum(weight, 1e-6)
+        src_lat = lat_g + d_lat * per_s * lag
+        src_lon = lon_g + d_lon * per_s * lag
     # the field itself, for the blocks of a tiled product (moved when a view assembles them)
     np.savez(folder / "advection.npz", lat=lat.astype(np.float32), lon=lon.astype(np.float32),
              src_lat=src_lat.astype(np.float32), src_lon=src_lon.astype(np.float32),

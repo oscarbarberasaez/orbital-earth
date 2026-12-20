@@ -385,7 +385,15 @@ geopotential heights), iterated so that each cloud is traced back to its own pas
 (`data.advect`, `data.winds`). A cloud system moves as one: the steering heights are smoothed
 over 100 km and the winds over 2° (with each texel's own height the texture tore where low and
 high clouds lie side by side, and over hours the wind's small-scale shear drew it into threads,
-which real clouds outlive by regenerating). The clear surface does not move. The tiled
+which real clouds outlive by regenerating). Each cloud moves for its own time: the velocity
+of the moves (move / time moved) is smoothed over 600 km and each texel moved by it for its
+own pass's time, the pass times themselves smoothed over 150 km. Until 2026-12-20 the moves
+were smoothed instead, and near a seam between swaths seen ~100 min apart they mixed in the
+other swath's: north of Lake Superior at 19:31 UTC on 2026-08-05 (NOAA-21 there at 19:21,
+the swath east of the seam at ~17:40) the clouds moved 21.6 km in 11 minutes (~33 m/s)
+against the 7.0 km the GFS wind of their steering height, 10.4 m/s, gives (and the
+validation below, which compares the raw trajectories, never saw that smoothing).
+The clear surface does not move. The tiled
 product's clouds are moved by whole texels (`cloud_advection` "nearest", the default): each
 texel reads one source texel, its place off by at most half a texel (~250 m at level 7). Read
 bilinearly at the wind's fractional shift ("bilinear", earlier) each texel averaged up to four,
