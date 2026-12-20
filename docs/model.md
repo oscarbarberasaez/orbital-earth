@@ -381,6 +381,15 @@ the cover went from 2.2 % to 3.6 % against the photograph's 1.0 % and the gap fr
 than the 490 m texel, and with their reflectance kept more texels pass the threshold. The new test also
 takes for cloud late snow on peaks and the edges of salt flats when they differ from the
 month's composite (Salar de Uyuni's shore, the Andes): the old test did too, a little less.
+Over the Sahel at 2026-09-22 a smooth beige excess (a dust veil) passes too: 33 % of the clear
+land away from the retrieval's clouds gets an own reflectance above 0.03. Tried and left out
+(2026-12-20): weighting the excess down where GEOS-FP's dust optical depth at 550 nm is above
+0.15–0.3 and the excess is smooth and coloured, or raising the grey offset's cap with the
+dust's optical depth. The acceptance was fixed beforehand: the Sahel's false positives halved,
+and the clouds with a retrieved optical thickness losing at most 2 % of their reflectance there
+and over Chott el Djerid, the Levant and the Ganges. The best weighting left 0.47 of the false
+positives but took 5.8 % off the clouds (the dust lies under and between them too), the raised
+cap 0.38–0.41 for 25–28 %; with the clouds' loss at most 2 % no variant did better than 0.59.
 From it come:
 
 - the coverage: a smooth step of *r* over 0.03–0.08;
