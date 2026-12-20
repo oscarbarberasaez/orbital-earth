@@ -585,6 +585,17 @@ what lies below it and dims the sunlight on the ground.
   retrieval's thin high clouds and the visible cirrus texels); an optional halo stays a smooth
   sheet. The edges fray along the streaks only where the streaks' direction is coherent;
   elsewhere a thin veil fades smoothly.
+- The retrieval's high clouds without an optical thickness get τ = 0.4 (`thin_tau` of
+  `data.patch.veil_optical_depth`), not measured. Over Huvadhu atoll (ISS075-E-39846 and
+  39849, 2026-08-17 08:58 UTC) 82 % of the high-cloud pixels of NOAA-20's retrieval (07:47,
+  70 min earlier) have none: a sheet of τ ≈ 0.34–0.40 (after the smoothing) over the
+  photographs' left third, where they show at most a faint haze. Seen obliquely it is a band
+  ~35 JPEG codes brighter than the sea beside it (the photographs: flat within ~5), its
+  fibres, aligned along the streaks over ~100 km, drawn in perspective as straight bright
+  lines fanning out like light shafts (without the veil: no band, no lines; without
+  shadows or the glint's forward share: unchanged). The veil's τ times 0.4 leaves ~5 codes.
+  Not changed: one scene; `thin_tau` would want a fit against a geostationary imager, as the
+  halo's.
 - Until 2026-12-19 the halo was 0.3 times twice the high clouds' share within a Gaussian of
   40 km (clipped to 1): a plateau of τ = 0.3 between and around high clouds, frayed by
   the fibres, 4–5 times GOES's excess: a whitish film with fibres over clear sea
@@ -952,7 +963,15 @@ below: `validation/iss_exposure.py` on globe-2026-09-22T1117-v11, a product buil
   bright; the photographs show none there. On the Dead Sea (facets tilted ~8° from the mirror
   direction) they show the glint in sharp patches, calm slicks dark and rough water ~3 times
   as bright as the land, where the uniform Cox–Munk sea gives the whole lake ~1.3–1.4 times
-  the land's brightness: about the mean, without the patches;
+  the land's brightness: about the mean, without the patches. With the lake drawn as water
+  (since 2026-12-20; ISS075-E-150533 to 150545, facets 2.5–8° from the mirror direction, GFS
+  wind 4.0 m/s there) the whole lake renders at 195–230 in the JPEG codes, the photographs'
+  rough patches 226–234 and their calm slicks 126–137: the product's colour of the lake is
+  clear deep water (0.004, 0.009, 0.032), no glint of the satellite's in it (the day saw the
+  lake dark, its own reflectance there under 0.03 on 95 % of it); the whiteness is the
+  renderer's glint on a sea of one roughness. Slicks need a surface smoother than the
+  renderer's limit at no wind (a slope variance of 0.003), which still glints within ~6° of
+  the mirror direction;
 - seen in the comparisons: the Saharan dust plume of that day is missing (the model's aerosol
   was then a background one; products built since 2026-12-18 with `--at` carry the day's
   optical depth, with the maritime optics) and its densest part was taken for a white cloud.
