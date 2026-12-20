@@ -482,7 +482,16 @@ class FastRenderer:
         p.colour = self.surface.ground
         p.has_clear = p.has_terrain = p.has_veil = p.has_fade = 0
         p.focus = self._array(torch.zeros(4, dtype=torch.float64, device=self.renderer.device))
+        self._no_subtexel(p)
         return p
+
+    def _no_subtexel(self, p, keep=None):
+        p.has_sub = 0
+        p.sub_scales = self.wp.vec3(1.0, 1.0, 1.0)
+        p.sub_seed = 0
+        p.sub_width = 1.0
+        p.sub_table = self._array(torch.zeros(2, dtype=torch.float32,
+                                              device=self.renderer.device), keep=keep)  # fmt: skip
 
     def release_patch(self):
         """Let go of the renderer's patch: its Patch, the tensors it points to and the last
@@ -537,6 +546,14 @@ class FastRenderer:
         p.clouds4 = self._array(clouds4, dtype=self.wp.vec4h, keep=keep)
         p.tau = self._array(patch.tau, keep=keep)
         p.top = self._array(patch.top, keep=keep)
+        if getattr(patch, "subtexel", None) is not None:  # cumulus smaller than the texel
+            scales, seed, width, table = patch.subtexel
+            p.has_sub = 1
+            p.sub_scales = self.wp.vec3(*scales)
+            p.sub_seed, p.sub_width = int(seed), float(width)
+            p.sub_table = self._array(table.float().contiguous(), keep=keep)
+        else:
+            self._no_subtexel(p, keep=keep)
         p.thick = self._array(patch.thick, keep=keep)
 
         class _T:

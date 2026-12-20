@@ -24,7 +24,7 @@ import torch
 import torch.nn.functional as F
 
 from ._core import EARTH_RADIUS as R0
-from ._core import LUMA, blur_edge, srgb_decode_table, texel_load, texel_store
+from ._core import LUMA, blur_edge, srgb_decode_table, texel_load, texel_store, value_noise
 from .globe import own_tau_colour
 
 
@@ -55,6 +55,9 @@ class Patch(NamedTuple):
     focus: torch.Tensor | None = None
     # the texels' shares of open water and of ice and snow, two (H, W) float16 maps, or ()
     fractions: tuple = ()
+    # cumulus smaller than the texel (subtexel_cumulus): (scales (m), seed, width, table), or
+    # None; `cover` is then each texel's cloudy share f
+    subtexel: tuple | None = None
 
 
 def _read_rgb(path):
@@ -103,6 +106,8 @@ def patch_from_arrays(arrays, meta, atm, g, texture_dtype=torch.float16, veil_wi
     cover = torch.empty((height, width), dtype=torch.float16, device=device)
     tau_map = torch.empty((height, width), dtype=torch.float16, device=device)
     r_own = torch.empty((height, width), dtype=torch.float16, device=device)
+    sub = atm.subtexel
+    share = torch.empty((height, width), dtype=torch.float16, device=device) if sub else None
     lat_max = math.radians(meta["box_deg"]["lat_max"])
     lat_step = math.radians(meta["deg_per_px"])
     c0, c1 = atm.patch_cover
@@ -116,10 +121,15 @@ def patch_from_arrays(arrays, meta, atm, g, texture_dtype=torch.float16, veil_wi
         n = r.shape[0]
         lat = lat_max - (torch.arange(r0, r0 + n, dtype=torch.float32, device=device)
                          + 0.5) * lat_step  # fmt: skip
-        tau, white = own_tau_colour(atm, r, g, lat[:, None, None], meta.get("day"))
-        colour[r0 : r0 + rows] = texel_store(torch.clamp(white * tint, max=1.0), texture_dtype)
         x = torch.clamp((lum[..., 0] - c0) / (c1 - c0), 0, 1)
-        cover[r0 : r0 + rows] = (x * x * (3 - 2 * x)).half()
+        c = x * x * (3 - 2 * x)
+        cover[r0 : r0 + rows] = c.half()
+        r_eff = r
+        if sub:  # a texel dimmer than a cumulus: that cumulus over a share of it
+            r_eff = torch.clamp(r, min=sub["r_c"])
+            share[r0 : r0 + rows] = (c * (r / r_eff)[..., 0]).half()
+        tau, white = own_tau_colour(atm, r_eff, g, lat[:, None, None], meta.get("day"))
+        colour[r0 : r0 + rows] = texel_store(torch.clamp(white * tint, max=1.0), texture_dtype)
         tau_map[r0 : r0 + rows] = tau[..., 0].half()
         r_own[r0 : r0 + rows] = r[..., 0].half()
     del pixels
@@ -200,8 +210,90 @@ def patch_from_arrays(arrays, meta, atm, g, texture_dtype=torch.float16, veil_wi
     terrain = (terrain_slopes(arrays["terrain"], meta, device)
                if atm.terrain_shading and "terrain" in arrays else None)  # fmt: skip
     box = [torch.tensor(x, dtype=torch.float64, device=device) for x in (lat0, lat1, lon0, span)]
+    subtexel = None
+    if sub:  # the clouds' coverage is each texel's cloudy share (the relief keeps the cover)
+        cover = share
+        subtexel = subtexel_params(sub, device)
     return Patch(*box, cover, tau_map, atlas, levels, top, clear, relief, terrain, veil_map,
-                 thick, fractions=fractions)  # fmt: skip
+                 thick, fractions=fractions, subtexel=subtexel)  # fmt: skip
+
+
+SUBTEXEL_OCTAVES = 3  # the cumulus' noise: cells of ell, ell / 2, ell / 4, weights 1, 1/2, 1/4
+SUBTEXEL_TABLE = 129  # the threshold's table: f = 0, 1/128, ..., 1
+
+
+def subtexel_noise(unit, scales, seed):
+    """The cumulus' noise in [-1, 1] at points of the ground (unit vectors (N, 3), float32):
+    value noise (_core.value_noise) of cells `scales` (m) on the sphere of radius R0, octave i
+    with seed + i and weight 1 / 2^i, normalised."""
+    points = unit * R0
+    n = torch.zeros(len(unit), dtype=unit.dtype, device=unit.device)
+    norm = 0.0
+    for i, scale in enumerate(scales):
+        n = n + value_noise(points, scale, seed + i) / 2**i
+        norm += 1 / 2**i
+    return n / norm
+
+
+def subtexel_table(scales, seed, width, n=SUBTEXEL_TABLE, samples=1 << 20):
+    """The thresholds t (n, float32, CPU) for cloudy shares f = 0, 1/(n-1), ..., 1: the
+    cover B = clamp((noise - t) / width + 1/2, 0, 1) has mean f over the ground (the noise's
+    distribution sampled on 2^20 points over 1000 x 1000 of its largest cells; bisection)."""
+    side = int(round(math.sqrt(samples)))
+    span = 1000.0 * max(scales) / R0  # rad
+    a = (torch.arange(side, dtype=torch.float64) + 0.5) / side * span
+    lat, lon = torch.meshgrid(0.3 + a, 0.7 + a, indexing="ij")
+    lat, lon = lat.reshape(-1), lon.reshape(-1)
+    unit = torch.stack([torch.cos(lat) * torch.cos(lon), torch.cos(lat) * torch.sin(lon),
+                        torch.sin(lat)], dim=1).float()  # fmt: skip
+    noise = subtexel_noise(unit, scales, seed).double()
+    f = torch.linspace(0.0, 1.0, n, dtype=torch.float64)
+    lo = torch.full((n,), -1.0 - width, dtype=torch.float64)  # mean 1 at t = lo
+    hi = torch.full((n,), 1.0 + width, dtype=torch.float64)  # mean 0 at t = hi
+    noise, _ = torch.sort(noise)
+    sums = torch.cat([torch.zeros(1, dtype=torch.float64), torch.cumsum(noise, 0)])
+    count = len(noise)
+
+    def mean_cover(t):  # mean of clamp((noise - t) / width + 1/2, 0, 1), from the sorted noise
+        a = torch.searchsorted(noise, t - width / 2)
+        b = torch.searchsorted(noise, t + width / 2)
+        ramp = (sums[b] - sums[a] - (b - a) * (t - width / 2)) / width
+        return ((count - b) + ramp) / count
+
+    for _ in range(50):
+        t = 0.5 * (lo + hi)
+        mean = mean_cover(t)
+        more = mean > f  # too much cover: raise the threshold
+        lo = torch.where(more, t, lo)
+        hi = torch.where(more, hi, t)
+    t = 0.5 * (lo + hi)
+    t[0], t[-1] = 1.0 + width, -1.0 - width
+    return t.float()
+
+
+_SUBTEXEL_TABLES = {}
+
+
+def subtexel_params(sub, device):
+    """Patch.subtexel from the atmosphere's `subtexel` options (atmosphere.py)."""
+    ell = sub["ell_m"]
+    scales = tuple(ell / 2**i for i in range(SUBTEXEL_OCTAVES))
+    key = (scales, sub["seed"], sub["width"])
+    if key not in _SUBTEXEL_TABLES:
+        _SUBTEXEL_TABLES[key] = subtexel_table(*key)
+    return scales, sub["seed"], sub["width"], _SUBTEXEL_TABLES[key].to(device)
+
+
+def subtexel_cover(f, unit, subtexel):
+    """The cloud's cover at ground points (unit vectors (N, 3)) of cloudy shares f (N): the
+    noise above the share's threshold (subtexel_table), a soft step of `width`."""
+    scales, seed, width, table = subtexel
+    n = subtexel_noise(unit, scales, seed)
+    x = torch.clamp(f, 0, 1) * (len(table) - 1)
+    i0 = torch.clamp(torch.floor(x).long(), max=len(table) - 2)
+    a = x - i0
+    t = table[i0] * (1 - a) + table[i0 + 1] * a
+    return torch.clamp((n - t) / width + 0.5, 0, 1)
 
 
 VEIL_Q = 8  # the cirrus veil's orientation grid: 1/8 of the texels

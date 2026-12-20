@@ -368,7 +368,14 @@ as before. The GIBS colour scale of the retrieval stops at 12 km: higher tops (t
 reach 15–17 km) are drawn at 12 km.
 
 - on the global layer, a fractal value noise frays its coverage below the 2.6 km texel;
-- inside a patch, the clouds are the data's (~490 m).
+- inside a patch, the clouds are the data's (~490 m); optionally (`subtexel_cumulus`, off by
+  default), cumulus smaller than the texel: a texel dimmer than a cumulus, r < r_c, is drawn
+  as cumulus of reflectance r_c (their optical depth and colour) over a share f = c r / r_c of
+  it (c the coverage), the cloud where a fractal value noise fixed on the ground (cells of
+  ell, ell/2, ell/4) exceeds the threshold whose mean cover over the ground is f (tabulated,
+  `patch.subtexel_table`), with a soft edge 0.08 of the noise wide. The texel's reflectance
+  c r is kept in the mean over the ground, not in each texel; the cover reaches the march, the
+  shadows and the ground's shade alike, in both backends; the relief keeps the texel's own.
 
 Each ray marches only below the highest cloud near its path (the tops max-filtered over
 ~±40 km, sampled at 33 points along it), not through the shell of the world's highest cloud, so

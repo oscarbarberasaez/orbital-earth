@@ -306,6 +306,12 @@ class Patch:
     fade: float
     feather: float
     focus: wp.array(dtype=wp.float64)  # (lat0, lat1, lon0, span), set per view
+    # cumulus smaller than the texel (patch.Patch.subtexel): cover is then the cloudy share
+    has_sub: int
+    sub_scales: wp.vec3  # the noise's three cells (m)
+    sub_seed: int
+    sub_width: float
+    sub_table: wp.array(dtype=wp.float32)  # thresholds for shares 0 .. 1
 
 
 # --- reads ------------------------------------------------------------------------------------
@@ -1495,6 +1501,30 @@ def value_noise(points: wp.vec3, scale_m: float, seed: int):
 
 
 @wp.func
+def subtexel_cover(pt: Patch, f: float, lat: float, lon: float):
+    """patch.subtexel_cover: the cumulus' cover at a ground point of cloudy share f (f
+    itself without them)."""
+    if pt.has_sub == 0 or f <= 0.0:
+        return f
+    cl_lat = wp.cos(lat)
+    points = wp.vec3(cl_lat * wp.cos(lon), cl_lat * wp.sin(lon), wp.sin(lat)) * R
+    n = float(0.0)
+    norm_w = float(0.0)
+    weight = float(1.0)
+    for i in range(3):
+        n = n + value_noise(points, pt.sub_scales[i], pt.sub_seed + i) * weight
+        norm_w = norm_w + weight
+        weight = weight * 0.5
+    n = n / norm_w
+    last = pt.sub_table.shape[0] - 1
+    x = wp.clamp(f, 0.0, 1.0) * float(last)
+    i0 = wp.min(int(wp.floor(x)), last - 1)
+    a = x - float(i0)
+    t = pt.sub_table[i0] * (1.0 - a) + pt.sub_table[i0 + 1] * a
+    return wp.clamp((n - t) / pt.sub_width + 0.5, 0.0, 1.0)
+
+
+@wp.func
 def patch_share(pt: Patch, lat: float, lon: float, footprint: float):
     """The patch's weight at a point seen with a ground footprint (0 without a patch) and the
     point's coordinates in the patch."""
@@ -1569,7 +1599,7 @@ def medium_at(cl: Clouds, pt: Patch, lat: float, lon: float, w: float, lat_p: fl
     h_p = float(0.0)
     if w != 0.0:
         c4 = grid_bilinear4(pt.clouds4, lat_p, lon_p)
-        s_p = c4[0]
+        s_p = subtexel_cover(pt, c4[0], lat, lon)
         tau_p = c4[1]
         top_p = c4[2] * cl.height_scale
         thick_p = c4[3] * cl.height_scale
@@ -1771,6 +1801,7 @@ def march_step(geo: Geo, l1: Light, l2: Light, two: int, cl: Clouds, pt: Patch, 
             hs_p = h + dsi * down / thick
             if (h < 0.0 and hs_p < 0.0) or (h > 1.0 and hs_p > 1.0) or s_cov <= 0.0:
                 return light1, light2, trans, has_entered, entered, acc1, acc2
+        s_cov = subtexel_cover(pt, s_cov, lat, lon)
     else:
         cover = grid_bilinear(cl.coverage, lat, lon)
         no_cover = cover * (1.0 + wp.max(cl.amplitude, 0.0)) < cl.edge * 0.9999
@@ -1787,6 +1818,7 @@ def march_step(geo: Geo, l1: Light, l2: Light, two: int, cl: Clouds, pt: Patch, 
             h_p = (z - (top_p - thick_p)) / thick_p
             if cl.skip_empty != 0 and no_cover and s_p <= 0.0:
                 return light1, light2, trans, has_entered, entered, acc1, acc2
+            s_p = subtexel_cover(pt, s_p, lat, lon)
         else:
             if cl.skip_empty != 0 and no_cover:
                 return light1, light2, trans, has_entered, entered, acc1, acc2

@@ -344,17 +344,22 @@ def test_the_pixels_left_out_and_filled_later_are_the_renders_to_the_bit(kind, d
 
 
 @pytest.mark.parametrize("device", WARP_DEVICES)
-def test_warp_matches_torch_through_a_tiled_patch(tmp_path, device):
+@pytest.mark.parametrize("subtexel", [False, True])
+def test_warp_matches_torch_through_a_tiled_patch(tmp_path, device, subtexel):
     # the exact tier through a patch whose tops step from 2 to 11 km: the shell's span below the
     # tops near each ray, as PyTorch takes it. A coarse bound of the patch's tops (its 8 x 8
     # max, dilated) once lifted the shell around each high top in the exact tier too: the
-    # march's steps longer there, ~1 % a pixel off PyTorch on the real tiled product
+    # march's steps longer there, ~1 % a pixel off PyTorch on the real tiled product. With the
+    # cumulus smaller than the texel, the same cumulus in both
     box = (9.0, 18.0, 9.0, 18.0)
     cam = Camera.over(11.0, -2.0, 420e3, 11.0, 12.0, 64, 40, 50.0)
     frames = []
     for backend, kwargs in (("torch", {}), ("warp", {"jitter": "exact"})):
         (tmp_path / backend).mkdir()
-        r = _with_tiles(_renderer(device, backend, **kwargs), _tiled_product(tmp_path / backend))
+        r = _renderer(device, backend, **kwargs)
+        if subtexel:
+            r.atmosphere.subtexel = {"ell_m": 6000.0, "r_c": 0.5, "width": 0.08, "seed": 7919}
+        r = _with_tiles(r, _tiled_product(tmp_path / backend))
         r._tiled_need = lambda view, camera: (10.0, 12.0, 10.0, 12.0)
         r.patch, r.tiled_box = r._assemble(box), box
         frames.append(r.render(cam, WHEN, sun=SUN, as_tensor=True).double().cpu())
@@ -363,6 +368,52 @@ def test_warp_matches_torch_through_a_tiled_patch(tmp_path, device):
     assert scale > 0
     assert float((a - b).abs().max()) < 2e-3 * scale
     assert float((a - b).abs().mean()) < 1e-4 * scale
+
+
+def test_the_subtexel_cumulus_keep_each_texels_cloud_in_the_mean():
+    # a texel of own luminance r and cover c becomes the cumulus' reflectance r_c over a share
+    # c r / r_c of it: the cloud's reflectance c r in the mean over the ground, the cumulus
+    # whole (cover 0 or 1) but on their edges, none where the texel has no cloud
+    from orbital_earth.patch import subtexel_cover, subtexel_params
+
+    sub = {"ell_m": 400.0, "r_c": 0.4, "width": 0.08, "seed": 7919}
+    params = subtexel_params(sub, "cpu")
+    g = torch.Generator().manual_seed(3)
+    lat = 0.7 + torch.rand(200000, generator=g, dtype=torch.float64) * 0.02
+    lon = -1.3 + torch.rand(200000, generator=g, dtype=torch.float64) * 0.02
+    unit = torch.stack([torch.cos(lat) * torch.cos(lon), torch.cos(lat) * torch.sin(lon),
+                        torch.sin(lat)], dim=1).float()  # fmt: skip
+    for share in (0.0, 0.02, 0.1, 0.25, 0.5, 0.8, 1.0):
+        cover = subtexel_cover(torch.full((len(unit),), share), unit, params)
+        assert abs(float(cover.mean()) - share) < 0.01, share
+        whole = float(((cover == 0) | (cover == 1)).float().mean())
+        assert whole > 0.85, (share, whole)
+    assert float(subtexel_cover(torch.zeros(len(unit)), unit, params).max()) == 0.0
+
+
+def test_the_patch_with_subtexel_cumulus_keeps_the_relief_and_dims_by_share():
+    # on loading, the coverage becomes the cloudy share (cover x r / r_c below r_c), the optical
+    # depth the cumulus' (that of r_c); a texel brighter than r_c keeps its own
+    from orbital_earth.patch import patch_from_arrays
+
+    atm = Atmosphere({"multiple_scattering": False}, "cpu")
+    own = np.zeros((4, 4, 3), np.uint8)
+    own[0] = 140  # ~0.26 linear
+    own[1] = 230  # ~0.79
+    meta = {"box_deg": {"lat_min": 0.0, "lat_max": 0.04, "lon_min": 0.0, "lon_max": 0.04},
+            "deg_per_px": 0.01, "day": "2026-09-22"}  # fmt: skip
+    plain = patch_from_arrays({"own": own}, meta, atm, 0.85)
+    atm.subtexel = {"ell_m": 400.0, "r_c": 0.5, "width": 0.08, "seed": 7919}
+    sub = patch_from_arrays({"own": own}, meta, atm, 0.85)
+    assert sub.subtexel is not None and plain.subtexel is None
+    r = ((140 / 255 + 0.055) / 1.055) ** 2.4
+    c0 = plain.cover[0].float()
+    assert torch.allclose(sub.cover[0].float(), c0 * r / 0.5, rtol=2e-3, atol=1e-3)
+    assert bool((sub.tau[0] > plain.tau[0]).all())
+    assert torch.equal(sub.cover[1], plain.cover[1]) and torch.equal(sub.tau[1], plain.tau[1])
+    assert not sub.cover[2:].any() and not plain.cover[2:].any()
+    for a, b in zip(sub.relief, plain.relief):
+        assert torch.equal(a, b)
 
 
 @pytest.mark.parametrize("device", DEVICES)

@@ -79,6 +79,7 @@ from ._core import (
     value_noise,
 )
 from .globe import ground_albedo
+from .patch import subtexel_cover
 
 CLOUD_SKY_ALBEDO = 0.8  # a thick cloud reflecting the diffuse skylight
 MU_MIN = 0.02  # Sun cosine floor of the normalisation and the shadows (grazing light)
@@ -219,6 +220,8 @@ def _medium(fixed, z, coverage, top_map, tau_map, height_scale, thickness, ampli
         inside, lat_p, lon_p = patch_coords(lat, lon, patch)
         w = patch_weight(inside, lat, lon, footprint, patch)
         s_p = grid_bilinear(patch.cover, lat_p, lon_p).float()
+        if patch.subtexel is not None:  # cumulus smaller than the texel, fixed on the ground
+            s_p = subtexel_cover(s_p, unit, patch.subtexel)
         tau_p = grid_bilinear(patch.tau, lat_p, lon_p).float()
         thick_p = grid_bilinear(patch.thick, lat_p, lon_p).float() * height_scale
         top_p = grid_bilinear(patch.top, lat_p, lon_p).float() * height_scale
