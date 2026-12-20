@@ -75,7 +75,7 @@ def build_globe(inputs, output, tile_px=96, merge=True, at=None, advect=True, **
                        cloud_props_date=inputs.day, tle=tle, merge_tiles=merge_tiles,
                        merge_tles=merge_tles, day=inputs.day, extras=False, tile_px=tile_px,
                        sea_ice_tiles=inputs.sea_ice, sea_ice_conc=inputs.sea_ice_conc,
-                       strip=strip, nbar=inputs.nbar,
+                       strip=strip, nbar=inputs.nbar, water_tiles=inputs.water_mask,
                        **options)  # fmt: skip
     for name in ("surface.png", "fractions.png", "own.png", "tops.npy", "thick.npy", "fits.npz"):
         if (work / name).exists():

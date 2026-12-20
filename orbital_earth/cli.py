@@ -194,7 +194,8 @@ def cmd_patch(a):
                        cloud_props=inputs.cloud_props, cloud_props_date=inputs.day, tle=tle,
                        merge_tiles=merge_tiles, merge_tles=merge_tles, day=inputs.day,
                        tile_px=a.tile_px, sea_ice_tiles=inputs.sea_ice,
-                       sea_ice_conc=inputs.sea_ice_conc, nbar=inputs.nbar)  # fmt: skip
+                       sea_ice_conc=inputs.sea_ice_conc, nbar=inputs.nbar,
+                       water_tiles=inputs.water_mask)  # fmt: skip
     print(json.dumps({k: meta[k] for k in ("box_deg", "shape", "deg_per_px")}))
 
 

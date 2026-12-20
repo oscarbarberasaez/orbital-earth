@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 from datetime import datetime
 from pathlib import Path
 
@@ -801,3 +802,150 @@ def test_geosfp_serves_the_fields_the_download_needs():
     cont, rest = A.served_species(das)
     first, step, count = A.time_axis(das)
     assert cont and rest and count > 0 and step.total_seconds() == 10800
+
+
+def _water_mask_tiles(folder, water, row=4, col=84):
+    # GIBS's water mask (level 8, PNG with a palette: 1 water (168, 248, 255), 0 black) over
+    # the level-7 tile (row, col) from a bool (1024, 1024)
+    folder.mkdir(parents=True, exist_ok=True)
+    for a in range(2):
+        for b in range(2):
+            image = Image.fromarray(water[512 * a:512 * (a + 1), 512 * b:512 * (b + 1)]
+                                    .astype(np.uint8), "P")  # fmt: skip
+            image.putpalette([0, 0, 0, 168, 248, 255] + [0, 0, 0] * 254)
+            image.save(folder / f"{2 * row + a}_{2 * col + b}.png")
+
+
+def test_the_water_fraction_reads_gibs_water_mask_else_the_blue_marble(tmp_path):
+    # the Blue Marble draws all land; GIBS's mask (level 8, ~250 m) a small lake of 20 x 20 of
+    # its pixels (10 x 10 of the Blue Marble's) and the western quarter as sea. Without one of
+    # the mask's tiles the Blue Marble's colour (no water) for that tile
+    cv2.imwrite(str(tmp_path / "4_84.jpg"), np.full((512, 512, 3), (110, 150, 190), np.uint8))
+    water = np.zeros((1024, 1024), bool)
+    water[:, :256] = True
+    water[600:620, 700:720] = True
+    _water_mask_tiles(tmp_path / "mask" / "8", water)
+    frac = water_fraction(tmp_path, [4], [84], 512, tmp_path / "mask" / "8")
+    assert np.all(frac[:, :128] == 1.0) and frac[:, 130:].sum() == pytest.approx(100, abs=1)
+    assert frac[300:310, 350:360].min() == 1.0
+    assert water_fraction(tmp_path, [4], [84], 512).max() == 0.0  # the Blue Marble's colour
+    (tmp_path / "mask" / "8" / "9_169.png").unlink()
+    assert water_fraction(tmp_path, [4], [84], 512, tmp_path / "mask" / "8").max() == 0.0
+
+
+def _lake_and_reef_tile(tmp_path, depth_west, ocean, lake=None, day_patches=()):
+    # one polar tile (level 7, row 4: 81-78.75 N, columns 9 to 11.25 E) with a relief of 1/8
+    # degree (`depth_west`: the sea floor (m, negative) west of 10.5 E, -500 m east of it;
+    # `ocean`: whether it is open to the ocean); `lake` a bool (512, 512) of GIBS's water;
+    # `day_patches`: (rows, columns, reflectance) painted on the day
+    from orbital_earth.data.terrain import OCEAN_FILE
+
+    day, bm = tmp_path / "day" / "2026-09-22" / "7", tmp_path / "bm"
+    day.mkdir(parents=True, exist_ok=True)
+    bm.mkdir(exist_ok=True)
+
+    def coded(reflectance):
+        return np.interp(np.asarray(reflectance) / 1.1 * 255, STRETCH_IN, STRETCH_OUT).round()
+
+    gain, offset = np.array([0.595, 0.579, 0.584]), np.array([0.056, 0.065, 0.071])
+    land_bm = np.array([60, 80, 40])  # a dark forest
+    land_day = gain * srgb_decode(land_bm / 255.0) + offset
+    deep_day = np.array([0.013, 0.026, 0.044])
+    clear = np.empty((512, 512, 3), np.uint8)
+    total = np.empty((512, 512, 3))
+    if lake is None:  # sea, and a strip of land at the eastern edge (the land's mapping)
+        clear[:], total[:] = (10, 20, 50), deep_day
+        clear[:, 470:], total[:, 470:] = land_bm, land_day
+        water = np.ones((512, 512), bool)
+        water[:, 470:] = False
+    else:  # all land in the Blue Marble, a lake in GIBS's mask
+        clear[:], total[:] = land_bm, land_day
+        water = lake
+    for rows, cols, value in day_patches:
+        total[rows, cols] = value
+    for folder, image in ((day, coded(total).astype(np.uint8)), (bm, clear)):
+        cv2.imwrite(str(folder / "4_84.png"), image[..., ::-1])
+        (folder / "4_84.png").replace(folder / "4_84.jpg")
+    _water_mask_tiles(tmp_path / "mask" / "8", cv2.resize(water.astype(np.uint8), (1024, 1024),
+                                                          interpolation=cv2.INTER_NEAREST) > 0)
+    z = np.full((1440, 2880), -500, np.int16)
+    z[:, 1512:1524] = depth_west  # 9 to 10.5 E
+    if lake is not None:
+        z[:] = 300
+    np.save(tmp_path / "relief.npy", z)
+    np.save(tmp_path / OCEAN_FILE, np.full(z.shape, 1 if ocean else 0, np.uint8))
+    lin = srgb_decode(np.arange(256) / 255.0)[:, None]
+    return day, bm, {"tile_px": 512, "terrain": tmp_path / "relief.npy",
+                     "water_tiles": tmp_path / "mask" / "8"}, land_day, lin, gain, offset
+
+
+def _read(out):
+    own = srgb_decode(cv2.imread(str(out / "own.png"))[..., ::-1] / 255.0)
+    surface = srgb_decode(cv2.imread(str(out / "surface.png"))[..., ::-1] / 255.0)
+    fractions = cv2.imread(str(out / "fractions.png"))[..., ::-1] / 255.0
+    return own, surface, fractions
+
+
+def test_a_lake_off_the_ocean_is_water_with_its_glint_and_the_days_colour(tmp_path):
+    # a round lake of greenish water (the Dead Sea, a boreal lake) in a forest the Blue Marble
+    # draws whole (it misses the lake); GIBS's water mask has it. A cloud over its eastern
+    # part. As water (the default): its share of open water (the renderer's glint), its colour
+    # the day's where clear, the deep ocean's under the cloud, which stays cloud; its relief
+    # not flattened to 0 m. As land (the earlier rule): no glint
+    from orbital_earth.data.patch import build_patch
+
+    yy, xx = np.mgrid[:512, :512]
+    lake = (yy - 256) ** 2 + (xx - 256) ** 2 < 120**2
+    lake_rgb = np.array([0.03, 0.06, 0.05])
+    cloud = lake & (xx > 330)
+    day, bm, kw, land_day, lin, gain, offset = _lake_and_reef_tile(
+        tmp_path, 0, False, lake, [(lake, slice(None), lake_rgb), (cloud, slice(None), 0.5)])
+    box = [79.0, 80.5, 9.5, 11.0]
+    meta = build_patch(day, box, tmp_path / "water", bm, **kw)
+    own, surface, fractions = _read(tmp_path / "water")
+    clear_lake = lake & (xx < 300) & ((yy - 256) ** 2 + (xx - 256) ** 2 < 100**2)
+    assert fractions[..., 0][clear_lake].min() > 0.99 and fractions[..., 0][~lake].max() == 0
+    assert np.allclose(np.median(surface[clear_lake], axis=0), lake_rgb, atol=0.006)
+    assert own[clear_lake].max() < 0.01
+    assert own[cloud & (xx > 345)].min() > 0.4  # the cloud over the lake stays cloud
+    assert meta["inland_water_fraction"] == pytest.approx(lake.mean(), abs=0.01)
+    relief = np.load(tmp_path / "water" / "terrain.npy").astype(np.float32)
+    assert relief[lake].min() > 250  # the lake at the relief's level, not at 0 m
+    # the earlier rule (with the month's composite, here the day itself): drawn as land
+    comp = tmp_path / "comp"
+    comp.mkdir()
+    shutil.copy(day / "4_84.jpg", comp / "4_84.jpg")
+    cv2.imwrite(str(comp / "4_84.days.png"), np.full((512, 512), 10, np.uint8))
+    build_patch(day, box, tmp_path / "land", bm, inland_water="land", clear_composite=comp, **kw)
+    _, _, fractions = _read(tmp_path / "land")
+    assert fractions[..., 0][clear_lake].max() == 0  # no glint
+
+
+def test_a_coloured_excess_over_a_shallow_sea_floor_is_its_bottom_not_cloud(tmp_path):
+    # a deep ocean, a reef's turquoise (0.04, 0.09, 0.08) on a strip of rows, over a sea floor
+    # 10 m deep west of 10.5 E and 500 m deep east of it (then land); a grey cloud on a
+    # third strip over the shallow floor. Over the shallow floor the turquoise is surface
+    # (its excess over the deep sea added to the deep ocean's surface, no cloud); the grey stays cloud; over the deep floor the turquoise
+    # stays as before (cloud: a coloured haze of dust over the deep sea)
+    from orbital_earth.data.patch import build_patch
+
+    reef = np.array([0.04, 0.09, 0.08])
+    rows_reef, rows_cloud = slice(100, 116), slice(300, 316)
+    day, bm, kw, *_ = _lake_and_reef_tile(
+        tmp_path, -10, True, None, [(rows_reef, slice(None), reef),
+                                    (rows_cloud, slice(0, 300), 0.4)])
+    box = [79.0, 80.5, 9.5, 11.0]
+    meta = build_patch(day, box, tmp_path / "out", bm, **kw)
+    own, surface, _ = _read(tmp_path / "out")
+    shallow_cols, deep_cols = slice(20, 300), slice(380, 450)
+    on_reef = (slice(103, 113), shallow_cols)
+    assert own[on_reef].max() < 0.01
+    # the deep ocean's surface plus the reef's excess over the deep sea on the day
+    expected = np.array([0.002, 0.007, 0.022]) + reef - [0.013, 0.026, 0.044]
+    assert np.allclose(np.median(surface[on_reef].reshape(-1, 3), axis=0), expected, atol=0.004)
+    assert own[103:113, deep_cols].mean() > 0.02  # deep: unchanged, the excess is own
+    assert own[303:313, 20:280].min() > 0.3  # the grey cloud over the shallows
+    assert 0.0 < meta["shallow_sea_fraction"] < 0.05
+    meta = build_patch(day, box, tmp_path / "off", bm, shallow_depth=None, **kw)
+    own, _, _ = _read(tmp_path / "off")
+    assert own[on_reef].mean() > 0.02  # the earlier rule: the reef taken for cloud

@@ -85,6 +85,15 @@ DEFAULTS = {
     # offset the Arabian sand comes to ~(0.46, 0.32, 0.21), as measured surface reflectances
     "land_gain": (0.595, 0.579, 0.584), "land_offset": (0.056, 0.065, 0.071),
     "composite_min_days": 3, "lake_dark": 0.0, "composite_feather": 4.0, "tile_px": 512,
+    # inland water (off the relief's ocean): "water" (its glint; its colour the day's where the
+    # day sees it clear, `lake_clear` the own reflectance that counts as cloud, else the
+    # clear composite's, else the deep ocean's), or "land" (the rule until 2026-12-20: drawn
+    # as land with the composite's colour, no glint)
+    "inland_water": "water", "lake_clear": 0.02,
+    # shallow sea: the day's excess over the water's background is the bottom, not cloud, as
+    # far as it is coloured (its saturation over `shallow_chroma`) where the relief's sea
+    # floor is shallower than `shallow_depth` (m, full to the first, none from the second)
+    "shallow_chroma": (0.25, 0.45), "shallow_depth": (30.0, 60.0),
     "scale_blocks": True,
     # permanent ice: land the Blue Marble draws bright and grey (linear luminance, saturation;
     # its Antarctic ice is bluish, ~0.15) that the month's composite also sees bright and grey;
@@ -276,19 +285,50 @@ def assemble_days(folder, rows, cols, size=512):
     return days
 
 
-def water_fraction(folder, rows, cols, size=512):
+def read_water_tiles(folder, row, col, level=7):
+    """The water (bool, 512 k x 512 k, k = 2^(its level - `level`)) of GIBS's water mask
+    (`gibs.WATER_MASK`, PNG with a palette: water drawn (168, 248, 255), the rest black) over
+    the level-`level` tile (row, col): its k x k tiles of its own level (the folder's name),
+    or None when one of them is missing."""
+    folder = Path(folder)
+    k = 2 ** (int(folder.name) - level)
+    if k < 1:
+        raise ValueError(f"the water mask's level {folder.name} is coarser than {level}")
+    out = None
+    for a in range(k):
+        for b in range(k):
+            path = folder / f"{k * row + a}_{k * col + b}.png"
+            tile = cv2.imread(str(path), cv2.IMREAD_COLOR) if path.exists() else None
+            if tile is None:
+                return None
+            if out is None:
+                out = np.zeros((k * tile.shape[0], k * tile.shape[1]), bool)
+            n, m = tile.shape[:2]
+            out[a * n:(a + 1) * n, b * m:(b + 1) * m] = tile[..., 1] > 128
+    return out
+
+
+def water_fraction(folder, rows, cols, size=512, mask_tiles=None):
     """The area fraction of water (float32 (H, W), 0 to 1) of each pixel at `size` pixels a
-    tile: the water mask (`water_mask`) of the Blue Marble's own tiles (512 pixels, ~490 m at
-    level 7), averaged over each pixel's area; 0 where a tile is missing. A coarse product's
-    coasts and lakes are partly water, not a binary class read from its blurred colour."""
+    tile: a water mask averaged over each pixel's area; 0 where a tile is missing. The mask is
+    GIBS's water mask (`mask_tiles`: its folder of one level, 7 or finer; MODIS and SRTM at
+    ~250 m) where downloaded, else that of the Blue Marble's colour (`water_mask` of its own
+    tiles in `folder`, 512 pixels, ~490 m at level 7), which misses many lakes. A coarse
+    product's coasts and lakes are partly water, not a binary class read from its blurred
+    colour."""
     out = np.zeros((len(rows) * size, len(cols) * size), np.float32)
 
     def read(i, j):
-        path = Path(folder) / f"{rows[i]}_{cols[j]}.jpg"
-        tile = cv2.imread(str(path), cv2.IMREAD_COLOR) if path.exists() else None
-        if tile is None:
-            return None
-        mask = water_mask(tile[..., ::-1]).astype(np.float32)
+        mask = None
+        if mask_tiles is not None:
+            mask = read_water_tiles(mask_tiles, rows[i], cols[j])
+        if mask is None:
+            path = Path(folder) / f"{rows[i]}_{cols[j]}.jpg"
+            tile = cv2.imread(str(path), cv2.IMREAD_COLOR) if path.exists() else None
+            if tile is None:
+                return None
+            mask = water_mask(tile[..., ::-1])
+        mask = mask.astype(np.float32)
         if mask.shape[0] == size and mask.shape[1] == size:
             return mask
         return cv2.resize(mask, (size, size), interpolation=cv2.INTER_AREA)
@@ -341,9 +381,10 @@ def clear_mapping(clear, total, mask, keep=60.0, rounds=5, samples=2_000_000):
     return table, fits
 
 
-def terrain_patch(path, lat_max, lon_min, height, width, deg):
-    """Elevation (m, sea and below at 0) of a global grid (`terrain.prepare`) on the patch grid
-    (rows from lat_max down, columns from lon_min east, `deg` per pixel), bilinear."""
+def terrain_patch(path, lat_max, lon_min, height, width, deg, floor=0.0):
+    """Elevation (m, sea and below at `floor`; None: the sea floor's depth too) of a global
+    grid (`terrain.prepare`) on the patch grid (rows from lat_max down, columns from lon_min
+    east, `deg` per pixel), bilinear."""
     grid = np.load(path, mmap_mode="r")
     rows_total, cols_total = grid.shape
     d = 360.0 / cols_total
@@ -358,7 +399,7 @@ def terrain_patch(path, lat_max, lon_min, height, width, deg):
         # in blocks of columns, each with its own window of the grid
         step = max(1, int(width * (limit / 2) / (j1 - j0)))
         return np.concatenate([terrain_patch(path, lat_max, lon_min + c0 * deg, height,
-                                             min(step, width - c0), deg)
+                                             min(step, width - c0), deg, floor)
                                for c0 in range(0, width, step)], axis=1)  # fmt: skip
     sub = np.asarray(grid[i0:i1][:, np.arange(j0, j1) % cols_total], np.float32)
     rows = ((90.0 - lat_max) + (np.arange(height) + 0.5) * deg) / d - i0 - 0.5
@@ -367,7 +408,7 @@ def terrain_patch(path, lat_max, lon_min, height, width, deg):
     map_y = np.broadcast_to(rows[:, None].astype(np.float32), (height, width))
     out = cv2.remap(sub, np.ascontiguousarray(map_x), np.ascontiguousarray(map_y),
                     cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)  # fmt: skip
-    return np.maximum(out, 0.0)
+    return out if floor is None else np.maximum(out, floor)
 
 
 def inland_water(terrain, lat_max, lon_min, height, width, deg):
@@ -733,7 +774,7 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
                 cloud_props=None, cloud_props_date=None, tle=None, merge_tiles=(),
                 sea_ice_tiles=None, sea_ice_conc=None,
                 merge_tles=(), strip=None, day=None, extras=True, fits=None, nbar=None,
-                **options):  # fmt: skip
+                water_tiles=None, **options):  # fmt: skip
     """Build a patch over `box` (lat_min, lat_max, lon_min, lon_max) from the day's tiles in
     `tiles_dir` (<layer>/<date>/<level>) into `output`; `clear_tiles`: the Blue Marble tiles
     (same grid); the other inputs optional (see the module docstring). `strip`: (tiles of
@@ -746,11 +787,15 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
     blocks of a tiled product then agree at their edges. Every build writes its own fits.npz.
     `nbar`: the MODIS NBAR of the day (data.nbar; a folder of one size, or {size: folder} of
     those downloaded, the one that suits the texel used): the land's surface is then its
-    reflectance, with the composite's texture (data.nbar.albedo). Returns the patch.json dict."""
+    reflectance, with the composite's texture (data.nbar.albedo). `water_tiles`: GIBS's water
+    mask (data.gibs.WATER_MASK, a folder of one level): the water's class and shares from it
+    instead of the Blue Marble's colour. Returns the patch.json dict."""
     o = {**DEFAULTS, **options}
     unknown = set(options) - set(DEFAULTS)
     if unknown:
         raise TypeError(f"unknown options {sorted(unknown)}")
+    if o["inland_water"] not in ("water", "land"):
+        raise ValueError(f"inland_water: 'water' or 'land', not {o['inland_water']!r}")
     tiles_dir, output = Path(tiles_dir), Path(output)
     level = int(tiles_dir.name)
     day = datetime.fromisoformat(day or tiles_dir.parent.name)
@@ -856,6 +901,7 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
     # under a whole deck the blocks' low percentile is the cloud itself: outside the glint the
     # clear background over water is at most a hazy ocean
     gw = glint[..., None]
+    lake_background = background  # a lake's: no satellite glint over the land around it
     background = (gw * np.maximum(background, large)
                   + (1 - gw) * np.minimum(background, o["ocean_background_max"]))  # fmt: skip
     del large, gw
@@ -865,9 +911,16 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
     # mapped onto this day's reflectance, is the clear background pixel by pixel; its maximum
     # over 3 x 3 pixels keeps a misregistration of bright edges out of the clouds
     clear = assemble(clear_tiles, rows, cols, size, coding="srgb")
-    water = water_mask(clear)
+    # coasts and lakes, by area; water where it is at least half the texel (with GIBS's water
+    # mask; else the Blue Marble's colour)
+    water_area = water_fraction(clear_tiles, rows, cols, size, water_tiles)
+    water = water_area >= 0.5 if water_tiles is not None else water_mask(clear)
     land = ~water
-    water_area = water_fraction(clear_tiles, rows, cols, size)  # coasts and lakes, by area
+    # inland water stays water (its glint) with a colour of its own (below); "land": drawn
+    # as land, the earlier rule (below, with the composite)
+    inland = None
+    if terrain and o["inland_water"] == "water":
+        inland = water & inland_water(terrain, lat_max, lon_min, h, w, deg)
     # the mappings of the Blue Marble onto the day, on the pixels the day saw: where it saw
     # nothing (the polar night, a gap) the day is black, and the Blue Marble's ice white there
     # pulled the land's gain below zero
@@ -905,7 +958,7 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
         mix = mix[..., None]
         surface_land = mix * comp + (1 - mix) * surface_land
         del days, sat_c
-        if terrain:
+        if terrain and o["inland_water"] == "land":
             # inland water is drawn with the clear days' own colour, as land; the sea stays
             # water (its glint); `lake_dark` keeps lakes darker than it as water. Inland: not
             # the ocean of the relief (terrain.ocean_connected, the Caspian in it), so the lakes
@@ -917,7 +970,7 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
             water &= ~inland
             water_area[inland] = 0.0
             land = ~water
-            del inland
+            inland = None  # drawn as land: nothing more of its own
         composite_fraction = float(comp_ok[land][::7].mean()) if land.any() else 0.0
         del lum_c
     rb = cv2.dilate(surface_land, np.ones((3, 3), np.uint8))
@@ -952,6 +1005,15 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
     rb_water = np.stack([water_map[clear[..., c], c] - water_map[deep_code[c], c]
                          for c in range(3)], axis=-1)  # fmt: skip
     rb_water = background + cv2.dilate(np.maximum(rb_water, 0), np.ones((3, 3), np.uint8))
+    if inland is not None and inland.any():
+        # a lake's clear background: the composite's, else the low percentile around it, with
+        # no satellite glint taken from the land around it nor shallows from the Blue Marble
+        # (which may draw the lake as land); its clouds and glint are the excess over it
+        ref = lake_background[inland]
+        if comp is not None:
+            ref = mix[inland] * comp[inland] + (1 - mix[inland]) * ref
+        rb_water[inland] = ref
+        del ref
     sea_ice = np.zeros(water.shape, bool)
     if sea_ice_tiles is not None:
         # sea ice seen by the day's MODIS: surface, not cloud (the Blue Marble draws it as water)
@@ -995,9 +1057,32 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
     conc = np.maximum(conc, sea_ice.astype(np.float32))
     rb_water = conc[..., None] * ice_rgb + (1 - conc[..., None]) * rb_water
     own_water = np.clip((total - rb_water) / np.clip(1 - rb_water, 0.1, None), 0, 1)
+    # shallow sea: a coloured excess over the water's background is the bottom seen through
+    # it (reefs, banks), surface and not cloud; clouds are grey. Only over a shallow sea floor
+    # (a coloured haze of dust over the deep sea stays as it was)
+    shallow = shallow_rgb = None
+    if terrain and o["shallow_depth"]:
+        depth = -terrain_patch(terrain, lat_max, lon_min, h, w, deg, floor=None)
+        d0, d1 = o["shallow_depth"]
+        shallow = np.clip((d1 - depth) / (d1 - d0), 0, 1).astype(np.float32)
+        del depth
+        shallow *= water & (conc == 0)
+        if inland is not None:
+            shallow *= ~inland
+        excess = np.maximum(total - rb_water, 0.0)
+        c0, c1 = o["shallow_chroma"]
+        shallow *= np.clip((saturation(excess) - c0) / (c1 - c0), 0, 1)
+        own_water *= (1 - shallow)[..., None]
+        shallow_rgb = shallow[..., None] * excess
+        del excess
+    lake_day = None
+    if inland is not None and inland.any():
+        # the day's colour of a lake where its excess over that background is below
+        # `lake_clear`: a cloud or the satellite's glint over it (the renderer draws its own)
+        lake_day = np.clip(1 - luma(own_water[inland]) / o["lake_clear"], 0, 1)
     own = np.where(water[..., None], own_water, own)
     own = np.where(sea_ice[..., None], 0.0, own)  # MODIS saw it clear
-    del rb_water, own_water, background
+    del rb_water, own_water, background, lake_background
     # water surface: the Blue Marble's shading of shallow seas relative to its deep ocean (the
     # median of the water), in linear light, on a clear ocean's reflectance
     lin = srgb_decode(clear.astype(np.float32) / 255)
@@ -1010,6 +1095,24 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
     # brightest shallows grey
     surface_water *= np.minimum(1.0, 0.15 / np.maximum(surface_water.max(axis=-1,
                                                                          keepdims=True), 1e-6))
+    shallow_fraction = 0.0
+    if shallow_rgb is not None:
+        surface_water += shallow_rgb  # the bottom of the shallow sea, as the day saw it
+        shallow_fraction = float((shallow[::7, ::7] > 0.5).mean())
+        del shallow_rgb, shallow
+    inland_fraction = 0.0
+    if lake_day is not None:
+        # inland water: the day's colour where it saw it clear, else the clear composite's,
+        # else the deep ocean's (the Blue Marble's shading of the sea means nothing on a lake)
+        deep_rgb = np.asarray(o["ocean_reflectance"], np.float32)
+        lake = np.broadcast_to(deep_rgb, (int(inland.sum()), 3))
+        if comp is not None:
+            m = mix[inland]
+            lake = m * comp[inland] + (1 - m) * lake
+        lake = lake_day[:, None] * total[inland] + (1 - lake_day[:, None]) * lake
+        surface_water[inland] = lake
+        inland_fraction = float(inland[::7, ::7].mean())
+        del lake, lake_day
     bm_land = np.array(o["land_gain"], np.float32) * lin + np.array(o["land_offset"], np.float32)
     surface_land = bm_land if comp_ok is None else mix * comp + (1 - mix) * bm_land
     nbar_meta = None
@@ -1086,7 +1189,9 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
     del conc
     if terrain and extras:
         relief = terrain_patch(terrain, lat_max, lon_min, h, w, deg)
-        relief[water] = 0.0  # water stays flat
+        # the sea stays flat at 0 m; inland water keeps the relief's level (a lake at 0 m drew
+        # cliffs on its shores)
+        relief[water if inland is None else water & ~inland] = 0.0
         np.save(output / "terrain.npy", relief.astype(np.float16))
         del relief
     del clear
@@ -1176,6 +1281,8 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
         "clear_tiles": str(clear_tiles), "land_fraction": land_fraction,
         "water_area_fraction": water_area_fraction,
         "fractions": "fractions.png: R open water, G ice and snow (shares of the texel, x 255)",
+        "water_mask": str(water_tiles) if water_tiles is not None else "the Blue Marble's colour",
+        "inland_water_fraction": inland_fraction, "shallow_sea_fraction": shallow_fraction,
         "land_mapping_rgb": mapping[::16].tolist(), "land_fit_gain_offset": land_fit,
         "ice_fraction": ice_fraction, "ice_fit_gain_offset": ice_fit,
         "sea_ice": str(sea_ice_tiles) if sea_ice_tiles else None,
