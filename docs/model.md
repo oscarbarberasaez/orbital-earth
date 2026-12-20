@@ -376,6 +376,21 @@ reach 15–17 km) are drawn at 12 km.
   `patch.subtexel_table`), with a soft edge 0.08 of the noise wide. The texel's reflectance
   c r is kept in the mean over the ground, not in each texel; the cover reaches the march, the
   shadows and the ground's shade alike, in both backends; the relief keeps the texel's own.
+  With `dome` > 0 each cumulus is a dome on the texel's base: its thickness scales with
+  sqrt((n - t) / dome) (at least 0.1), so its edges are thin; without it the cover is a
+  column of the texel's full thickness, whose lit sides brightened the views at an angle
+  (render over the 4 km blocks of ISS075-E-150533 against the option off: 1.36 at ell
+  200 m without dome, 1.05 / 1.01 sea / land at ell 300 m with dome 0.5).
+  Measured on the ISS photographs (the power of the excess over the P10 background in
+  octave bands, mean |log10| of the render's to the photograph's over 0.5–8 km; product
+  globe v11 + tiles v5 of 2026-09-22): at ell 300 m, r_c 0.35, edge 0.08, dome 0.5,
+  ISS075-E-150533 went from 0.39 / 0.50 (sea, the windows of even / odd index) and
+  0.36 / 0.35 (land) to 0.25 / 0.55 and 0.20 / 0.31; on the sea of even index the bands of
+  0.25–0.5 / 0.5–1 / 1–2 km went from -1.53 / -0.86 / -0.14 (log10) to +0.38 / +0.21 / +0.07,
+  those of 2–8 km stay ~+0.3 too strong (the product's), and the median diameter of the
+  clouds (D50) from 2.24 km to 1.39 km against the photograph's 0.96 km. On ISS075-E-150524,
+  whose render already covers three times more than the photograph, nothing gains.
+  Provisional; off by default.
 
 Each ray marches only below the highest cloud near its path (the tops max-filtered over
 ~±40 km, sampled at 33 points along it), not through the shell of the world's highest cloud, so
