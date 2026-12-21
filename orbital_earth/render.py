@@ -124,7 +124,7 @@ def _warp_unavailable(device, backend="auto"):
     if device.type != "cuda" and not (device.type == "cpu" and backend == "warp"):
         return f"it needs a CUDA device, not {device}"
     if importlib.util.find_spec("warp") is None:
-        return "NVIDIA Warp is not installed (pip install orbital-earth[fast])"
+        return 'NVIDIA Warp is not installed (pip install -e ".[fast]")'
     return None
 
 
@@ -174,7 +174,7 @@ class EarthRenderer:
     `backend`: what computes `render` and `environment`. "torch" (default): PyTorch, on the
     CPU or a GPU, the validated reference. "warp": one NVIDIA Warp kernel per frame on a CUDA
     device (on the CPU, Warp's CPU backend: slow, for the tests; `orbital_earth.fast`,
-    `pip install orbital-earth[fast]`), ~7-18 x faster, equal to
+    `pip install -e ".[fast]"`), ~7-18 x faster, equal to
     "torch" up to rounding (relative p99 < 1e-3) with `jitter="exact"`; its first frame
     compiles the kernel (~15 s, then cached on disk). "auto": "warp" where it can run (Warp
     importable, a CUDA device, the renderer's settings supported), else "torch"; `backend`

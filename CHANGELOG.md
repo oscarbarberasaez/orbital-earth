@@ -86,7 +86,8 @@ coherently; and the engines' examples take presets.
 - `examples/benchmark.py` reports the median and the quartiles of 10 steady renders and the
   machine.
 - CI: the unit tests also on Windows, with the lowest versions the requirements allow, and the
-  warp backend's tests on Warp's CPU backend; a release workflow publishes on PyPI.
+  warp backend's tests on Warp's CPU backend; a release workflow checks that
+  the package builds.
 - A tiled product's `index.json` may name its global product relative to the tiles' folder
   (`../globe-2026-09-22`), so a copied product still finds it.
 

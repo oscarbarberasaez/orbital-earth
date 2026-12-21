@@ -1,6 +1,5 @@
-# On a published GitHub release: build the wheel and the sdist, check that the tag is the
-# package's version, and publish them on PyPI through trusted publishing (no token is stored:
-# PyPI trusts this workflow of this repository, in the environment "pypi").
+# On a published GitHub release: check that the tag is the package's version and that the wheel
+# and the sdist build and pass twine's check (kept as an artifact of the run; not published).
 name: Release
 on:
   release:
@@ -25,18 +24,3 @@ jobs:
         with:
           name: dist
           path: dist/
-  publish:
-    if: github.event_name == 'release'
-    needs: build
-    runs-on: ubuntu-latest
-    environment:
-      name: pypi
-      url: https://pypi.org/project/orbital-earth/
-    permissions:
-      id-token: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: dist
-          path: dist/
-      - uses: pypa/gh-action-pypi-publish@release/v1

@@ -9,7 +9,7 @@ solver and its settings (128 streams, δ-M with the Nakajima–Tanaka correction
 Mie code. MYSTIC is vector (polarised); I is compared.
 
 Claim (docs/model.md, "Angular reflectance"): median 0.17 %, 95th percentile 0.53 %, worst
-1.0 %. Needs `pip install orbital-earth[table]`; downloads ~90 kB; runs in seconds.
+1.0 %. Needs `pip install -e ".[table]"`; downloads ~90 kB; runs in seconds.
 
     python validation/clouds_iprt_a5.py
 """
