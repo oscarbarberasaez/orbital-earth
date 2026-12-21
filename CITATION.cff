@@ -12,8 +12,7 @@ authors:
     orcid: "https://orcid.org/0009-0003-0241-4063"
     affiliation: "University of Alicante"
 version: 2.0.0
-# TODO: set date-released ("YYYY-MM-DD", optional in CFF 1.2.0) to the day v2.0.0 is tagged;
-# 2.0.0 is unreleased (CHANGELOG.md).
+date-released: "2026-12-21"
 license: Apache-2.0
 repository-code: "https://github.com/oscarbarberasaez/orbital-earth"
 keywords:

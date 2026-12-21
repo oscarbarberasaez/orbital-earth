@@ -37,10 +37,10 @@ for its image):
 [Choosing a preset](docs/assets.md#choosing-a-preset) and
 [Fastest setup](docs/assets.md#fastest-setup-native-server-sharedmemory-and-pipelining).
 
-[![A whole low orbit in one minute](docs/images/orbit_poster.jpg)](docs/media/orbit_1min_1080p60.mp4)
+[![A whole low orbit in one minute](docs/images/orbit_poster.jpg)](https://github.com/oscarbarberasaez/orbital-earth/releases/download/v2.0.0/orbit_1min_1080p60.mp4)
 
 *A whole orbit at 420 km and 50° of inclination in one minute (1080p, 60 fps,
-[docs/media/orbit_1min_1080p60.mp4](docs/media/orbit_1min_1080p60.mp4)): the clouds of
+[orbit_1min_1080p60.mp4](https://github.com/oscarbarberasaez/orbital-earth/releases/download/v2.0.0/orbit_1min_1080p60.mp4), 38 MB, in the release v2.0.0): the clouds of
 2026-09-22 at the imagery's full ~490 m wherever the camera looks, the dusk, the night side
 lit by the Moon with its cities, the sunrise. Rendered with `examples/render_orbit.py`.*
 
@@ -123,7 +123,7 @@ To see a first image without downloading or building the data (no extra needed),
 global product of 2026-09-22 (~2.6 km, built by this version with
 `globe --at 2026-09-22T22:20:00Z`: the water fractions, the NBAR land and the day's aerosol)
 from the [release v2.0.0](https://github.com/oscarbarberasaez/orbital-earth/releases/tag/v2.0.0)
-(size and SHA-256: **TODO**, in docs/data.md):
+(302 MB; its SHA-256 is in docs/data.md):
 
     curl -LO https://github.com/oscarbarberasaez/orbital-earth/releases/download/v2.0.0/globe-2026-09-22.zip
     unzip globe-2026-09-22.zip

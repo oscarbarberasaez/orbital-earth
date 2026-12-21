@@ -4,7 +4,7 @@ All notable changes to orbital-earth. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [semantic versioning](https://semver.org/).
 
-## [2.0.0] - unreleased
+## [2.0.0] - 2026-12-21
 
 The images change: the clouds are shaded from a radiative-transfer table instead of the
 two-stream model; the camera's tone curve and exposure change (ACES on the luminance, no toe,
@@ -87,6 +87,8 @@ coherently; and the engines' examples take presets.
   machine.
 - CI: the unit tests also on Windows, with the lowest versions the requirements allow, and the
   warp backend's tests on Warp's CPU backend; a release workflow publishes on PyPI.
+- A tiled product's `index.json` may name its global product relative to the tiles' folder
+  (`../globe-2026-09-22`), so a copied product still finds it.
 
 ### Changed
 

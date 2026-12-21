@@ -108,8 +108,15 @@ The data of 2026-09-22 behind the figures of the docs:
 | global product (`globe --at 2026-09-22T22:20:00Z`, with aerosol.npy, the NBAR land, the water and ice fractions and the night lights on the Black Marble's grid; built 2026-12-21) | 11 | 320 MB | `SHA256SUMS` in the folder (its sha256 `76665d7fabf224cf9d139c669dd566c42eb8b9a34f9e6a97874496d66b37ecff`) |
 | global product at the ISS photographs' time (`globe --at 2026-09-22T11:17:00Z`; built 2026-12-20) | 11 | 318 MB | `SHA256SUMS` in the folder (its sha256 `aa12ba3d3f13a62754464041be49812a59e6df9e8d9803373949c50105e87698`) |
 | tiled product (from the global product of 22:20, with the water fractions and an optional cirrus halo, τ0 0.06 and 25 km, that renders ignore by default; built 2026-12-21) | 3 203 | 17.6 GB | `SHA256SUMS` in the folder (its sha256 `b7ab74fc8b8604fcc1da5cd3b23133a0780348f3034dfcc1a223dec679d1ce6c`) |
-| [release v2.0.0](https://github.com/oscarbarberasaez/orbital-earth/releases/tag/v2.0.0) `globe-2026-09-22.zip` (the global product of 22:20, built by this version) | 1 | **TODO** | sha256 **TODO** |
+| [release v2.0.0](https://github.com/oscarbarberasaez/orbital-earth/releases/tag/v2.0.0) `globe-2026-09-22.zip` (the global product of 22:20, built by this version) | 1 | 302 MB | sha256 `0a58b180059365767bed0441557f5aa21f4e2811311d976b113424755ca48335` |
+| [release v2.0.0](https://github.com/oscarbarberasaez/orbital-earth/releases/tag/v2.0.0) `globe-2026-09-22T1117.zip` (the global product of 11:17, for `validation/iss_exposure.py`) | 1 | 299 MB | sha256 `54e571625f37f4eea494e0919649e28a77bcb50e86096b052891a939ce2bc0fc` |
 | [release v1.0.0](https://github.com/oscarbarberasaez/orbital-earth/releases/tag/v1.0.0) `globe-2026-09-22.zip` | 1 | 282 MB | sha256 `fef87a456a0041fbe6442e6184124d09b04d6626b9d077c41acc34f663a44b2a` |
+
+The release's archives hold the two global products above with an `ATTRIBUTION.txt` and with
+the builder's folders in `globe.json` written as `<data>`, so their manifests differ from the
+folders' (sha256 `eb21fa534bf42253a5144da8de6bf4a57a2d9304f8a8259e10a7ccdc17cea50a` for 22:20
+and `44e48988f48178cbb71de3351657d4fa190c5404136782463f2426190d9bf552` for 11:17). The tiled
+product is not published: build it with `orbital-earth tiles` (below).
 
 The release v2.0.0's global product is the one to start from. The release v1.0.0's still
 renders with this version, but it has no water fractions, no NBAR land and no aerosol of the

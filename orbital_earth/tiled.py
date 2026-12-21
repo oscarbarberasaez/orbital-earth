@@ -155,7 +155,7 @@ class TiledLayer:
             if getattr(self, "_globe", None) is None:
                 import cv2
 
-                g = Path(self.index["globe"])
+                g = self.folder / Path(self.index["globe"]).expanduser()  # relative: to the tiles
                 maps = {"own": cv2.imread(str(g / "own.png"))[..., ::-1],
                         "surface": cv2.imread(str(g / "surface.png"))[..., ::-1]}  # fmt: skip
                 if (g / "fractions.png").exists():  # open water and ice (x 255)
