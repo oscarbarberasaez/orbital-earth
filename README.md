@@ -64,7 +64,8 @@ in the loop ([docs/media/engines_sunrise.mp4](docs/media/engines_sunrise.mp4); s
 
 ## How it works in one paragraph
 
-Each pixel's ray is traced against the WGS84 ellipsoid on the GPU (PyTorch).
+Each pixel's ray is traced against the WGS84 ellipsoid on the GPU (PyTorch, or one NVIDIA Warp
+kernel per frame).
 
 - The clear surface and the clouds come from equirectangular products built from NASA GIBS
   imagery of one day:
