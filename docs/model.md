@@ -529,9 +529,9 @@ at 10–20°. So f = 0.60 for both (`GLINT_FORWARD_SHARE`; 1 − f from 0.34 to 
 width): provisional, single scattering. Neither f = g (0.86: everything within ~45°) nor the
 delta-Eddington f = g² (0.75, ~25°) fits a lobe of 10–20°; under τ = 10 at μ0 = μ = 1 they let
 through 7 % and 0.6 % of the glint, and f = 0.60 lets through 0.03 %. `glint_forward_peak` (a key
-of the globe's settings) sets f; false takes the bare Beer–Lambert exp(−τ (1/μ0 + 1/μ)). Until 2026-12-19
-the glint was transmitted like the diffuse light: in `tests/test_render.py` a cloud over the
-mirror point under a zenith Sun let through 14 % of the clear glint; it now lets through less
+of the globe's settings) sets f; false takes the bare Beer–Lambert exp(−τ (1/μ0 + 1/μ)). Until
+2026-12-19 the glint was transmitted like the diffuse light: in `tests/test_render.py` a cloud over
+the mirror point under a zenith Sun let through 14 % of the clear glint; it now lets through less
 than 0.3 % (10⁻⁶ with the bare law), so the glint no longer shows through thick clouds as a
 bright haze. Against GOES-18 ABI (22:20Z, 0.64 µm, 4 km cells of sea that ABI's cloud mask
 calls cloudy, binned by ABI's cloud optical depth and by the facet tilt that makes the glint;
