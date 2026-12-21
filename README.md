@@ -493,8 +493,8 @@ for the engine examples.
   The composite saturates at ~12 nW cm⁻² sr⁻¹ (calibrated against the VIIRS radiance): city
   centres brighter than that are flat plateaus. The moonlit Earth and the airglow (a green
   layer at 95 km, a red one at 250 km) are physically scaled but approximate; the airglow is a
-  faint line in an exposure for the cities (5 % of a sequence's night white: nearly black in
-  the videos; 11 % of a still's).
+  faint line in an exposure for the cities (at the limb ~1 % of a sequence's night white:
+  nearly black in the videos; ~2.5 % of a still's).
 - **Coverage.**
   - The polar night has no clouds.
   - The gaps between one satellite's swaths are filled from the other two VIIRS of the day;
@@ -516,8 +516,10 @@ for the engine examples.
   day (five scenes, mostly desert, with the Mediterranean and the Levant coast) the exposure's
   scaling with the settings holds to ~0.2–0.5 stops out of sample; the absolute level is 0.9
   stop off the standard output sensitivity (CIPA DC-004, after ISO 12232) for NASA's catalogue
-  JPEGs (camera and radiance not separable from JPEGs); the open sea renders ~0.4 stops brighter than the land beside it would have it
-  (−0.1 to 0.7, uncertain with the JPEGs' tone curve). Provisional.
+  JPEGs (camera and radiance not separable from JPEGs); the open sea, relative to the land
+  beside it, renders ~0.4 stops brighter than in the photographs (−0.1 to +0.7, uncertain with
+  the JPEGs' tone curve; `validation/results/iss_exposure.json` stores it as the photograph's
+  residual, with the opposite sign). Provisional.
 - **Memory and time.** See GPU memory and speed: below ~2.5 GB of GPU memory with the global
   product and a 51 Mpx patch (~0.8 GB with the global product alone) the renderer refuses to
   plan; a smaller patch, or the CPU, then. With the tiled product the plan counts a patch of

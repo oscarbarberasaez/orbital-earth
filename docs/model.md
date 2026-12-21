@@ -125,7 +125,9 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
     exact −4.1 to +1.4 %, realtime −2.8 to +2.3 %, global and tiled alike.
 - **Land.** Inside a patch, the land is shaded by its relief. The ETOPO slopes give the
   cosine to the Sun; 20 % of the flat ground's light is kept as skylight.
-- **Water.** It is detected as dark and blue, and gets a Cox–Munk sun glint: mean square slope
+- **Water.** Its share of each texel is the product's water fraction, from GIBS's water mask
+  (Coasts and lakes, below); only a product without fractions falls back to a texel's colour,
+  dark and blue. It gets a Cox–Munk sun glint: mean square slope
   0.003 + 0.00512 W for the wind speed W 12.5 m above the sea, where Cox and Munk measured it;
   the 10 m winds (GFS's, the default) are taken there by a logarithmic profile, W = 1.03 W10
   (the ratio ln(12.5/z0)/ln(10/z0) for a roughness length z0 ≈ 6 mm; ~1.02 for the open sea's
@@ -378,9 +380,11 @@ to the photograph's from 0.95 to 0.35 decades, and the cloudy 4 km blocks kept 8
 photograph's cloud excess instead of 28 %. Over the Nile delta (ISS075-E-150524, 400 m pixels)
 the cover went from 2.2 % to 3.6 % against the photograph's 1.0 % and the gap from 0.31 to
 0.51 decades (the blocks kept 84 % of the excess instead of 70 %): its cumulus are smaller
-than the 490 m texel, and with their reflectance kept more texels pass the threshold. The new test also
-takes for cloud late snow on peaks and the edges of salt flats when they differ from the
-month's composite (Salar de Uyuni's shore, the Andes): the old test did too, a little less.
+than the 490 m texel, and with their reflectance kept more texels pass the threshold. The new
+test also takes for cloud the edges of salt flats when they differ from the month's composite
+(Salar de Uyuni's shore): the old test did too, a little less. Late snow on high ground is not
+cloud since 2026-12-20: above 4000 m, where the day's retrieval sees no cloud within 10 km, the
+excess is surface (docs/data.md, What the builders do).
 Over the Sahel at 2026-09-22 a smooth beige excess (a dust veil) passes too: 33 % of the clear
 land away from the retrieval's clouds gets an own reflectance above 0.03. Tried and left out
 (2026-12-20): weighting the excess down where GEOS-FP's dust optical depth at 550 nm is above
@@ -693,8 +697,9 @@ The night side has three sources of light:
   1998, Table 13, give ~250 rayleigh for the 557.7 nm line). Integrated
   along each ray, it is ~45 times brighter at the limb (the analytic value is a unit test); a
   ray grazing the lower air sees only the near crossing of the layer, the far one being lost
-  in the air. At the limb it is ~1 % of a saturated city: invisible in an exposure for the
-  cities, a green band in one many times longer, as in the long exposures taken from the ISS.
+  in the air. At the limb it is ~10 % of a saturated city (45 × 1.9·10⁻⁹ against the city
+  lights' 9·10⁻⁷): a faint line in an exposure for the cities, a green band in one many times
+  longer, as in the long exposures taken from the ISS.
   Above it, the red lines of atomic oxygen (630.0 and 636.4 nm, ~80 rayleigh: Leinert et al.
   1998, Table 13, p. 26, give 60 + 20; 9.1·10⁻¹¹ of the white panel at the zenith, ~150 rayleigh
   and 1.7·10⁻¹⁰ until 2026-12-19) in a thick layer at 250 km (σ = 40 km): a diffuse red glow
@@ -709,8 +714,11 @@ brightness of a day. A longer exposure is `to_srgb(..., exposure=k)`.
 With a target in the image (`alpha`), the night's exposure also closes until the target's 99th
 percentile is at 0.48 of the white (`look.TARGET_LEVEL`, as over space). A satellite in the
 Earth's shadow is lit only by the night Earth, yet in a Blender frame over a moonlit night its
-highlights were 9.5 times the city lights' white and it rendered as a white block. Exposed for
-it, its faces keep their colour and the night Earth behind it goes ~3.6 stops darker. The rule
+highlights were 9.5 times the former city lights' white (9·10⁻⁷) and it rendered as a white
+block. With the present constants the same highlights are ~2.4 times the white (`NIGHT_WHITE`
+3.5·10⁻⁶); exposed for them (`TARGET_LEVEL` 0.48), its faces keep their colour and the night
+Earth behind it goes ~2.3 stops darker (arithmetic on the same frame's radiance, not rendered
+again; 3.6 stops with the former constants). The rule
 applies only when the Sun is below the horizon of the ground under the image's centre (its
 cosine <= 0), so a sunlit or low-Sun ground keeps its white bit for bit. A target too faint to
 raise the white (a silhouette against the night Earth) keeps the city lights' exposure.
@@ -722,9 +730,10 @@ instant (its Sun and Moon; the city lights are the static Black Marble, the clou
 product's). The Moon was 69 % lit (phase angle 68°), 44-46° up in the south-west (azimuth
 240-250°) over London, Paris and Brussels. The renderer's ephemeris (`frames.moon_position`)
 agrees with JPL Horizons over Paris to 0.1° in azimuth and elevation (244.9° and 45.7°) and to
-0.4° in phase angle (68.6°, 68.3 % lit), and lights the scene with it. The pose is found as for
-the daytime photographs (`examples/validate_iss.py`), on the log luminance of the city lights
-instead of the colour: the ISS 0.4° south and 1.5° east of the catalogue's nadir (47.4° N, 8.5°
+0.4° in phase angle (68.6°, 68.3 % lit), and lights the scene with it. The pose is found with
+the method of the daytime photographs (`examples/validate_iss.py`, which renders only by day)
+adapted to the log luminance of the city lights instead of the colour, in a script of our own
+that is not in validation/: the ISS 0.4° south and 1.5° east of the catalogue's nadir (47.4° N, 8.5°
 E: the catalogue's point is ~120 km, some 16 s of flight, off), the focal length as catalogued
 (24 mm; 3 % longer or shorter correlates worse), normalised cross-correlation 0.78 against 0.25
 at the catalogue's nadir.
@@ -975,11 +984,14 @@ below: `validation/iss_exposure.py` on globe-2026-09-22T1117-v11, a product buil
   contrast are confounded;
 - the open sea against the land beside it (`--globe`: the blocks of open water in the
   product, cloud-free in the photo, against the land blocks, through the response fitted on
-  the land): in the 10 photographs that show it the rendered sea is still brighter than the
-  photographs by a median of 0.41 stops (−0.08 to 0.67): the Nile delta's Mediterranean as
-  the photographs (−0.05 and −0.08), the Levant coast seen from Syria 0.46–0.67 brighter (on
-  the earlier product of the docs, 0.15 and 0.48). That residual depends on the response's slope below the
-  land's luminances, which JPEGs leave uncertain. The Levant coast seen from Syria lies ~20°
+  the land): in the 10 photographs that show it the render's sea, relative to its land, comes
+  out brighter than the photographs' by a median of 0.41 stops (from −0.08 to +0.67): the Nile
+  delta's Mediterranean as the photographs (−0.06 and −0.08, slightly darker), the Levant
+  coast seen from Syria 0.46–0.67 brighter (on the earlier product of the docs, 0.15 and
+  0.48). The JSON's `sea_minus_land_stops` holds the photograph's residual against the render,
+  log2(photo) − log2(render), sea less land: the same figures with the opposite sign (median
+  −0.41). That residual depends on the response's slope below the land's luminances, which
+  JPEGs leave uncertain. The Levant coast seen from Syria lies ~20°
   from the mirror direction of the Sun, where the Cox–Munk glint of the 4 m/s GFS wind is
   bright; the photographs show none there. On the Dead Sea (facets tilted ~8° from the mirror
   direction) they show the glint in sharp patches, calm slicks dark and rough water ~3 times
