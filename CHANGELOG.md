@@ -26,7 +26,8 @@ coherently; and the engines' examples take presets.
   - The table ships with the package. `orbital_earth/data/cloud_table.py` rebuilds it (extra `table`).
 - **The Warp backend**, `EarthRenderer(backend="warp")` / `--backend warp` (`orbital_earth.fast`), with two qualities:
   - `quality="exact"`: the PyTorch image, up to rounding;
-  - `quality="realtime"`: the air read from tables of the exact march, for video at about 30 fps.
+  - `quality="realtime"`: the air read from tables of the exact march, for video (42–49 fps at 1080p
+    on an RTX 5080).
   - It runs on CUDA graphs and tiled patches with prefetch.
 - **The render server (`orbital-earth serve`)** for engines in a closed loop:
   - shared memory on Windows;

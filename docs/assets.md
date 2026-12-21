@@ -53,7 +53,7 @@ for developing, iterating and closed loops (fast; the server within the examples
    import orbital-earth from the checkout), and MuJoCo's also `mujoco` (`python -m pip install
    mujoco`); Isaac Sim's: README, Installation.
 2. **The products.** The global product (the release's, or `orbital-earth globe`) is enough to
-   run. The tiled product (`orbital-earth tiles`, 18 GB) is optional and separate: the global
+   run. The tiled product (`orbital-earth tiles`, 17.6 GB) is optional and separate: the global
    product and the release do not include it. Without `--tiles` the ground is the global
    layer's ~2.6 km; with it, the imagery's ~490 m.
 3. **Run** the engine with `--preset iterate` (the default), `--width 1920 --height 1080` (the
@@ -185,22 +185,23 @@ the engine rather than across WSL2:
 RTX 5080 (16 GB), Windows 11, the server's PyTorch 2.11+cu128 and Warp 1.20.1, a model of Jason-3,
 1920 × 1080, 40° FOV, `--compose --drop-raw --tiles` on the 15360 × 7680 global product and the
 full tiled product read from WSL (`\\wsl.localhost\...`), 300 steps of `demo_steps` (10 s of an
-approach by day over Hawaii at 30 steps a second), the first 3 left out; 2026-12-18 (before 2.0.0).
-Each value is the median of 4 runs in a closed loop and of the last 3 of 4 with the steps in
-advance (the first, cold, ran at 16–72 fps), the presets and engines alternated; the frames a
+approach by day over Hawaii at 30 steps a second), the first 3 left out; 2026-12-21 (2.0.0).
+Each value is the median of 4 runs, the presets and engines alternated (the 4 runs of each case
+within 6 % of each other); the frames a
 second are sustained over the run (p95 of the step in brackets). *Steps in advance*: the batch run of the
 examples, pipelined. *Closed loop*: `--steps -`, each step written to the engine only after the
 previous one's reply, as a simulation would:
 
 | engine | steps in advance, `iterate` | steps in advance, `production` | closed loop, `iterate` | closed loop, `production` |
 |---|---|---|---|---|
-| **MuJoCo** | **75 fps** (18 ms) | **42 fps** (26 ms) | **54 fps** (25 ms) | **31 fps** (39 ms) |
-| **Blender (EEVEE)** | **59 fps** (31 ms) | **35 fps** (32 ms) | **45 fps** (28 ms) | **28 fps** (45 ms) |
-| **Isaac Sim (RTX)** | **41 fps** (32 ms) | **28 fps** (38 ms) | **28 fps** (39 ms) | **20 fps** (57 ms) |
+| **MuJoCo** | **73 fps** (22 ms) | **38 fps** (28 ms) | **71 fps** (23 ms) | **37 fps** (29 ms) |
+| **Blender (EEVEE)** | **59 fps** (31 ms) | **33 fps** (33 ms) | **57 fps** (23 ms) | **33 fps** (34 ms) |
+| **Isaac Sim (RTX)** | **41 fps** (32 ms) | **27 fps** (42 ms) | **31 fps** (35 ms) | **19 fps** (92 ms) |
 
-The runs spread: in a closed loop the first of MuJoCo's and Blender's `iterate` runs was ~1.3–1.6
-times faster than the three after it (77 and 58 fps against 48–55 and 44–46), the Earth's server
-and not the engine taking the difference; the cause was not found. `production` costs more than
+On 2026-12-18, before 2.0.0, the closed loop's runs had spread (the first of MuJoCo's and
+Blender's `iterate` runs ~1.3–1.6 times faster than the three after it, the medians 54 and 45
+fps); on 2026-12-21 they did not, and the closed loop came out near the steps in advance. The
+cause of the earlier spread was not found. `production` costs more than
 `iterate` by design: its reuse gives the Earth ~16 rays a pixel over 16 frames for one a frame,
 but it adds the carrying of the earlier frames' samples, 2 × 2 rays where they are missing and a
 larger patch ([Reuse](#reuse)).

@@ -126,8 +126,8 @@ GIBS's colour, the aerosol profile's 0.127 everywhere). Its `globe.json` shows t
 
 | Product | Size on disk | Build (CPU) | Peak RAM |
 |---|---|---|---|
-| global, 15360 × 7680 (~2.6 km) | 285 MB | 6.5–9.5 min | 33 GB |
-| tiled, 81920 × 40960 (~490 m) in 3200 blocks of 4.5° | 19 GB | 25–39 min (6–7 processes, i7-14700KF) | ~7.5 GB a process |
+| global, 15360 × 7680 (~2.6 km) | 320 MB | 9.1 min | 33 GB |
+| tiled, 81920 × 40960 (~490 m) in 3200 blocks of 4.5° | 17.6 GB | 37 min (6 processes, i7-14700KF) | ~7.5 GB a process |
 | patch, 7680 × 6656 (~490 m, 34° × 29°) | 620 MB | 2.3 min | 10 GB |
 
 The tiled product is built in boxes of 8 × 8 GIBS tiles (18°) with a tile of margin around each

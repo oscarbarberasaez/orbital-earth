@@ -370,7 +370,7 @@ def main(argv=None):
                    help="the global product it goes with (its fits and wind field)")
     p.add_argument("--at", help="UTC instant the global product was built for (its --at)")
     p.add_argument("--workers", type=int, default=4,
-                   help="processes (~6.5 GB of memory each); resumes an interrupted build")
+                   help="processes (~7.5 GB of memory each); resumes an interrupted build")
     p.add_argument("--output", type=Path, required=True)
     p.set_defaults(func=cmd_tiles)
 
