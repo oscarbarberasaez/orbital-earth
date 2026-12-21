@@ -301,7 +301,7 @@ with `examples/benchmark.py` on an RTX 5080):
 | 2.5 GB | 8, 1/4, 0.45 M | 2.0 GB |
 
 Speed, measured with `examples/benchmark.py` on an NVIDIA GeForce RTX 5080 (16 GB, WSL2 on
-Windows 11, PyTorch 2.9 with Triton 3.5, Warp 1.19; 2026-12-19, at 243c579), the
+Windows 11, PyTorch 2.9 with Triton 3.5, Warp 1.19; 2026-12-19, before 2.0.0), the
 15360 x 7680 global product and the tiled product, the free budget; the steady time of a view,
 its full-resolution patch already assembled (`--tiles <tiles> --backend torch|warp --quality
 exact|realtime`), the median of 10 renders after the first:
@@ -329,7 +329,7 @@ A video, `examples/render_orbit.py` at 1920 x 1080 on the tiled product: 300 fra
 step apart, from the day over North America through the dusk to the night over the Atlantic,
 9 to 24 patches assembled on the way, end to end (render, exposure, copy back, the JPEGs saved
 and the video encoded with libx264 as it goes; the frames per second sustained over the clip
-after its first frame, the Earth alone, not the speed it plays at; Linux, 2026-12-19, at 243c579):
+after its first frame, the Earth alone, not the speed it plays at; Linux, 2026-12-19, before 2.0.0):
 
 | renderer | frames per second | median frame | p95 | worst frame after the first |
 |---|---|---|---|---|

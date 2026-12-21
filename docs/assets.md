@@ -80,12 +80,12 @@ patch and map: ~6 s), the composed images were written at **~29–31 frames a se
 sustained** over the run; with `--compose-supersample 2 --compose-supersample-where grazing`,
 at ~15–16. Two runs of each case, one of the two instrumented to log the tiled patch's changes.
 An RTX 5080, Blender 5.3 on Windows 11, the server in WSL2 with Warp 1.19. These rates are a
-reference measured at commit 95bf87b, before the later changes to the client
+reference measured on 2026-12-03 (before 2.0.0), before the later changes to the client
 (`orbital_earth/client.py`), not a measurement of every later version. MuJoCo was run on this
 path with another target and with its steps waiting for the fit of its lights (§4, MuJoCo): its
 rate is not comparable and is not given.
 
-**`iterate` against `production`, paired** on another scene at the same commit 95bf87b (before
+**`iterate` against `production`, paired** on another scene with the same version of 2026-12-03 (before
 the later changes to the client, like the rate above): 240 consecutive steps at 1920 x 1080, the
 model of Jason-3, a camera of 40°, `--compose --drop-raw` with the tiled product, the server on
 the warp backend within each preset's budget (8 and 13 GB), an RTX 5080, two runs of each preset
@@ -185,7 +185,7 @@ the engine rather than across WSL2:
 RTX 5080 (16 GB), Windows 11, the server's PyTorch 2.11+cu128 and Warp 1.20.1, a model of Jason-3,
 1920 × 1080, 40° FOV, `--compose --drop-raw --tiles` on the 15360 × 7680 global product and the
 full tiled product read from WSL (`\\wsl.localhost\...`), 300 steps of `demo_steps` (10 s of an
-approach by day over Hawaii at 30 steps a second), the first 3 left out; at 42b772e, 2026-12-18.
+approach by day over Hawaii at 30 steps a second), the first 3 left out; 2026-12-18 (before 2.0.0).
 Each value is the median of 4 runs in a closed loop and of the last 3 of 4 with the steps in
 advance (the first, cold, ran at 16–72 fps), the presets and engines alternated; the frames a
 second are sustained over the run (p95 of the step in brackets). *Steps in advance*: the batch run of the

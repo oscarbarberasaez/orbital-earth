@@ -78,7 +78,8 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
     and sea ice keep their own albedo path in the product (not the NBAR) and stay Lambertian.
     Where the product has no map of them, their share is read from the albedo: its darkest
     channel over a ramp from 0.3 to 0.5 (`ice_albedo`; 97 % of Antarctica's land texels are
-    above 0.4 in globe-2026-09-22-v10, 0.3 % of the land within 55° of the equator). And the
+    above 0.4 in a global product of 2026-09-22 built during development on 2026-12-19, 0.3 % of
+    the land within 55° of the equator). And the
     factor is held at most at 3 (`brdf_max`), about the largest it reaches on the geometries
     the pair was fitted on (2.9: GOES-18 at 22:20Z over 30–50° N, 100–125° W): the kernels'
     hot spot grows as 1/(μs μv) towards the limb, and with the noon reference's 0.41 at 80°
@@ -104,22 +105,22 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
     matches PyTorch within 1e-4 (tests/test_brdf.py).
   - Against GOES-18 ABI (2026-09-22, 16:20–22:20 UTC, ~21 000 clear land cells of 4 km; median
     of render / ABI − 1, red C02 and blue C01): −0.24 and −0.06 on the product with the day's
-    aerosol and GIBS's land (globe-2026-09-22-v8), −0.21 and −0.08 with the NBAR alone,
-    +0.03 and 0.00 with the NBAR and its BRDF (globe-2026-09-22-v9; the red's spread, MAD,
+    aerosol and GIBS's land (a product built during development on 2026-12-18), −0.21 and −0.08 with the NBAR alone,
+    +0.03 and 0.00 with the NBAR and its BRDF (another of 2026-12-18; the red's spread, MAD,
     from 0.048 to 0.034). The clear sea does not change (+0.06 and −0.05 on both). The same
     cells and geometries the pair was fitted on: not an independent check.
-  - On three hours left out of the fit, rendered on globe-2026-09-22-v9 one ray a 4 km cell
+  - On three hours left out of the fit, rendered on that product with the NBAR one ray a 4 km cell
     (1500 clear land cells each; the top of the atmosphere, median of render / ABI − 1): the
     red +0.01 (GOES-18 at 16:00, the Sun ahead), −0.08 (GOES-18 at 21:10, the hot spot seen
     from the west) and −0.00 (GOES-19 at 21:10), the blue +0.01, −0.04 and +0.04; the five
     fitted hours give −0.01 and −0.01 on the same path. The hot spot's deficit lies mostly over
     forest (−0.16 there, where the pair's g of 0.19 is below the forest's 0.31): one hour of one
-    day, provisional; an own script, not in validation/.
+    day, provisional; measured once with a script of our own, not in validation/.
   - Its hemispherical mean is not the NBAR's: the white-sky albedo of the factor is 0.76 at the
     equator at a vertical Sun and 1.04 with the Sun at 75°, 1.03 and 1.42 at 50° of latitude.
     The earthshine on a plate facing the Earth from 420 km changes −7 % (red) to −3 % (blue)
     over the Sahara, +1 % over Colorado and nothing over the sea (the BRDF on against off, on
-    globe-2026-09-22-v9; an own script, not in validation/).
+    the same product; measured once with a script of our own, not in validation/).
   - Its cost is within the timing's noise: Warp at 1080p on an RTX 5080, five views, median of
     10 frames, four interleaved rounds against the same code without it on the same product:
     exact −4.1 to +1.4 %, realtime −2.8 to +2.3 %, global and tiled alike.
@@ -152,8 +153,8 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   each texel's albedo being already the area mean of the two colours. Before, a texel was
   water or not by its own blurred colour (dark and blue): along a coast the mixed texels,
   darker than the land, were taken as land and drew a dark fillet without glint between the
-  bright land and the glinting sea. In the gallery's view 09 (the Mediterranean at 11:17 UTC,
-  globe-2026-09-22T1117) the 3037 pixels of that fillet go from sRGB (41, 66, 89) to (95, 119,
+  bright land and the glinting sea. In a view of the Mediterranean coast at 11:17 UTC on
+  2026-09-22 (on a global product built for 11:17 UTC; the camera: TODO) the 3037 pixels of that fillet go from sRGB (41, 66, 89) to (95, 119,
   132), the sea beside them (99, 120, 144); across the coast in column 1600 the luminance went
   85, 74, 58, 50 down to the shore and back up to 129 at sea, now 149, 145, 139, 131, 127
   falling smoothly to the sea's. A product without the map (built before) keeps the binary
@@ -208,8 +209,9 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   geometric terminator. The glint's facet geometry takes the geometric Sun (the refraction
   shifts the mirror direction by < 1°, against a slope distribution ~12° wide). Until
   2026-12-19 the glint was set to 0 at μ0 ≤ 0 and the ground's albedo too: the glint of a
-  sunset view ended in a straight edge, in the sunset view 04 of the gallery from 202 to 89 in
-  sRGB red between rows 620 and 621 (column 1040); now 163 to 151 (with the camera look of the same release), and the glint fades over
+  sunset view ended in a straight edge, in a sunset view over the sea with the Sun at the limb
+  (its place, instant and camera: TODO) from 202 to 89 in sRGB red between rows 620 and 621
+  (column 1040); now 163 to 151 (with the camera look of the same release), and the glint fades over
   ~95 km of sea beyond the old edge (`tests/test_atmosphere.py`: continuous across μ0 = 0,
   zero 1.2° below). No facet shadowing at grazing incidence is modelled, as before.
 - **Light on the ground.** It is the direct beam plus the light the air scatters on downwards:
@@ -433,8 +435,9 @@ reach 15–17 km) are drawn at 12 km.
   (render over the 4 km blocks of ISS075-E-150533 against the option off: 1.36 at ell
   200 m without dome, 1.05 / 1.01 sea / land at ell 300 m with dome 0.5).
   Measured on the ISS photographs (the power of the excess over the P10 background in
-  octave bands, mean |log10| of the render's to the photograph's over 0.5–8 km; product
-  globe v11 + tiles v5 of 2026-09-22): at ell 300 m, r_c 0.35, edge 0.08, dome 0.5,
+  octave bands, mean |log10| of the render's to the photograph's over 0.5–8 km; the global
+  product of docs/data.md and a tiled product of 2026-09-22 rebuilt from it during development
+  on 2026-12-20; measured once with a script of our own, not in validation/): at ell 300 m, r_c 0.35, edge 0.08, dome 0.5,
   ISS075-E-150533 went from 0.39 / 0.50 (sea, the windows of even / odd index) and
   0.36 / 0.35 (land) to 0.25 / 0.55 and 0.20 / 0.31; on the sea of even index the bands of
   0.25–0.5 / 0.5–1 / 1–2 km went from -1.53 / -0.86 / -0.14 (log10) to +0.38 / +0.21 / +0.07,
@@ -477,7 +480,7 @@ not moved at all; 1.51 km in the product itself, 1.18 km in the photograph), and
 metric's mean gap in power over 0.5–8 km from 0.50 to 0.41 decades. The mean wind of
 the 45 hPa below the top (three slices in pressure, the standard atmosphere's heights), as
 Velden & Bedka's layer, was tried on 2026-12-19 and left out: on the same product
-(globe-2026-09-22-v9) it erred by 8.88 km smoothed and 5.50 km raw (`validation/advection.py`)
+(the product with the NBAR of 2026-12-18) it erred by 8.88 km smoothed and 5.50 km raw (`validation/advection.py`)
 against the single height's 8.63 and 5.41 km.
 
 Check (independent review), NOAA-21 moved to the times NOAA-20 saw the same clouds (44–56 min
@@ -583,8 +586,8 @@ what lies below it and dims the sunlight on the ground.
 - There is no halo around the high clouds by default (`cirrus_halo` 0, tiled products built
   with `veil_halo_tau` 0). The code keeps one as an option: optical depth τ0 exp(−d / L), d the
   distance to the nearest retrieved high cloud (top above 6.5 km), built with the tiled
-  product (`data.patch.veil_halo`) and scaled by `cirrus_halo`; products v11 and tiles v4
-  carry τ0 0.06, L 25 km, which the renderer ignores unless `cirrus_halo` is set.
+  product (`data.patch.veil_halo`) and scaled by `cirrus_halo`; the tiled product of docs/data.md
+  carries τ0 0.06, L 25 km, which the renderer ignores unless `cirrus_halo` is set.
 - Why none: that halo was fitted to GOES-18's red band at 22:20 UTC on 2026-09-22, and the fit
   did not hold out of sample. Over clear sea in Himawari-9's band 3 at the same time (another
   satellite, another ocean), the 0.06 / 25 km halo predicts an excess reflectance factor of
@@ -672,8 +675,8 @@ The night side has three sources of light:
     a plateau wider than ~3 texels keeps its value.
   - Until 2026-12-19 the tiles were reduced from 512 to 384 px (the surface's 15360 × 7680
     grid, 4:3 of the composite's) by averaging their sRGB codes before the calibration, and the
-    lights were read bilinearly. Seen from 420 km at night (the gallery's view 06, ~6 pixels a
-    texel), the bilinear read drew each texel as a square pyramid: the render's mean |second
+    lights were read bilinearly. Seen from 420 km at night (a view of northern Italy; its instant
+    and camera: TODO; ~6 pixels a texel), the bilinear read drew each texel as a square pyramid: the render's mean |second
     difference| across a texel's centre was 2.2 times that away from them (3.3 against 1.5,
     sRGB luminance), with a period of three texels from the 4:3 resampling; now 1.1 (2.3
     against 2.1) and no period. Calibrating the composite's own pixels instead of averaged
@@ -761,8 +764,8 @@ sharp), and the band of the limb (the airglow and the moonlit air) peaks at 0.02
 display's white against the photograph's 0.009, 1.2 EV brighter as the ground is. With the
 former white, 9·10⁻⁷ (the city lights' saturated value, chosen with the former curve's toe,
 which crushed the moonlit ground), the curve without a toe put the moonlit ground and the limb's
-band 4.1 EV and the cities 1.7 EV above the photograph's. In the gallery's view of northern
-Italy at night (06), the median luminance code of the image goes from 52 with the former white
+band 4.1 EV and the cities 1.7 EV above the photograph's. In the view of northern Italy at
+night from 420 km (Night side, above), the median luminance code of the image goes from 52 with the former white
 to 14 with the new one (its 95th percentile from 212 to 126), no pixel burnt either way. The
 airglow's brightness against the cities cannot be checked this way: in the photograph a lit
 pixel is a lamp-lit street at a few hundred metres, here an average over 2 km.
@@ -824,8 +827,8 @@ reddening, light refracted into the geometric umbra, and a monotonic sunset.
     up to `GLARE_KNEE` = 10 whites feeds the bloom, the rest the wings. A lens's glare is a
     linear spread of the image, so it keeps the colour of its source;
   - a split per channel (each channel clipped at the knee on its own) turned the bloom of
-    the sunset limb, orange and far above the white, nearly neutral: in the 04 sunset view
-    (rows 400-470 above the Sun) the halo was a grey (mean sRGB 75, 71, 73) against an
+    the sunset limb, orange and far above the white, nearly neutral: in the sunset view of the
+    terminator above (rows 400-470 above the Sun) the halo was a grey (mean sRGB 75, 71, 73) against an
     orange limb; it is now the limb's colour (80, 70, 67). The Sun's disc, white, has the
     same wings as before;
 - 18 % vignetting in the corners;
@@ -837,7 +840,7 @@ reddening, light refracted into the geometric umbra, and a monotonic sunset.
   looks), faded to nothing within a code of 0 and 255 so that black space and saturated
   white stay exact. A smooth gradient rounded to 8 bits draws steps: concentric rings in a
   solar glare, bands across a twilight sky. With the dither a region's mean code follows the
-  gradient (a tenth of a code a pixel: column means within 0.15 code). In the 04 view's faint
+  gradient (a tenth of a code a pixel: column means within 0.15 code). In that sunset view's faint
   glare over space (codes 0-15) the runs of one code down a column shorten from 12.7 to
   2.5 px on average: the rings are gone, for noise of at most a code.
 
@@ -966,7 +969,7 @@ incompatible poses) and are left out. On the 35 others (five scenes: the Tibesti
 obliquely, the Sahara at nadir, the Nile delta and the Mediterranean, the Levant coast from
 Syria, the Levant coast and the Dead Sea at 78–290 mm), each pixel's rendered luminance with
 the photo's own settings, E = L t S / N², is compared with the photo's luminance (the figures
-below: `validation/iss_exposure.py` on globe-2026-09-22T1117-v11, a product built `--at`
+below: `validation/iss_exposure.py` on the global product of 11:17 of docs/data.md, built `--at`
 11:17 UTC with this release's atmosphere and water fractions, the cameras' poses kept fixed in
 `validation/iss_poses.json` (the search is fragile on the Levant's hazy frames); the figures before, γ 0.74, 0.17 / 0.24 stops and
 1.0 stop, were measured on a product of 2026-12-17 that no longer exists):
