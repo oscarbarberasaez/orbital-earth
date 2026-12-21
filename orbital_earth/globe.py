@@ -164,7 +164,7 @@ class Globe:
         self.shadows = bool(config.get("cloud_shadows", True))
         # the sun glint under a cloud: a direct beam exp(-(1 - f) tau (1 / mu0 + 1 / mu)), f the
         # share of the scattering within the glint's ~10-20 deg that stays in it (single
-        # scattering, Reinhardt et al. 2014 eq. 9: 0.60 for droplets, ~g^2 for ice; docs/model.md);
+        # scattering, Reinhardt et al. 2014 eq. 9; 0.60 from Mie droplets and ice: docs/model.md);
         # `glint_forward_peak`: that share, or False for the bare exp(-tau (1 / mu0 + 1 / mu))
         peak = config.get("glint_forward_peak", GLINT_FORWARD_SHARE)
         if peak is True:

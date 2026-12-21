@@ -238,7 +238,7 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
 - **Aerosol.** A marine boundary layer (τ ≈ 0.08 at 550 nm over 1.2 km) and a free-tropospheric
   background (+0.04 over 4 km; τ = 0.127 in all). Its optics are those of OPAC's *maritime
   clean* aerosol at 80 % relative humidity (Hess, Koepke & Schult 1998, Tables 3 and 4: water
-  soluble 1500, sea salt accumulation 20 and coarse 3.2·10⁻³ cm⁻³, an external mixture, Sec. 5a;
+  soluble 1500, sea salt accumulation 20 and coarse 3.2·10⁻³ cm⁻³, an external mixture, Sec. 3c and 5a;
   the Mie optics of OPAC 4.0's data files): its phase function tabulated per channel from 0° to
   180° every 0.25° (`orbital_earth/aerosol_table.json`, made by
   `orbital_earth/data/aerosol_table.py` from the OPAC archive, SHA-256 checked), averaged over
@@ -519,13 +519,17 @@ transmittance exp(−(1 − f) τ (1/μ0 + 1/μ)). f is the share of the scatter
 the glint's lobe (~10–20° wide) and so still lights it: the apparent transmission of a beam
 seen by a receiver of half-angle θ is exp(−k τ) with k ≈ 1 − ω ∫₀^θ P sin θ dθ / ∫₀^π P sin θ dθ
 (single scattering, Shiobara and Asano 1994 as given by Reinhardt et al. 2014, §2.5.1 eq. 9,
-checked there against Monte Carlo to < 5 % for τ < 3; it is delta scaling's "direct" beam,
+checked there against Monte Carlo to < 5 % in k at 550 nm for a slant τ < 3 and half-angles
+> 0.5°; it is delta scaling's "direct" beam,
 which Joseph et al. 1976, p. 2454, note includes the light scattered very nearly forward). A
 droplet's phase function (Mie, r_eff 10 µm, v_eff 0.1, 0.55 µm, g = 0.864) puts 0.42 of the
-scattering within 2° (the diffraction peak: half the extinction of a large sphere goes into a
-cone of ~10/x, Bohren and Huffman 1983 §4.4.3) and 0.54 / 0.60 / 0.66 within 10 / 15 / 20°; ice
-crystals 0.48–0.59 within 5° (Reinhardt et al. 2014, table 1 and supplement), ~g² = 0.56–0.64
-at 10–20°. So f = 0.60 for both (`GLINT_FORWARD_SHARE`; 1 − f from 0.34 to 0.46 over the lobe's
+scattering within 2° (the diffraction peak: half the extinction of a large sphere is diffracted,
+almost all of it within a cone of half-angle ~10/x, Bohren and Huffman 1983 §4.4.3, p. 111) and 0.54 / 0.60 / 0.66 within 10 / 15 / 20°; ice
+crystals 0.48–0.59 within 5° (one minus the apparent-transmission factor k of Reinhardt et al.
+2014 at 550 nm for single habits of r_eff 10–60 µm, from their supplement's spectral table; k
+comes from Monte Carlo, so this inverts their eq. 9; their table 1, broadband and for the Baum
+mixtures, gives 0.45–0.68), and ~g² = 0.56–0.64 at 10–20° (our own estimate: Reinhardt et al.
+tabulate only up to 5°). So f = 0.60 for both (`GLINT_FORWARD_SHARE`; 1 − f from 0.34 to 0.46 over the lobe's
 width): provisional, single scattering. Neither f = g (0.86: everything within ~45°) nor the
 delta-Eddington f = g² (0.75, ~25°) fits a lobe of 10–20°; under τ = 10 at μ0 = μ = 1 they let
 through 7 % and 0.6 % of the glint, and f = 0.60 lets through 0.03 %. `glint_forward_peak` (a key
@@ -543,9 +547,11 @@ diffuse transmission (0 %) than with f = g (−7 %) or 0.60 (−15 %). The cloud
 the product was retrieved over the glint's background assuming it reaches through diffusely
 (R = r + (1 − r) R_b), which is not consistent with a beam either way; f was not fitted to
 these cells. Not changed: the Sun's disc seen
-through a cloud, and the cirrus veil of the tiles, still take the diffuse transmission. We have
-not re-read van de Hulst (1974) for this paragraph; the relation is the one the higher-order
-table of the air uses above.
+through a cloud, and the cirrus veil of the tiles, still take the diffuse transmission. The
+transmittance is delta scaling's direct beam (Joseph et al. 1976, eq. 13, τ′ = (1 − ωf)τ with
+ω ≈ 1) with f set by the glint's lobe; the higher-order table of the air uses the same scaling
+with f = g, van de Hulst's (1974, eqs. 14 and 16) similarity relation, which does not fit a
+lobe of 10–20°.
 
 **Angular reflectance (`cloud_shading="table"`, the default).** The march's closed form for a
 uniform slab, μ0 ρm(τ, μ0, μ) with ρm = (1 + (1 − g)μ/μ0)/μ · (1 − e^(−τa))/a, a = 1/μ + (1 − g)/μ0,
