@@ -332,10 +332,11 @@ def test_the_tone_curve_is_aces_on_the_luminance_alike_in_numpy_torch_and_warp(m
         for fast in (False, True):
             if fast and importlib.util.find_spec("warp") is None:
                 continue
-            from orbital_earth.fast import look as fast_look
+            fast_look = None
+            if fast:  # orbital_earth.fast needs Warp: imported only with it
+                from orbital_earth.fast import look as fast_look
 
-            monkeypatch.setattr(_look_torch, "_fast_look",
-                                lambda dev, f=fast: fast_look if f else None)  # fmt: skip
+            monkeypatch.setattr(_look_torch, "_fast_look", lambda dev, m=fast_look: m)
             out = look.camera_look(torch.from_numpy(rad).to(device), white).cpu().numpy()
             d = np.abs(out.astype(int) - ref)
             assert d.max() <= 1, (device, fast)
