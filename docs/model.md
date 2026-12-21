@@ -492,7 +492,7 @@ jet): the observed shift has a median of 26.5 km; after the move the median vect
 8.6 km with the default smoothing (5.4 km with each texel's own height and the raw wind,
 23 km with a zonal-mean wind), at a 3.9 km test resolution, with the cloud tops of the global
 product of 2026-09-22 (`validation/advection.py`; an earlier product, whose tops were mostly
-the 2 km default, gave 7.1, 5.0 and 21 km). Moved 9 h, the raw field folds or tears 17–28 %
+the 2 km default, gave 7.1, 5.0 and 21 km). Moved 9 h, the raw field folds or tears 17.5–28 %
 of the texture outside the tropics, the smoothed one 0.4–1.3 %. Hours away the
 wind's own error dominates (~100–140 km at 12 h). Against displacements along the
 GFS winds themselves over 12 h at 250 hPa this errs by ~100–140 km (median), where a zonal
@@ -986,21 +986,21 @@ below: `validation/iss_exposure.py` on the global product of 11:17 of docs/data.
 exists):
 
 - what it tests: the exposure's scaling with t S / N² (1.66 stops across the photographs) and,
-  weakly, the radiance across scenes (the rendered luminances span only 1.5 stops);
-- with one response fitted to all (log-linear, γ = 0.88, 18 % grey at E = 8.2) the photos'
+  weakly, the radiance across scenes (the rendered luminances span only 1.6 stops);
+- with one response fitted to all (log-linear, γ = 0.83, 18 % grey at E = 8.1) the photos'
   offsets have a standard deviation of 0.13 stops; each scene evaluated on a response fitted to
-  the four others, 0.19 stops (from −0.32 to +0.43); two photographs of one scene at f/14 and
+  the four others, 0.19 stops (from −0.31 to +0.40); two photographs of one scene at f/14 and
   f/22 differ by up to ~0.4 stops: the exposure holds to ~0.2–0.5 stops, not better;
 - absolute: the fitted 18 % grey sits 0.9 stop below the standard's (CIPA DC-004 and
   ISO 12232: E = 10/q = 15.4): the catalogue JPEGs render brighter than the standard and/or the
-  rendered radiance is low; JPEGs cannot tell them apart. The slope of the response (0.88 on all the
-  blocks, 0.80 on the land alone) is not the sRGB-decoded JPEG's of a linear camera either: the
+  rendered radiance is low; JPEGs cannot tell them apart. The slope of the response (0.83 on all the
+  blocks, 0.78 on the land alone) is not the sRGB-decoded JPEG's of a linear camera either: the
   camera's tone curve and the render's contrast are confounded;
 - the open sea against the land beside it (`--globe`: the blocks of open water in the
   product, cloud-free in the photo, against the land blocks, through the response fitted on
   the land): in the 10 photographs that show it the render's sea, relative to its land, comes
-  out brighter than the photographs' by a median of 0.41 stops (from −0.08 to +0.67): the Nile
-  delta's Mediterranean as the photographs (−0.06 and −0.08, slightly darker), the Levant
+  out brighter than the photographs' by a median of 0.41 stops (from −0.06 to +0.67): the Nile
+  delta's Mediterranean as the photographs (−0.04 and −0.06, slightly darker), the Levant
   coast seen from Syria 0.46–0.67 brighter (on the earlier product of the docs, 0.15 and
   0.48). The JSON's `sea_minus_land_stops` holds the photograph's residual against the render,
   log2(photo) − log2(render), sea less land: the same figures with the opposite sign (median
@@ -1102,9 +1102,9 @@ straightforward computation):
   scale² of the rays and resampled up (bicubic). The sources are no finer than ~490 m: a 1080p
   camera at 40° from 420 km sees ~160 m a pixel, so 0.5 keeps nearly all of them. Against full
   resolution (the tiled product, 1080p from 420 km, `validation/half_resolution.py`): 0.75,
-  0.3–0.9 % of luminance per pixel on average (0.07–0.2 % over 4 × 4 blocks); 0.5, 0.6–1.7 %
-  (0.2–0.4 %), the oblique view and the night the most; at the limb's sharp edge 2.4 % and
-  3.8 %. 1.76 × faster at 0.75 and 3.2 × at 0.5 (RTX 5080), less than the ray counts' 1.78 ×
+  0.4–1.1 % of luminance per pixel on average (0.09–0.2 % over 4 × 4 blocks); 0.5, 0.7–1.9 %
+  (0.2–0.5 %), the oblique view and the night the most; at the limb's sharp edge 2.7 % and
+  4.3 %. 1.7 × faster at 0.75 and 3.1 × at 0.5 (RTX 5080), less than the ray counts' 1.78 ×
   and 4 ×.
 - **GPU memory** (`memory.plan`): within a budget, 16-bit textures; else 8-bit sRGB ones (the
   source images' own coding; mip levels requantised: luminance within 0.5 %, 0.03 % on

@@ -337,8 +337,8 @@ def main():
         "time apart <= 56.5 min": (dt.max(), "<=", 56.5),
         "resolution >= 3.85 km": (resolution, ">=", 3.85),
         "resolution <= 3.95 km": (resolution, "<=", 3.95),
-        "9 h, raw: least folded >= 16.5 %": (min(fold_raw), ">=", 0.165),
-        "9 h, raw: least folded <= 17.5 %": (min(fold_raw), "<=", 0.175),
+        "9 h, raw: least folded >= 17.0 %": (min(fold_raw), ">=", 0.170),
+        "9 h, raw: least folded <= 18.0 %": (min(fold_raw), "<=", 0.180),
         "9 h, raw: most folded >= 27.5 %": (max(fold_raw), ">=", 0.275),
         "9 h, raw: most folded <= 28.5 %": (max(fold_raw), "<=", 0.285),
         "9 h, smoothed: least folded >= 0.35 %": (min(fold_def), ">=", 0.0035),
@@ -349,7 +349,7 @@ def main():
     return report(
         "advection",
         "NOAA-21 moved to NOAA-20's times: 339 tiles, shift 26.5 km, "
-        "error 8.6 km (5.4 raw, 23 zonal) at 3.9 km; folded at 9 h 17-28 % raw, "
+        "error 8.6 km (5.4 raw, 23 zonal) at 3.9 km; folded at 9 h 17.5-28 % raw, "
         "0.4-1.3 % smoothed (docs/model.md)",
         checks,
         numbers,

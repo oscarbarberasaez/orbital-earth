@@ -1248,9 +1248,9 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
     if terrain and o["shallow_depth_m"] > 0:
         # a sea floor seen through the water (reefs, atolls' rims, banks) is brighter on every
         # day: the 90th percentile of its excess in each block is the floor's, not cloud
-        shallow = shallow_share(terrain, lat_max, lon_min, h, w, deg, o["shallow_depth_m"]) > 0.05
-        floor = water & ~sea_ice & (inland is None or ~inland) & shallow
-        del shallow
+        shoal = shallow_share(terrain, lat_max, lon_min, h, w, deg, o["shallow_depth_m"]) > 0.05
+        floor = water & ~sea_ice & (inland is None or ~inland) & shoal
+        del shoal
         own = shallow_bottom_clouds(own, water, floor, deg, o["shallow_block_km"],
                                     o["shallow_margin_km"], o["shallow_percentile"])
         del floor

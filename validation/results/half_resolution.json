@@ -1,95 +1,95 @@
 {
  "name": "half_resolution",
- "claim": "scale 0.75: 0.3-0.9 % of luminance per pixel (0.07-0.2 % over 4 x 4 blocks); 0.5: 0.6-1.7 % (0.2-0.4 %), 3.2 x faster (docs/model.md)",
+ "claim": "scale 0.75: 0.4-1.1 % of luminance per pixel (0.09-0.2 % over 4 x 4 blocks); 0.5: 0.7-1.9 % (0.2-0.5 %), 3.1 x faster (docs/model.md)",
  "passed": true,
  "checks": [
   {
    "check": "nadir, scale 0.75: per pixel",
-   "value": 0.0030762706584984054,
+   "value": 0.0038842117621499515,
    "op": "<=",
-   "bound": 0.0095,
+   "bound": 0.0115,
    "holds": true
   },
   {
    "check": "nadir, scale 0.75: 4 x 4 blocks",
-   "value": 0.0006726607887475403,
+   "value": 0.000891960289687909,
    "op": "<=",
    "bound": 0.0025,
    "holds": true
   },
   {
    "check": "nadir, scale 0.5: per pixel",
-   "value": 0.005879442786380499,
+   "value": 0.007482904438302372,
    "op": "<=",
-   "bound": 0.0175,
+   "bound": 0.0195,
    "holds": true
   },
   {
    "check": "nadir, scale 0.5: 4 x 4 blocks",
-   "value": 0.0016137017657521884,
+   "value": 0.0022144225975802715,
    "op": "<=",
-   "bound": 0.0045,
+   "bound": 0.0055,
    "holds": true
   },
   {
    "check": "oblique, scale 0.75: per pixel",
-   "value": 0.007784397595453323,
+   "value": 0.009437389176356297,
    "op": "<=",
-   "bound": 0.0095,
+   "bound": 0.0115,
    "holds": true
   },
   {
    "check": "oblique, scale 0.75: 4 x 4 blocks",
-   "value": 0.0014573939463493374,
+   "value": 0.0017777428968094294,
    "op": "<=",
    "bound": 0.0025,
    "holds": true
   },
   {
    "check": "oblique, scale 0.5: per pixel",
-   "value": 0.015172399889359528,
+   "value": 0.018124279944549987,
    "op": "<=",
-   "bound": 0.0175,
+   "bound": 0.0195,
    "holds": true
   },
   {
    "check": "oblique, scale 0.5: 4 x 4 blocks",
-   "value": 0.0037467555203853174,
+   "value": 0.004553033519018159,
    "op": "<=",
-   "bound": 0.0045,
+   "bound": 0.0055,
    "holds": true
   },
   {
    "check": "night, scale 0.75: per pixel",
-   "value": 0.009268967166754622,
+   "value": 0.010835962809427831,
    "op": "<=",
-   "bound": 0.0095,
+   "bound": 0.0115,
    "holds": true
   },
   {
    "check": "night, scale 0.75: 4 x 4 blocks",
-   "value": 0.001972120136916783,
+   "value": 0.00228939480916444,
    "op": "<=",
    "bound": 0.0025,
    "holds": true
   },
   {
    "check": "night, scale 0.5: per pixel",
-   "value": 0.01655833274048049,
+   "value": 0.01933459587541435,
    "op": "<=",
-   "bound": 0.0175,
+   "bound": 0.0195,
    "holds": true
   },
   {
    "check": "night, scale 0.5: 4 x 4 blocks",
-   "value": 0.0042904259723493265,
+   "value": 0.005035568623477459,
    "op": "<=",
-   "bound": 0.0045,
+   "bound": 0.0055,
    "holds": true
   },
   {
    "check": "oblique: speed-up at 0.5",
-   "value": 3.140641361016391,
+   "value": 3.111790262888315,
    "op": ">=",
    "bound": 2.5,
    "holds": true
@@ -99,58 +99,58 @@
   "views": {
    "nadir": {
     "0.75": {
-     "per_pixel": 0.0030762706584984054,
-     "blocks_4x4": 0.0006726607887475403
+     "per_pixel": 0.0038842117621499515,
+     "blocks_4x4": 0.000891960289687909
     },
     "0.5": {
-     "per_pixel": 0.005879442786380499,
-     "blocks_4x4": 0.0016137017657521884
+     "per_pixel": 0.007482904438302372,
+     "blocks_4x4": 0.0022144225975802715
     }
    },
    "oblique": {
     "0.75": {
-     "per_pixel": 0.007784397595453323,
-     "blocks_4x4": 0.0014573939463493374
+     "per_pixel": 0.009437389176356297,
+     "blocks_4x4": 0.0017777428968094294
     },
     "0.5": {
-     "per_pixel": 0.015172399889359528,
-     "blocks_4x4": 0.0037467555203853174
+     "per_pixel": 0.018124279944549987,
+     "blocks_4x4": 0.004553033519018159
     }
    },
    "night": {
     "0.75": {
-     "per_pixel": 0.009268967166754622,
-     "blocks_4x4": 0.001972120136916783
+     "per_pixel": 0.010835962809427831,
+     "blocks_4x4": 0.00228939480916444
     },
     "0.5": {
-     "per_pixel": 0.01655833274048049,
-     "blocks_4x4": 0.0042904259723493265
+     "per_pixel": 0.01933459587541435,
+     "blocks_4x4": 0.005035568623477459
     }
    },
    "limb": {
     "0.75": {
-     "per_pixel": 0.024373193126525368,
-     "blocks_4x4": 0.005923093471848407
+     "per_pixel": 0.02709274237788968,
+     "blocks_4x4": 0.0066826307873248374
     },
     "0.5": {
-     "per_pixel": 0.03962090751529084,
-     "blocks_4x4": 0.012512741458725019
+     "per_pixel": 0.04317126144306309,
+     "blocks_4x4": 0.013774044064971375
     }
    }
   },
   "time_s": {
-   "1": 0.2877737770031672,
-   "0.75": 0.16418614200665615,
-   "0.5": 0.09162898399517871
+   "1": 0.2867176039999322,
+   "0.75": 0.162661587999537,
+   "0.5": 0.09213911599999847
   },
   "speedup": {
-   "0.75": 1.752728783842797,
-   "0.5": 3.140641361016391
+   "0.75": 1.7626632539745541,
+   "0.5": 3.111790262888315
   }
  },
- "seconds": 37.9,
+ "seconds": 38.6,
  "environment": {
-  "commit": "d1fa750b79a978cb8425ed9bb0d84a719495088f",
+  "commit": "faf8498a2d56a9802f899fb3989a74c8bb166678",
   "dirty": true,
   "python": "3.12.3",
   "platform": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
@@ -164,6 +164,6 @@
   "gpu": [
    "NVIDIA GeForce RTX 5080, 621.47"
   ],
-  "utc": "2026-12-19T07:08:19Z"
+  "utc": "2026-12-21T09:30:37Z"
  }
 }

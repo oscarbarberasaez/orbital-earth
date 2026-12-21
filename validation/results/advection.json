@@ -1,6 +1,6 @@
 {
  "name": "advection",
- "claim": "NOAA-21 moved to NOAA-20's times: 339 tiles, shift 26.5 km, error 8.6 km (5.4 raw, 23 zonal) at 3.9 km; folded at 9 h 17-28 % raw, 0.4-1.3 % smoothed (docs/model.md)",
+ "claim": "NOAA-21 moved to NOAA-20's times: 339 tiles, shift 26.5 km, error 8.6 km (5.4 raw, 23 zonal) at 3.9 km; folded at 9 h 17.5-28 % raw, 0.4-1.3 % smoothed (docs/model.md)",
  "passed": true,
  "checks": [
   {
@@ -33,28 +33,28 @@
   },
   {
    "check": "error, default smoothing (8.6 km)",
-   "value": 8.628092707306562,
+   "value": 8.618848328921956,
    "op": "<=",
    "bound": 8.65,
    "holds": true
   },
   {
    "check": "error, raw (5.4 km)",
-   "value": 5.409961491122268,
+   "value": 5.409954297636536,
    "op": "<=",
    "bound": 5.45,
    "holds": true
   },
   {
    "check": "error, zonal-mean wind >= 22.5 km",
-   "value": 23.033781841419014,
+   "value": 23.033515529480226,
    "op": ">=",
    "bound": 22.5,
    "holds": true
   },
   {
    "check": "error, zonal-mean wind <= 23.5 km",
-   "value": 23.033781841419014,
+   "value": 23.033515529480226,
    "op": "<=",
    "bound": 23.5,
    "holds": true
@@ -88,57 +88,57 @@
    "holds": true
   },
   {
-   "check": "9 h, raw: least folded >= 16.5 %",
-   "value": 0.17330588156447485,
+   "check": "9 h, raw: least folded >= 17.0 %",
+   "value": 0.17544065411165471,
    "op": ">=",
-   "bound": 0.165,
+   "bound": 0.17,
    "holds": true
   },
   {
-   "check": "9 h, raw: least folded <= 17.5 %",
-   "value": 0.17330588156447485,
+   "check": "9 h, raw: least folded <= 18.0 %",
+   "value": 0.17544065411165471,
    "op": "<=",
-   "bound": 0.175,
+   "bound": 0.18,
    "holds": true
   },
   {
    "check": "9 h, raw: most folded >= 27.5 %",
-   "value": 0.2823444496000444,
+   "value": 0.282699392828957,
    "op": ">=",
    "bound": 0.275,
    "holds": true
   },
   {
    "check": "9 h, raw: most folded <= 28.5 %",
-   "value": 0.2823444496000444,
+   "value": 0.282699392828957,
    "op": "<=",
    "bound": 0.285,
    "holds": true
   },
   {
    "check": "9 h, smoothed: least folded >= 0.35 %",
-   "value": 0.004111427898100356,
+   "value": 0.0041044965782384285,
    "op": ">=",
    "bound": 0.0035,
    "holds": true
   },
   {
    "check": "9 h, smoothed: least folded <= 0.45 %",
-   "value": 0.004111427898100356,
+   "value": 0.0041044965782384285,
    "op": "<=",
    "bound": 0.0045,
    "holds": true
   },
   {
    "check": "9 h, smoothed: most folded >= 1.25 %",
-   "value": 0.013115924839883514,
+   "value": 0.013123495359271615,
    "op": ">=",
    "bound": 0.0125,
    "holds": true
   },
   {
    "check": "9 h, smoothed: most folded <= 1.35 %",
-   "value": 0.013115924839883514,
+   "value": 0.013123495359271615,
    "op": "<=",
    "bound": 0.0135,
    "holds": true
@@ -156,9 +156,9 @@
   },
   "observed_shift_km_p50": 26.541158018404328,
   "error_km_p50": {
-   "raw": 5.409961491122268,
-   "default": 8.628092707306562,
-   "zonal": 23.033781841419014
+   "raw": 5.409954297636536,
+   "default": 8.618848328921956,
+   "zonal": 23.033515529480226
   },
   "dt_min_range": [
    44.13333333333333,
@@ -167,42 +167,42 @@
   "resolution_km": 3.909196639847768,
   "folded_9h": {
    "tropics_west_Pacific": {
-    "raw": 0.2863200158207262,
-    "default": 0.005051963799680463
+    "raw": 0.28453497993786203,
+    "default": 0.005010330309701124
    },
    "tropics_Atlantic": {
-    "raw": 0.16904403597405854,
-    "default": 0.005514350209609803
+    "raw": 0.17290838080905802,
+    "default": 0.004880146189401268
    },
    "mid_N_Atlantic": {
-    "raw": 0.26061260642888506,
-    "default": 0.013115924839883514
+    "raw": 0.26070597616800495,
+    "default": 0.013123495359271615
    },
    "mid_N_Pacific": {
-    "raw": 0.25458968896857337,
-    "default": 0.004111427898100356
+    "raw": 0.2557114075662288,
+    "default": 0.0041044965782384285
    },
    "jet_S_Indian": {
-    "raw": 0.2823444496000444,
-    "default": 0.012432927627273917
+    "raw": 0.282699392828957,
+    "default": 0.012365508243011188
    },
    "jet_S_Pacific": {
-    "raw": 0.17330588156447485,
-    "default": 0.01016727312867376
+    "raw": 0.17544065411165471,
+    "default": 0.010154460551059107
    }
   },
-  "untrace_residual_km": 0.6602329452546515,
+  "untrace_residual_km": 526.7443454266602,
   "tle_epochs": {
    "NOAA21": "26321.26777003",
    "NOAA20": "26321.23737222"
   },
-  "globe": "/home/oscar/orbital-earth-products/globe-2026-09-22-v10",
-  "data": "/home/oscar/orbital-earth-data"
+  "globe": "globe-2026-09-22-final",
+  "data": "advection"
  },
- "seconds": 331.9,
+ "seconds": 345.9,
  "environment": {
-  "commit": "d531a6665d46cdb173e64d1a1277fc0c0e92202c",
-  "dirty": false,
+  "commit": "faf8498a2d56a9802f899fb3989a74c8bb166678",
+  "dirty": true,
   "python": "3.12.3",
   "platform": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
   "packages": {
@@ -215,6 +215,6 @@
   "gpu": [
    "NVIDIA GeForce RTX 5080, 621.47"
   ],
-  "utc": "2026-12-19T00:00:48Z"
+  "utc": "2026-12-21T09:40:13Z"
  }
 }

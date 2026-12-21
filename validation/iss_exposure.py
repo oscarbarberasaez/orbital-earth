@@ -12,17 +12,18 @@ catalogue's centre where it gives one. examples/validate_iss_report.py fits one 
 response to all (blocks of 16 px), leaving out the two 95 mm photographs whose poses failed
 (150526, 150527), and evaluates each scene on a response fitted to the others.
 
-Claim (docs/model.md, "Validation against ISS photographs"; README, "Exposure"): 35
-photographs, the settings span 1.66 stops; one response for all (gamma 0.88) leaves the
-photos' offsets a standard deviation of 0.13 stops, each scene held out 0.19; the fitted 18 %
-grey 0.9 stop below the standard output sensitivity's (CIPA DC-004, after ISO 12232). Measured
-on 2026-12-19 on globe-2026-09-22T1117-v11 (the final atmosphere, the water fractions and the
-glint's direct beam), with the poses kept in validation/iss_poses.json (`--search-poses` finds
-them again: on the Levant's hazy frames the search is fragile, correlation 0.07-0.15, and on
-v11 it lands up to 8.5 deg away, which widens the spreads to 0.149 / 0.227). On v10 with these
-poses: gamma 0.874, 18 % grey -0.925 stop; the fixes move gamma by +0.002 (the code) and +0.005
-(the product's water fractions) and leave the spreads unchanged. The figures before (gamma 0.74,
-0.17 / 0.24 stops, 1.0 stop) were measured on a product of 2026-12-17 that no longer exists.
+Claim (docs/model.md, "Validation against ISS photographs"; README, "Exposure"): 35 photographs,
+the settings span 1.66 stops; one response for all (gamma 0.83) leaves the photos' offsets a
+standard deviation of 0.13 stops, each scene held out 0.19; the fitted 18 % grey 0.9 stop below
+the standard output sensitivity's (CIPA DC-004, after ISO 12232). Measured on 2026-12-21 on
+2.0.0's product built at 11:17 (gamma 0.83, 18 % grey -0.933 stop, the spreads 0.127 / 0.19),
+with the poses kept in validation/iss_poses.json (`--search-poses` finds them again: on the
+Levant's hazy frames the search is fragile, correlation 0.07-0.15, and on v11 it lands up to 8.5
+deg away, which widens the spreads to 0.149 / 0.227). On 2026-12-19, on a product built before
+2.0.0's last changes to the water and the camera, gamma was 0.882, the grey -0.912 stop and the
+spreads 0.128 / 0.187: the slope moves with the render's contrast, the spreads do not. The
+figures before (gamma 0.74, 0.17 / 0.24 stops, 1.0 stop) were measured on a product of
+2026-12-17 that no longer exists.
 
 Needs a CUDA GPU (~5 GB free) and a global product of the day (`--globe`; the docs' run used
 one built `--at` 11:17 UTC, the photos' time); downloads 37 x ~0.2 MB into
@@ -183,13 +184,13 @@ def main():
         "settings' span <= 1.665 stops": (s["exposure_range_stops"], "<=", 1.665),
         "offsets' std. dev. (0.13 stops)": (s["offset_spread_stops_sd"], "<=", 0.135),
         "held out, std. dev. (0.19 stops)": (s["held_out_spread_stops_sd"], "<=", 0.195),
-        "gamma >= 0.876": (s["fit_gamma"], ">=", 0.876),
-        "gamma <= 0.886": (s["fit_gamma"], "<=", 0.886),
+        "gamma >= 0.825": (s["fit_gamma"], ">=", 0.825),
+        "gamma <= 0.835": (s["fit_gamma"], "<=", 0.835),
         "18 % grey vs ISO 12232 >= -0.975 stops": (s["fit_vs_iso_stops"], ">=", -0.975),
         "18 % grey vs ISO 12232 <= -0.875 stops": (s["fit_vs_iso_stops"], "<=", -0.875),
     }  # fmt: skip
     return report("iss_exposure", "35 ISS photographs, settings over 1.66 stops: one response "
-                  "(gamma 0.88) leaves 0.13 stops, 0.19 held out; 18 % grey 0.9 stop below "
+                  "(gamma 0.83) leaves 0.13 stops, 0.19 held out; 18 % grey 0.9 stop below "
                   "ISO 12232 (docs/model.md)", checks, numbers, time.time() - t0)  # fmt: skip
 
 

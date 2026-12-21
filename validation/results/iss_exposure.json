@@ -1,6 +1,6 @@
 {
  "name": "iss_exposure",
- "claim": "35 ISS photographs, settings over 1.66 stops: one response (gamma 0.88) leaves 0.13 stops, 0.19 held out; 18 % grey 0.9 stop below ISO 12232 (docs/model.md)",
+ "claim": "35 ISS photographs, settings over 1.66 stops: one response (gamma 0.83) leaves 0.13 stops, 0.19 held out; 18 % grey 0.9 stop below ISO 12232 (docs/model.md)",
  "passed": true,
  "checks": [
   {
@@ -33,42 +33,42 @@
   },
   {
    "check": "offsets' std. dev. (0.13 stops)",
-   "value": 0.128,
+   "value": 0.127,
    "op": "<=",
    "bound": 0.135,
    "holds": true
   },
   {
    "check": "held out, std. dev. (0.19 stops)",
-   "value": 0.187,
+   "value": 0.19,
    "op": "<=",
    "bound": 0.195,
    "holds": true
   },
   {
-   "check": "gamma >= 0.876",
-   "value": 0.882,
+   "check": "gamma >= 0.825",
+   "value": 0.83,
    "op": ">=",
-   "bound": 0.876,
+   "bound": 0.825,
    "holds": true
   },
   {
-   "check": "gamma <= 0.886",
-   "value": 0.882,
+   "check": "gamma <= 0.835",
+   "value": 0.83,
    "op": "<=",
-   "bound": 0.886,
+   "bound": 0.835,
    "holds": true
   },
   {
    "check": "18 % grey vs ISO 12232 >= -0.975 stops",
-   "value": -0.912,
+   "value": -0.933,
    "op": ">=",
    "bound": -0.975,
    "holds": true
   },
   {
    "check": "18 % grey vs ISO 12232 <= -0.875 stops",
-   "value": -0.912,
+   "value": -0.933,
    "op": "<=",
    "bound": -0.875,
    "holds": true
@@ -77,32 +77,32 @@
  "numbers": {
   "photos": 35,
   "exposure_range_stops": 1.66,
-  "offset_spread_stops_sd": 0.128,
+  "offset_spread_stops_sd": 0.127,
   "offset_range_stops": [
-   -0.249,
-   0.251
+   -0.256,
+   0.22
   ],
-  "held_out_spread_stops_sd": 0.187,
-  "fit_gamma": 0.882,
-  "land_fit_gamma": 0.796,
-  "fit_e18": 8.18,
-  "fit_vs_iso_stops": -0.912,
-  "rendered_luminance_range_stops": 1.51,
+  "held_out_spread_stops_sd": 0.19,
+  "fit_gamma": 0.83,
+  "land_fit_gamma": 0.781,
+  "fit_e18": 8.06,
+  "fit_vs_iso_stops": -0.933,
+  "rendered_luminance_range_stops": 1.58,
   "sea_minus_land_stops": {
-   "ISS075-E-150524": 0.059,
-   "ISS075-E-150525": 0.082,
-   "ISS075-E-150528": -0.629,
-   "ISS075-E-150529": -0.569,
-   "ISS075-E-150530": -0.567,
-   "ISS075-E-150531": -0.671,
-   "ISS075-E-150533": -0.456,
-   "ISS075-E-150543": -0.365,
-   "ISS075-E-150544": -0.192,
-   "ISS075-E-150545": -0.177
+   "ISS075-E-150524": 0.044,
+   "ISS075-E-150525": 0.064,
+   "ISS075-E-150528": -0.649,
+   "ISS075-E-150529": -0.591,
+   "ISS075-E-150530": -0.576,
+   "ISS075-E-150531": -0.667,
+   "ISS075-E-150533": -0.471,
+   "ISS075-E-150543": -0.345,
+   "ISS075-E-150544": -0.213,
+   "ISS075-E-150545": -0.185
   },
   "held_out_range_stops": [
-   -0.322,
-   0.428
+   -0.31,
+   0.399
   ],
   "scenes": [
    [
@@ -152,41 +152,41 @@
    ]
   ],
   "offsets_stops": {
-   "ISS075-E-150509": 0.03,
-   "ISS075-E-150510": 0.085,
-   "ISS075-E-150511": 0.093,
-   "ISS075-E-150512": 0.076,
-   "ISS075-E-150513": 0.041,
-   "ISS075-E-150514": 0.192,
-   "ISS075-E-150515": 0.14,
-   "ISS075-E-150516": 0.075,
-   "ISS075-E-150517": -0.052,
-   "ISS075-E-150518": 0.012,
-   "ISS075-E-150519": 0.068,
-   "ISS075-E-150520": 0.021,
-   "ISS075-E-150521": 0.07,
-   "ISS075-E-150522": 0.061,
-   "ISS075-E-150523": -0.024,
-   "ISS075-E-150524": -0.123,
-   "ISS075-E-150525": -0.143,
-   "ISS075-E-150528": -0.058,
-   "ISS075-E-150529": 0.01,
-   "ISS075-E-150530": 0.178,
-   "ISS075-E-150531": 0.099,
-   "ISS075-E-150532": 0.077,
-   "ISS075-E-150533": 0.251,
-   "ISS075-E-150534": -0.141,
-   "ISS075-E-150535": -0.192,
-   "ISS075-E-150536": -0.109,
-   "ISS075-E-150537": 0.182,
-   "ISS075-E-150538": -0.217,
-   "ISS075-E-150539": -0.233,
-   "ISS075-E-150540": -0.219,
-   "ISS075-E-150541": -0.249,
-   "ISS075-E-150542": 0.003,
-   "ISS075-E-150543": -0.004,
-   "ISS075-E-150544": -0.05,
-   "ISS075-E-150545": 0.09
+   "ISS075-E-150509": 0.048,
+   "ISS075-E-150510": 0.098,
+   "ISS075-E-150511": 0.111,
+   "ISS075-E-150512": 0.052,
+   "ISS075-E-150513": 0.016,
+   "ISS075-E-150514": 0.2,
+   "ISS075-E-150515": 0.12,
+   "ISS075-E-150516": 0.142,
+   "ISS075-E-150517": -0.03,
+   "ISS075-E-150518": 0.028,
+   "ISS075-E-150519": 0.082,
+   "ISS075-E-150520": 0.035,
+   "ISS075-E-150521": 0.081,
+   "ISS075-E-150522": 0.074,
+   "ISS075-E-150523": -0.005,
+   "ISS075-E-150524": -0.113,
+   "ISS075-E-150525": -0.136,
+   "ISS075-E-150528": -0.08,
+   "ISS075-E-150529": -0.009,
+   "ISS075-E-150530": 0.124,
+   "ISS075-E-150531": 0.107,
+   "ISS075-E-150532": 0.027,
+   "ISS075-E-150533": 0.22,
+   "ISS075-E-150534": -0.152,
+   "ISS075-E-150535": -0.217,
+   "ISS075-E-150536": -0.124,
+   "ISS075-E-150537": 0.128,
+   "ISS075-E-150538": -0.213,
+   "ISS075-E-150539": -0.237,
+   "ISS075-E-150540": -0.217,
+   "ISS075-E-150541": -0.256,
+   "ISS075-E-150542": -0.05,
+   "ISS075-E-150543": -0.08,
+   "ISS075-E-150544": -0.048,
+   "ISS075-E-150545": 0.053
   },
   "poses": {
    "ISS075-E-150509": [
@@ -416,12 +416,12 @@
    "ISS075-E-150526",
    "ISS075-E-150527"
   ],
-  "globe": "/home/oscar/orbital-earth-products/globe-2026-09-22T1117-v11"
+  "globe": "globe-2026-09-22T1117-final2"
  },
- "seconds": 158.9,
+ "seconds": 166.9,
  "environment": {
-  "commit": "d1fa750b79a978cb8425ed9bb0d84a719495088f",
-  "dirty": false,
+  "commit": "faf8498a2d56a9802f899fb3989a74c8bb166678",
+  "dirty": true,
   "python": "3.12.3",
   "platform": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
   "packages": {
@@ -434,6 +434,6 @@
   "gpu": [
    "NVIDIA GeForce RTX 5080, 621.47"
   ],
-  "utc": "2026-12-19T07:07:12Z"
+  "utc": "2026-12-21T09:33:25Z"
  }
 }

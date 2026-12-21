@@ -205,7 +205,7 @@ for i, (camera, when) in enumerate(views):
 
 `scale` renders the view with scale² of the rays and resamples it up: the sources are no
 finer than ~490 m, so a 1080p camera that sees ~160 m a pixel keeps nearly all of their detail
-at 0.5 (0.2–0.4 % of luminance off over 4 × 4 blocks). A new patch costs ~2 s, hidden by
+at 0.5 (0.2–0.5 % of luminance off over 4 × 4 blocks). A new patch costs ~2 s, hidden by
 `prefetch`; patches replace each other without anything changing on screen.
 
 ### Videos
@@ -323,8 +323,8 @@ the same within 1 ms; PyTorch, without Triton, takes 2.5 s by day and 5.2 s at n
 
 The views are 1920 x 1080 from 420 km over Hawaii: a 50 mm lens straight down (nadir) and
 towards the islands (oblique), a 24 mm lens along the horizon (limb), the oblique view at
-local midnight (night: city lights, airglow, the Moon). At 512 x 512 a view takes 56–127 ms
-with PyTorch, 4.7–6.1 ms with warp exact and 4.5–5.5 ms with warp realtime (nadir, oblique,
+local midnight (night: city lights, airglow, the Moon). At 512 x 512 a view takes 65–149 ms
+with PyTorch, 5.1–6.1 ms with warp exact and 4.4–5.3 ms with warp realtime (nadir, oblique,
 night).
 
 Loading the global and tiled products takes 6–7 s on Linux (11 s on Windows, reading them from
