@@ -463,13 +463,13 @@ for the engine examples.
 ## Validation
 
 - **Unit tests.** `pytest`; GPU tests run when CUDA is present.
-- **The numbers in these docs.** `validation/` holds one script per number the docs give (the
-  geometry, the eclipse table, the clear sky against a Monte Carlo, the clouds against DISORT
-  and against MYSTIC (Mayer 2009) in the IPRT case A5 (Emde et al. 2015), the fast renderer
-  against PyTorch, the exposure
-  against ISS photographs, ...). Each checks it against a stated tolerance and records the
-  result with the environment that produced it; `validation/README.md` lists them with their
-  last results.
+- **The numbers in these docs.** `validation/` holds one script per number the docs check
+  against a tolerance (the geometry, the eclipse table, the clear sky against a Monte Carlo,
+  the clouds against DISORT and against MYSTIC (Mayer 2009) in the IPRT case A5 (Emde et al.
+  2015), the fast renderer against PyTorch, the exposure against ISS photographs, ...). Each
+  checks it against a stated tolerance and records the result with the environment that
+  produced it; `validation/README.md` lists them with their last results. Figures measured
+  once with a script of our own, not in `validation/`, are marked so where the docs give them.
 
 ## Limits
 
