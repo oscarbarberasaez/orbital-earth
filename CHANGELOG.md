@@ -7,7 +7,11 @@ All notable changes to orbital-earth. The format follows
 ## [2.0.0] - unreleased
 
 The images change: the clouds are shaded from a radiative-transfer table instead of the
-two-stream model, and the engines' examples take presets.
+two-stream model; the camera's tone curve and exposure change (ACES on the luminance, no toe,
+the levels times 0.6, the night's whites fitted again); water comes from a water mask, with
+lakes, coasts and shallow sea floors of their own; the land takes the day's MODIS NBAR and a
+BRDF; the clouds are told from the land, snow and reefs by new tests and moved more
+coherently; and the engines' examples take presets.
 
 ### Added
 
@@ -39,15 +43,15 @@ two-stream model, and the engines' examples take presets.
 - **The day's aerosol.** `download --what aerosol --at T` fetches GEOS-FP's total aerosol
   optical depth at 550 nm (NASA GMAO, `tavg3_2d_aer_Nx`, OPeNDAP, no account) and `globe --at T`
   writes it into the product (`aerosol.npy`). The renderer scales the aerosol profile along each
-  ray by it (PyTorch, Warp exact and realtime); without it the profile's 0.127 everywhere.
-  - **Accuracy:** against a Monte Carlo at τ 0.032 and 0.32, mean errors +1.6 to −3.0 % and
-    −5.7 to −10.4 % (the profile's: −3.2 to −3.8 %); docs/model.md.
+  ray by it (PyTorch, Warp exact and realtime); without it the profile keeps its 0.127
+  everywhere.
+  - **Accuracy:** against a Monte Carlo at τ 0.032 and 0.32, mean errors +1.5 to −3.0 % and
+    −5.7 to −10.5 % (the profile's: −3.2 to −3.8 %); docs/model.md.
 - **The aerosol's type of the day.** aerosol.npy also carries GEOS-FP's share of continental
   species (sulphate, organic, black and brown carbon, nitrate against sea salt and dust), and
   the phase function mixes OPAC's continental average (Hess et al. 1998; g 0.703, a second
   table) with the maritime clean by it, per ray. `aerosol_mix=False` keeps the maritime table.
   Only the phase is mixed (provisional).
-
 - **The land's albedo from MODIS's NBAR and its BRDF.** `download --what nbar` fetches MCD43A4
   v6.1 (Planetary Computer, no account; an overview of the COGs by HTTP ranges, ~0.19 GB a day
   for the globe) and the builders draw the land with it (the composite's texture below 500 m,
@@ -57,8 +61,61 @@ two-stream model, and the engines' examples take presets.
   default with an NBAR product). v = 0.62, g = 0.19, provisional. Against GOES-18 ABI on
   2026-09-22 the clear land's median render / ABI went from 0.76 to 1.03 (red) and from 0.94
   to 1.00 (blue), on the cells the pair was fitted on; its cost is within the timing's noise.
+  The BRDF is not applied on ice and snow, and the factor is held at 3 (`brdf_max`).
+- **Water from a water mask.** `download --what water-mask` fetches GIBS's MODIS/SRTM water
+  mask (~250 m), and the products carry each texel's shares of open water and of ice and snow
+  (fractions.png; `fractions` in a tiled product's blocks). The glint is weighted by the
+  water's share and the land's BRDF by the land's: coasts lose their dark fillet without glint.
+  A product without the fractions falls back to the texel's colour.
+- **Lakes and shallow seas.** Inland water (off the relief's ocean: `terrain` also writes
+  etopo2022-30s-ocean.npy) is water with its glint and a colour of its own, the day's where
+  clear; a lake's bright excess is cloud only as far as it is grey (`lake_excess_chroma`), so
+  evaporation ponds and salt keep their colour. Over a sea floor shallower than 30–60 m the
+  day's coloured excess (reefs, atolls, banks) is surface, not cloud.
+- **Snow on high ground.** Above 4000 m, where the day's cloud retrieval sees no cloud within
+  10 km, the excess over land is snow (surface), not cloud.
+- **Cumulus smaller than the texel** (`subtexel_cumulus`, an `Atmosphere` setting, off by
+  default; provisional).
+- **`orbital-earth checksums write|verify`**: SHA-256 manifests of a data folder or a product,
+  in `sha256sum`'s format (`orbital_earth.data.checksums`).
+- **`validation/`**: one script per number the docs check against a tolerance, each writing
+  its result with the environment that produced it (`validation/README.md`).
+- `examples/validate_iss.py`: `--tiles` (render the photographs from a tiled product),
+  `--supersample` and `--poses` (fixed poses instead of the search).
+- `examples/benchmark.py` reports the median and the quartiles of 10 steady renders and the
+  machine.
+- CI: the unit tests also on Windows, with the lowest versions the requirements allow, and the
+  warp backend's tests on Warp's CPU backend; a release workflow publishes on PyPI.
 
 ### Changed
+
+- **The camera look.** The ACES curve is applied to the luminance with the chromaticity kept,
+  not per channel, and without the toe (`look.TOE` 0.70 → 0; `toe` remains an option). Every
+  level that sets a lit scene's exposure is the former one times 0.6: `MID_GREY` 0.30 → 0.18,
+  `TARGET_LEVEL` 0.8 → 0.48, `COLOUR_LEVEL` 1.3 → 0.78, the colour band's floor 1 →
+  `COLOUR_FLOOR` 0.6 (new), `SEQUENCE_LEVEL` and `sequence_meter`'s `level` 2.0 → 1.2, and
+  `SUN_WHITE` divided by 0.6. The night's whites were fitted again on an ISS night photograph:
+  `NIGHT_WHITE` 9e-7 → 3.5e-6, `SEQUENCE_NIGHT_WHITE` 2e-6 → 7.8e-6. The glare's sources are
+  split by luminance (the bloom keeps its source's colour), and the 8-bit codes carry a fixed
+  triangular dither (no rings in a glare, no bands across a twilight sky).
+- **Surface.** The sun glint crosses the clouds as a direct beam that keeps a forward share
+  f = 0.60 of the scattering (`glint_forward_peak`), not with the diffuse two-stream
+  transmission. The Cox–Munk wind is taken from 10 m to 12.5 m (× 1.03). At the terminator
+  the glint and the ground fade with the refracted solar disc instead of being cut at the
+  geometric horizon. The city lights are read on the Black Marble's own grid with a cubic
+  B-spline, and its white city centres count as saturated.
+- **Clouds.** No cirrus halo around the high clouds by default (`cirrus_halo` 0; rejected out
+  of sample by Himawari-9); the veil of high clouds without an optical thickness keeps τ 0.4,
+  now a build setting (`veil_thin_tau`). Over land the excess over the clear background is
+  cloud as far as the excess itself is grey (`land_cloud_test` "excess"; the day's saturation
+  before). Clouds moved to an instant take a smoothed velocity, each for its own pass's time;
+  the tiled product's clouds are moved by whole texels (`cloud_advection` "nearest").
+- **Physical constants, from their sources:** Rayleigh optical depths of Bodhaine et al.
+  1999 (the power law before); ozone cross sections of Serdyuchenko et al. 2014 weighted by
+  the camera's channels; the solar limb darkening per channel (u = 0.53 / 0.60 / 0.69, was
+  0.6); the red airglow at ~80 R (was ~150 R); the full Moon at V = −12.73 (was −12.74); the
+  ISCCP low/middle boundary at 3200 m (was 2500 m); the dust preset's albedo and asymmetry
+  from Dubovik et al. 2002. The eclipse table is denser between 2000 and 100 000 km.
 
 - **The aerosol's optics are OPAC's maritime clean (Hess et al. 1998), from Mie theory**: a
   tabulated phase function per channel (g = 0.772 at 550 nm), ω = 0.9975, Ångström 0.09,
@@ -76,6 +133,9 @@ two-stream model, and the engines' examples take presets.
   Sun. On 2026-09-22 the images are 0.75 % darker than with 1.0.0.
 - A camera that looks straight down gets the north up instead of an error.
 - A tiled patch given up at a handover returns to the GPU memory pool.
+- On native Windows the server listens on the loopback alone.
+- `download`: every layer gets its `--box`; the day's aerosol is taken without the species
+  GEOS-FP no longer serves (brown carbon).
 
 ### Removed
 
@@ -91,5 +151,5 @@ First public release:
 - the camera's exposure checked against 35 ISS photographs;
 - the Blender, MuJoCo and Isaac Sim examples.
 
-[2.0.0]: https://github.com/oscarbarberasaez/orbital-earth/compare/v1.0.0...HEAD
+[2.0.0]: https://github.com/oscarbarberasaez/orbital-earth/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/oscarbarberasaez/orbital-earth/releases/tag/v1.0.0
