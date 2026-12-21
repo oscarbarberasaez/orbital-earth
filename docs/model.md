@@ -509,49 +509,46 @@ form: over more than a few hours convective clouds would be elsewhere or gone.
 
 The ground and the air under a cloud are shaded by the cloud's two-stream transmission.
 
-**The sun glint under a cloud** is a mirror image of the Sun, so it is not shaded like the
-diffuse ground. The two-stream transmission 2/(2 + (1 − g)τ) counts the light a cloud
-scatters on downwards as transmitted; it spreads over the sky, and only a direct beam keeps the
-direction that makes a reflection seen in the glint. So the glint is kept apart from the
-ground's lambertian light and crosses the clouds as a beam: on the way down the Sun's column
-(the same column as the shadows), on the way up to the camera the march's optical depth, with a
-transmittance exp(−(1 − f) τ (1/μ0 + 1/μ)). f is the share of the scattering that stays within
-the glint's lobe (~10–20° wide) and so still lights it: the apparent transmission of a beam
-seen by a receiver of half-angle θ is exp(−k τ) with k ≈ 1 − ω ∫₀^θ P sin θ dθ / ∫₀^π P sin θ dθ
-(single scattering, Shiobara and Asano 1994 as given by Reinhardt et al. 2014, §2.5.1 eq. 9,
-checked there against Monte Carlo to < 5 % in k at 550 nm for a slant τ < 3 and half-angles
-> 0.5°; it is delta scaling's "direct" beam,
-which Joseph et al. 1976, p. 2454, note includes the light scattered very nearly forward). A
-droplet's phase function (Mie, r_eff 10 µm, v_eff 0.1, 0.55 µm, g = 0.864) puts 0.42 of the
-scattering within 2° (the diffraction peak: half the extinction of a large sphere is diffracted,
-almost all of it within a cone of half-angle ~10/x, Bohren and Huffman 1983 §4.4.3, p. 111) and 0.54 / 0.60 / 0.66 within 10 / 15 / 20°; ice
-crystals 0.48–0.59 within 5° (one minus the apparent-transmission factor k of Reinhardt et al.
-2014 at 550 nm for single habits of r_eff 10–60 µm, from their supplement's spectral table; k
-comes from Monte Carlo, so this inverts their eq. 9; their table 1, broadband and for the Baum
-mixtures, gives 0.45–0.68), and ~g² = 0.56–0.64 at 10–20° (our own estimate: Reinhardt et al.
-tabulate only up to 5°). So f = 0.60 for both (`GLINT_FORWARD_SHARE`; 1 − f from 0.34 to 0.46 over the lobe's
-width): provisional, single scattering. Neither f = g (0.86: everything within ~45°) nor the
-delta-Eddington f = g² (0.75, ~25°) fits a lobe of 10–20°; under τ = 10 at μ0 = μ = 1 they let
-through 7 % and 0.6 % of the glint, and f = 0.60 lets through 0.03 %. `glint_forward_peak` (a key
-of the globe's settings) sets f; false takes the bare Beer–Lambert exp(−τ (1/μ0 + 1/μ)). Until
+**The sun glint under a cloud** is a mirror image of the Sun, so it is not shaded like the diffuse
+ground. The two-stream transmission 2/(2 + (1 − g)τ) counts the light a cloud scatters on downwards
+as transmitted; it spreads over the sky, and only a direct beam keeps the direction that makes a
+reflection seen in the glint. So the glint is kept apart from the ground's lambertian light and
+crosses the clouds as a beam: on the way down the Sun's column (the same column as the shadows), on
+the way up to the camera the march's optical depth, with a transmittance exp(−(1 − f) τ (1/μ0 +
+1/μ)). f is the share of the scattering that stays within the glint's lobe (~10–20° wide) and so
+still lights it: the apparent transmission of a beam seen by a receiver of half-angle θ is exp(−k τ)
+with k ≈ 1 − ω ∫₀^θ P sin θ dθ / ∫₀^π P sin θ dθ (single scattering, Shiobara and Asano 1994 as
+given by Reinhardt et al. 2014, §2.5.1 eq. 9, checked there against Monte Carlo to < 5 % in k at 550
+nm for a slant τ < 3 and half-angles > 0.5°; it is delta scaling's "direct" beam, which Joseph et
+al. 1976, p. 2454, note includes the light scattered very nearly forward). A droplet's phase
+function (Mie, r_eff 10 µm, v_eff 0.1, 0.55 µm, g = 0.864) puts 0.42 of the scattering within 2°
+(the diffraction peak: half the extinction of a large sphere is diffracted, almost all of it within
+a cone of half-angle ~10/x, Bohren and Huffman 1983 §4.4.3, p. 111) and 0.54 / 0.60 / 0.66 within 10
+/ 15 / 20°; ice crystals 0.48–0.59 within 5° (one minus the apparent-transmission factor k of
+Reinhardt et al. 2014 at 550 nm for single habits of r_eff 10–60 µm, from their supplement's
+spectral table; k comes from Monte Carlo, so this inverts their eq. 9; their table 1, broadband and
+for the Baum mixtures, gives 0.45–0.68), and ~g² = 0.56–0.64 at 10–20° (our own estimate: Reinhardt
+et al. tabulate only up to 5°). So f = 0.60 for both (`GLINT_FORWARD_SHARE`; 1 − f from 0.34 to 0.46
+over the lobe's width): provisional, single scattering. Neither f = g (0.86: everything within ~45°)
+nor the delta-Eddington f = g² (0.75, ~25°) fits a lobe of 10–20°; under τ = 10 at μ0 = μ = 1 they
+let through 7 % and 0.6 % of the glint, and f = 0.60 lets through 0.03 %. `glint_forward_peak` (a
+key of the globe's settings) sets f; false takes the bare Beer–Lambert exp(−τ (1/μ0 + 1/μ)). Until
 2026-12-19 the glint was transmitted like the diffuse light: in `tests/test_render.py` a cloud over
 the mirror point under a zenith Sun let through 14 % of the clear glint; it now lets through less
-than 0.3 % (10⁻⁶ with the bare law), so the glint no longer shows through thick clouds as a
-bright haze. Against GOES-18 ABI (22:20Z, 0.64 µm, 4 km cells of sea that ABI's cloud mask
-calls cloudy, binned by ABI's cloud optical depth and by the facet tilt that makes the glint;
-each render/ABI median divided by its value far from the glint, tilt 20–40°): within 4–8° of
-the mirror direction, τ 2–5 (23 951 cells) is +8 % with f = 0.60, +16 % with f = g and +22 %
-with the diffuse transmission; τ 5–10 (8 765), +1 %, +4 % and +11 %; within 0–4°, τ 2–5
-(10 479), +9 %, +20 % and +29 %; only τ 5–10 within 4° (1 151 cells) is better with the
-diffuse transmission (0 %) than with f = g (−7 %) or 0.60 (−15 %). The cloud reflectance of
-the product was retrieved over the glint's background assuming it reaches through diffusely
-(R = r + (1 − r) R_b), which is not consistent with a beam either way; f was not fitted to
-these cells. Not changed: the Sun's disc seen
-through a cloud, and the cirrus veil of the tiles, still take the diffuse transmission. The
-transmittance is delta scaling's direct beam (Joseph et al. 1976, eq. 13, τ′ = (1 − ωf)τ with
-ω ≈ 1) with f set by the glint's lobe; the higher-order table of the air uses the same scaling
-with f = g, van de Hulst's (1974, eqs. 14 and 16) similarity relation, which does not fit a
-lobe of 10–20°.
+than 0.3 % (10⁻⁶ with the bare law), so the glint no longer shows through thick clouds as a bright
+haze. Against GOES-18 ABI (22:20Z, 0.64 µm, 4 km cells of sea that ABI's cloud mask calls cloudy,
+binned by ABI's cloud optical depth and by the facet tilt that makes the glint; each render/ABI
+median divided by its value far from the glint, tilt 20–40°): within 4–8° of the mirror direction, τ
+2–5 (23 951 cells) is +8 % with f = 0.60, +16 % with f = g and +22 % with the diffuse transmission;
+τ 5–10 (8 765), +1 %, +4 % and +11 %; within 0–4°, τ 2–5 (10 479), +9 %, +20 % and +29 %; only τ
+5–10 within 4° (1 151 cells) is better with the diffuse transmission (0 %) than with f = g (−7 %) or
+0.60 (−15 %). The cloud reflectance of the product was retrieved over the glint's background
+assuming it reaches through diffusely (R = r + (1 − r) R_b), which is not consistent with a beam
+either way; f was not fitted to these cells. Not changed: the Sun's disc seen through a cloud, and
+the cirrus veil of the tiles, still take the diffuse transmission. The transmittance is delta
+scaling's direct beam (Joseph et al. 1976, eq. 13, τ′ = (1 − ωf)τ with ω ≈ 1) with f set by the
+glint's lobe; the higher-order table of the air uses the same scaling with f = g, van de Hulst's
+(1974, eqs. 14 and 16) similarity relation, which does not fit a lobe of 10–20°.
 
 **Angular reflectance (`cloud_shading="table"`, the default).** The march's closed form for a
 uniform slab, μ0 ρm(τ, μ0, μ) with ρm = (1 + (1 − g)μ/μ0)/μ · (1 − e^(−τa))/a, a = 1/μ + (1 − g)/μ0,
