@@ -215,7 +215,8 @@ as a resumable sequence of frames and a video. Its exposure is planned over the 
 (no lag at a dusk or a dawn, a twilight darker than the day, the night held for the city
 lights: [docs/model.md](docs/model.md#camera-look)).
 
-    # a whole orbit in a minute, 1080p, played at 60 fps (the video above: ~40 min on an RTX 5080)
+    # a whole orbit in a minute, 1080p, played at 60 fps (the video above, made with
+    # `--renderer fast --quality exact`, the same image: ~2 min on an RTX 5080)
     python examples/render_orbit.py --globe D:/earth/globe-2026-09-22 --tiles D:/earth/tiles-2026-09-22 --output runs/orbit --frames 3600 --fps 60
     # the same with the warp kernel's realtime tier (the `fast` extra; see GPU memory and speed)
     python examples/render_orbit.py ... --renderer fast --quality realtime
