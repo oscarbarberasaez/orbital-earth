@@ -224,3 +224,27 @@ Optionally, the builders also:
 - add the relief and the cloud-retrieval maps.
 
 The docstring of `orbital_earth/data/patch.py` gives the details.
+
+### Changing the builders' settings
+
+The builders' settings named above (`veil_thin_tau`, `lake_excess_chroma`, `lake_clear`,
+`inland_water`, `land_cloud_test`, `land_haze_max`, `snow_elevation_m`, `snow_clear_km`,
+`shallow_depth_m`, `shallow_chroma`, `shallow_depth`, `veil_halo_tau`, ...) are the keys of
+`orbital_earth.data.patch.DEFAULTS`, with their defaults and a comment each. The command line
+has no option for them. From Python, `build_globe`, `build_patch` and `build_scene_patch` take
+them as keyword arguments (an unknown key raises a `TypeError`), and the product records the
+settings it was built with (`settings` in globe.json or patch.json):
+
+```python
+from orbital_earth.data.globe import build_globe
+from orbital_earth.data.layout import Inputs
+
+inputs = Inputs("D:/earth", "2026-09-22")  # the --data folder and --date
+build_globe(inputs, "D:/earth/globe-thin-veil", at="2026-09-22T22:20:00Z", veil_thin_tau=0.27)
+```
+
+`build_tiles` (`orbital-earth tiles`) takes none: its blocks are built with `DEFAULTS` and with
+the fits of the global product it is given, and its index.json does not record the settings.
+To build a tiled product with other settings, change them in `DEFAULTS`
+(`orbital_earth/data/patch.py`) before building it, and build its global product with the same
+ones.
