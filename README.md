@@ -151,9 +151,13 @@ or, per scene, a patch of the ground a fixed set of cameras sees:
 For a product meant for an instant (clouds moved by the wind to it, the day's jump on the night
 side), add `--at 2026-09-22T22:20:00Z` to `download`, `globe` and `tiles`.
 
-Sizes, times and licences: [docs/data.md](docs/data.md). The inputs are NASA (GIBS: VIIRS,
-Blue Marble) and NOAA (ETOPO 2022) open data, and CelesTrak orbital elements. Acknowledge them
-in what you publish.
+Sizes, times and licences: [docs/data.md](docs/data.md). The inputs are NASA open data (GIBS:
+VIIRS, its cloud retrievals, the Blue Marble, the Black Marble and the MODIS/SRTM water mask;
+GMAO's GEOS-FP aerosol; LP DAAC's MODIS MCD43A4 NBAR, through Microsoft Planetary Computer),
+NOAA open data (ETOPO 2022, the GFS analyses), EUMETSAT OSI SAF's sea-ice concentration
+(CC BY 4.0, which requires the attribution "EUMETSAT OSI SAF"), OPAC 4.0's aerosol optics
+(public domain; Hess et al. 1998) and CelesTrak orbital elements. Acknowledge them in what you
+publish.
 
 ## Usage
 
