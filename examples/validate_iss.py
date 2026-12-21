@@ -17,6 +17,13 @@ then refined). The view is then rendered with that pose and compared:
 
     python examples/validate_iss.py --globe <globe built --at the photos' time> \\
         --photos <folder with the 640 px JPEGs and photos.json> --output <folder>
+        [--tiles <tiled product of that instant>] [--supersample N] [--poses poses.json]
+
+--tiles renders the views from a tiled product (~490 m) of the photographs' instant instead of
+the global product alone; --supersample N traces N x N rays a pixel; --poses takes a JSON
+{photo ID: [yaw, pitch, roll (deg), corr]} and uses those poses instead of searching for them
+(validation/iss_poses.json holds the ones validation/iss_exposure.py uses). --only (photo
+IDs, comma-separated), --env-width and --memory-fraction as their help says.
 
 photos.json: {"ISS075-E-150525": {"time": "11:17:15", "date": "2026.09.22", "nadir": [lat, lon],
 "alt_km": 419, "exif": {"ExposureTime": ..., "FNumber": ..., "ISOSpeedRatings": ...,

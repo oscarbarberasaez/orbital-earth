@@ -1,6 +1,9 @@
 """Command line: `orbital-earth <command> ...` (or `python -m orbital_earth`).
 
-    download     NASA GIBS tiles, the ETOPO relief and CelesTrak elements for a date
+    download     the inputs of a date: NASA GIBS tiles (VIIRS, the Blue Marble, the water
+                 mask, the cloud retrievals, sea ice, night lights), the ETOPO relief,
+                 CelesTrak elements, OSI SAF sea-ice concentration, GFS winds, GEOS-FP
+                 aerosol and MODIS NBAR
     clear        clear-sky composite of the downloaded days
     terrain      decode the ETOPO GeoTIFF for the builders
     globe        build the global product of a date

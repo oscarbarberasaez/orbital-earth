@@ -5,9 +5,9 @@ renders take on top of the loaded products.
     python examples/benchmark.py --globe <globe> [--patch <patch> | --tiles <tiles>]
         [--backend torch|warp] [--quality exact|realtime] [--output bench.json]
 
-Views from 420 km around Hawaii (the patch of the README covers them): "nadir" (a 50 mm lens
-straight down), "oblique" (50 mm towards the islands and the horizon), "limb" (24 mm along
-the horizon), "night" (the oblique view at local midnight: lights, airglow, the Moon) and
+Views from 420 km around Hawaii (the Hawaii patch of docs/data.md covers them): "nadir" (a
+50 mm lens straight down), "oblique" (50 mm towards the islands and the horizon), "limb" (24 mm
+along the horizon), "night" (the oblique view at local midnight: lights, airglow, the Moon) and
 "environment" (the equirectangular map of the earthshine, 2048 x 1024). The images are
 1920 x 1080 unless --width/--height say otherwise. With --tiles the first render of a view
 also assembles its full-resolution patch; the steady ones reuse it.
