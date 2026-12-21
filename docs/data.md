@@ -169,7 +169,7 @@ reflectance against its clear background, r = (R − Rb) / (1 − Rb):
   neither the Blue Marble nor the month's composite (on the Altiplano of 2026-09-22 the
   composite saw 0.14 where the day saw 0.33), and true colour cannot tell it from a cloud;
   the retrieval's mask can (1.6 µm). Around Uyuni (20.7–19.8° S, 68.2–66.9° W) the clear land
-  far from the retrieval's clouds with an own reflectance above 0.03 went from 5.8 % to
+  far from the retrieval's clouds whose own reflectance is above 0.03 went from 5.8 % to
   2.4 %: the snow caps of the volcanoes left, the cumulus of the eastern range stayed. The
   retrieval is NOAA-20's, ~50 min before NOAA-21: a cumulus born on a peak in between, 10 km
   from any other, is lost.

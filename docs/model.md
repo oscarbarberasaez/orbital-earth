@@ -176,11 +176,13 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   (2026-08-05, NOAA-21, clouds every day) has a median saturation of 0.10 (95 % under 0.26);
   that of the Dead Sea's southern evaporation ponds and salt (2026-09-22) 0.42. Until
   2026-12-20 the test took the land's (0.3, 0.6): 53 % of the Dead Sea's bright excess (in
-  luminance) went for cloud and its green ponds came out grey, (0.042, 0.045, 0.045) for
+  luminance) went for cloud and its green ponds came out grey, (0.042, 0.045, 0.045) against
   (0.074, 0.089, 0.072) now (median surface reflectance, a test box over the Levant built
-  with the tiles' fits); 15 % now, and over the boreal lakes 68 % for 72 %. Its clouds are the excess over that background (the sea's, a low
-  percentile raised by the satellite's glint, is the land's brightness around a lake). The relief keeps
-  its level there (the sea is flattened to 0 m). From 2026-12-19 to 2026-12-20 inland water
+  with the tiles' fits). Now 15 % of the Dead Sea's bright excess goes for cloud (53 % before),
+  and 68 % over the boreal lakes (72 % before); measured once with a script of our own, not in
+  validation/. Inland water's clouds are the excess over that background (the sea's, a low
+  percentile raised by the satellite's glint, is the land's brightness around a lake). The
+  relief keeps its level there (the sea is flattened to 0 m). From 2026-12-19 to 2026-12-20 inland water
   was drawn as land, with the clear days' colour and no glint (`inland_water` "land" keeps
   that rule): the Dead Sea's glint, which the photographs show in sharp patches (below), was
   missing. Until 2026-12-19 water below sea level counted as sea (the rule was water above
@@ -314,7 +316,7 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   5772 K blackbody of `radiometry`; with the negative lobes the blue channel's cross section
   comes out negative (−0.13 × 10⁻²¹ cm²), as no absorber's is. Plain means over 580–680,
   500–580 and 420–500 nm are 3.37, 2.95 and 0.40 × 10⁻²¹ cm²; the model used 3.5, 2.4 and
-  0.6 × 10⁻²¹ cm² (an own choice) until 2026-12-19.
+  0.6 × 10⁻²¹ cm² (a choice of our own) until 2026-12-19.
 - **Single scattering.** Each view ray takes 32 mid-point samples. The transmittance to the
   Sun is integrated in 16 samples, crowded towards the point, along the refracted ray. The
   bending is found by bisection.
@@ -354,7 +356,7 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   setting Sun is flattened and reddened: 0.57° at the horizon (the Astronomical Almanac adopts
   34′ = 0.567°, 2019, glossary, and its formula on p. B87 gives 34.1′ at 1010 mbar and 10 °C),
   and a ray passing at a tangent height h_t is
-  bent by 2 × 0.57° × exp(−h_t / 8 km). That exponential is an own choice: the bending of an
+  bent by 2 × 0.57° × exp(−h_t / 8 km). That exponential is a choice of our own: the bending of an
   exponential atmosphere of 8 km scale height (Melbourne et al. 1994, eqs. 7.24–7.28, whose
   exact integral gives 20.23 mrad, 1.16°, at h_t = 0).
 
@@ -382,13 +384,13 @@ to the photograph's from 0.95 to 0.35 decades, and the cloudy 4 km blocks kept 8
 photograph's cloud excess instead of 28 %. Over the Nile delta (ISS075-E-150524, 400 m pixels)
 the cover went from 2.2 % to 3.6 % against the photograph's 1.0 % and the gap from 0.31 to
 0.51 decades (the blocks kept 84 % of the excess instead of 70 %): its cumulus are smaller
-than the 490 m texel, and with their reflectance kept more texels pass the threshold. The new
-test also takes for cloud the edges of salt flats when they differ from the month's composite
+than the 490 m texel, and with their reflectance kept more texels pass the threshold
+(measured once with a script of our own, not in validation/). The new test also takes for cloud the edges of salt flats when they differ from the month's composite
 (Salar de Uyuni's shore): the old test did too, a little less. Late snow on high ground is not
 cloud since 2026-12-20: above 4000 m, where the day's retrieval sees no cloud within 10 km, the
 excess is surface (docs/data.md, What the builders do).
 Over the Sahel at 2026-09-22 a smooth beige excess (a dust veil) passes too: 33 % of the clear
-land away from the retrieval's clouds gets an own reflectance above 0.03. Tried and left out
+land away from the retrieval's clouds has an own reflectance r above 0.03. Tried and left out
 (2026-12-20): weighting the excess down where GEOS-FP's dust optical depth at 550 nm is above
 0.15–0.3 and the excess is smooth and coloured, or raising the grey offset's cap with the
 dust's optical depth. The acceptance was fixed beforehand: the Sahel's false positives halved,
@@ -603,7 +605,8 @@ what lies below it and dims the sunlight on the ground.
   elsewhere a thin veil fades smoothly.
 - The retrieval's high clouds without an optical thickness get τ = 0.4 (`thin_tau` of
   `data.patch.veil_optical_depth`; the build setting `veil_thin_tau`). Fitted on 2026-12-20
-  against geostationary red reflectance (4 km cells over sea where the veil is at least 80 %
+  (measured once with a script of our own, not in validation/) against geostationary red
+  reflectance (4 km cells over sea where the veil is at least 80 %
   this default and the product otherwise nearly clear, NOAA-20's pass within 20 min, the
   background's bias per geometry box taken from clear cells; the product built without moving
   its clouds, so the veil stays where NOAA-20 saw it): GOES-18 ABI band 2 at 21:40 UTC on
@@ -611,8 +614,8 @@ what lies below it and dims the sunlight on the ground.
   render's median excess over ABI +0.010 in reflectance factor at 0.4); Himawari-9 AHI band 3
   at 04:40 UTC, out of sample, 0.40 (0.35–0.48, 3113 cells; −0.005 at 0.27). The tolerance
   fixed beforehand, 0.27 ± (0.3 × 0.27 + 0.03) = 0.16–0.38, is missed, so the default stays
-  0.4: the two satellites' intervals together span 0.24–0.48. 77 % of ABI's cells are cloudy in its own mask: the veil is a real
-  cloud there. Over Huvadhu atoll (ISS075-E-39846 and
+  0.4: the two satellites' intervals together span 0.24–0.48. 77 % of ABI's cells are cloudy
+  in its own mask: the veil is a real cloud there. Over Huvadhu atoll (ISS075-E-39846 and
   39849, 2026-08-17 08:58 UTC) 82 % of the high-cloud pixels of NOAA-20's retrieval (07:47,
   70 min earlier) have none: a sheet of τ ≈ 0.34–0.40 (after the smoothing) over the
   photographs' left third, where they show at most a faint haze. Seen obliquely it is a band
@@ -659,8 +662,8 @@ The night side has three sources of light:
   (2026-09-13, Europe and the United States, `data.lights.calibrate`), it saturates early, at
   ~12 nW cm⁻² sr⁻¹ (median 8, upper quartile 17; 12 % of the lit pixels, suburbs and city
   centres alike), and below that rises as v^0.5–0.85 (taken as 8 v^0.85 nW). The saturated
-  value (an own measurement) is ~9·10⁻⁷ of the luminance of a white Lambertian panel square to
-  the Sun (~350 lm W⁻¹ in the band, an own estimate: the band's spectral response, NOAA's, and
+  value (a measurement of our own) is ~9·10⁻⁷ of the luminance of a white Lambertian panel square to
+  the Sun (~350 lm W⁻¹ in the band, an estimate of our own: the band's spectral response, NOAA's, and
   measured street-lamp spectra, LICA-UCM's, give 333–451 lm W⁻¹ for high-pressure sodium and
   ~600 for 4000 K LEDs; our calculation). City centres brighter than that are lost in the composite: they render as
   plateaus. The composite draws the brightest centres white, where red less blue would read
@@ -736,12 +739,13 @@ agrees with JPL Horizons over Paris to 0.1° in azimuth and elevation (244.9° a
 0.4° in phase angle (68.6°, 68.3 % lit), and lights the scene with it. The pose is found with
 the method of the daytime photographs (`examples/validate_iss.py`, which renders only by day)
 adapted to the log luminance of the city lights instead of the colour, in a script of our own
-that is not in validation/: the ISS 0.4° south and 1.5° east of the catalogue's nadir (47.4° N, 8.5°
-E: the catalogue's point is ~120 km, some 16 s of flight, off), the focal length as catalogued
+that is not in validation/: the ISS 0.4° south and 1.5° east of the catalogue's nadir
+(47.4° N, 8.5° E: the catalogue's point is ~120 km, some 16 s of flight, off), the focal length as catalogued
 (24 mm; 3 % longer or shorter correlates worse), normalised cross-correlation 0.78 against 0.25
 at the catalogue's nadir.
 
-The statistics were fixed before measuring, on the display luminance of each image as it is seen
+The statistics were fixed before measuring (and measured once with a script of our own, not
+in validation/), on the display luminance of each image as it is seen
 (the photograph's JPEG; the render through `camera_look`), in 8 × 8 px blocks (~4 km, twice the
 2 km blur of the lights' composite) of the ground clear in both: northern France, south of the
 Channel coast, clear in the photograph and outside the product's clouds, within 70 % of the
