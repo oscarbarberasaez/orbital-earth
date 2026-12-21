@@ -14,7 +14,10 @@ Its parts:
   - a fibrous cirrus veil.
 - **Surface.** A clear surface: a month of cloud-free VIIRS days, the Blue Marble Next
   Generation and the ETOPO relief. With the day's MODIS NBAR the land takes its reflectance
-  and a RossThick-LiSparse-R bidirectional shape (its two parameters provisional).
+  and a RossThick-LiSparse-R bidirectional shape (its two parameters provisional). The water
+  comes from the MODIS/SRTM water mask (~250 m), each texel's share of it: coasts and lakes
+  with their own colour and sun glint, reefs and shoals seen through shallow water as surface,
+  and fresh snow on high ground as surface, not cloud.
 - **Atmosphere.** Rayleigh, aerosol and ozone, multiple scattering, the refraction of a low
   Sun, the twilight limb and the sun glint on the sea. The aerosol has OPAC's maritime Mie
   optics and, in a product built for an instant, the day's optical depth from GEOS-FP, with
@@ -489,13 +492,20 @@ for the engine examples.
     global layer) and capped at 12 km by the GIBS colour scale; the cirrus are a veil at 10 km.
   - Independent columns: lit sides and shadows between clouds only through an approximate
     relief term.
-  - Detail below ~490 m (patch) or ~2.6 km (global) is synthetic or absent.
+  - Detail below ~490 m (patch) or ~2.6 km (global) is synthetic or absent; cumulus smaller
+    than the texel can be drawn with an option (`subtexel_cumulus`, off by default,
+    provisional).
 - **Ice.** Over permanent ice and snow (land that the Blue Marble and the month's clear
   composite both see white) clouds are not separated from the ice: true colour cannot tell
   them apart, and the ice is drawn as surface. Over sea ice (its concentration from the OSI SAF
   microwave analysis, through the clouds) only what is brighter than the ice is cloud, so ice
   brighter than the day's typical one reads as thin cloud, and clouds over the ice lose
-  contrast.
+  contrast. A fresh snowfall is told from cloud only above 4000 m and where the day's
+  retrieval sees no cloud within 10 km; elsewhere it reads as cloud.
+- **Water.** The sea glints with one Cox–Munk roughness for the local wind: no calm slicks
+  or rough patches (a lake seen near the mirror direction renders uniformly white). A shallow
+  sea floor is the day's coloured excess at the top of the atmosphere, somewhat darker than it
+  is.
 - **Night side.** City lights come from the NASA Black Marble 2016 composite at ~2 km, so they
   are of 2016 and blur into blocks below that scale; they do not light the air around them.
   The composite saturates at ~12 nW cm⁻² sr⁻¹ (calibrated against the VIIRS radiance): city
