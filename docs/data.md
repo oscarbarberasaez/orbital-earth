@@ -108,12 +108,14 @@ The data of 2026-09-22 behind the figures of the docs:
 | global product (`globe --at 2026-09-22T22:20:00Z`, with aerosol.npy, the NBAR land, the water and ice fractions and the night lights on the Black Marble's grid; built 2026-12-19) | 11 | 306 MB | `SHA256SUMS` in the folder (its sha256 `dd085b69c7ef658a6fe8402d2a349bda077185a9d7be73a0bf07e9803d53e2fe`) |
 | global product at the ISS photographs' time (`globe --at 2026-09-22T11:17:00Z`; built 2026-12-19) | 11 | 304 MB | `SHA256SUMS` in the folder (its sha256 `9736b90f0d4809591974c719156e43ec581ad53ac6de040f25039eceacebd3b5`) |
 | tiled product (from the global product of 22:20, with the water fractions and an optional cirrus halo, τ0 0.06 and 25 km, that renders ignore by default; built 2026-12-19) | 3 203 | 19 GB | `SHA256SUMS` in the folder (its sha256 `1ec47b94959c15853aa3c123f68013222810e30a6b75d8bee553b857a200effb`) |
+| [release v2.0.0](https://github.com/oscarbarberasaez/orbital-earth/releases/tag/v2.0.0) `globe-2026-09-22.zip` (the global product of 22:20, built by this version) | 1 | **TODO** | sha256 **TODO** |
 | [release v1.0.0](https://github.com/oscarbarberasaez/orbital-earth/releases/tag/v1.0.0) `globe-2026-09-22.zip` | 1 | 282 MB | sha256 `fef87a456a0041fbe6442e6184124d09b04d6626b9d077c41acc34f663a44b2a` |
 
-The release's global product renders with this version as it is. It is not byte-identical to
-the global product above. Its `globe.json` shows that version 1.0.0's `orbital-earth globe` built
-it from the same input folders, and its fitted statistics differ from the other's in the third
-or fourth digit.
+The release v2.0.0's global product is the one to start from. The release v1.0.0's still
+renders with this version, but it has no water fractions, no NBAR land and no aerosol of the
+day: the renderer takes their fallbacks (water told by its colour, the land Lambertian with
+GIBS's colour, the aerosol profile's 0.127 everywhere). Its `globe.json` shows that version
+1.0.0's `orbital-earth globe` built it from the same input folders.
 
 ## Building the products
 

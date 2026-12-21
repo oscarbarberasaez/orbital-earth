@@ -116,18 +116,22 @@ otherwise they run eagerly (`ORBITAL_EARTH_COMPILE=0|1` forces it).
 ## Quick start with a ready-made product
 
 To see a first image without downloading or building the data (no extra needed), take the
-global product of 2026-09-22 (~2.6 km, built with `globe --at 2026-09-22T22:20:00Z`) from the
-[release](https://github.com/oscarbarberasaez/orbital-earth/releases/tag/v1.0.0):
+global product of 2026-09-22 (~2.6 km, built by this version with
+`globe --at 2026-09-22T22:20:00Z`: the water fractions, the NBAR land and the day's aerosol)
+from the [release v2.0.0](https://github.com/oscarbarberasaez/orbital-earth/releases/tag/v2.0.0)
+(size and SHA-256: **TODO**, in docs/data.md):
 
-    curl -LO https://github.com/oscarbarberasaez/orbital-earth/releases/download/v1.0.0/globe-2026-09-22.zip
+    curl -LO https://github.com/oscarbarberasaez/orbital-earth/releases/download/v2.0.0/globe-2026-09-22.zip
     unzip globe-2026-09-22.zip
     echo '{"over": [30, -165, 3000e3], "look_at": [15, -140], "width": 1920, "height": 1080, "hfov_deg": 50}' > camera.json
     orbital-earth render --globe globe-2026-09-22 --camera camera.json --utc 2026-09-22T22:30:00Z --output pacific.png
 
 That is the Pacific from 3000 km. At ~2.6 km the global product suits views from that high;
 from a low orbit it blurs, and the tiled product or a patch (below) give the ground its ~490 m.
-The archive carries the attribution of its sources (`ATTRIBUTION.txt`). The sections below
-build the same product, and the full-resolution ones, for any date.
+The archive carries the attribution of its sources (`ATTRIBUTION.txt`). The archive of the
+release v1.0.0 still renders, but with the fallbacks of a product without them: water told by
+its colour, Lambertian land with GIBS's colour, the aerosol profile everywhere. The sections
+below build the same product, and the full-resolution ones, for any date.
 
 ## Data
 
