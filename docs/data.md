@@ -189,13 +189,13 @@ With the clear surface they write each texel's shares of open water and of ice a
 (fractions.png in a global product, R and G in 1/255; `fractions`, two channels, in a tiled
 product's blocks): the water's, GIBS's water mask (~250 m; without it, the Blue Marble's
 own at ~490 m) averaged over the texel, times one less the sea ice's concentration; a texel
-is water where it is at least half. Inland water (off the relief's ocean: `terrain` also writes etopo2022-30s-ocean.npy, the cells at or
-below sea level joined to the world ocean or in another such region of more than 1e5 km² (the
-Caspian's basin alone), grown by one cell; the lakes below sea level, the Dead Sea and the Sea
-of Galilee, and the lakes whose bed ETOPO gives below sea level, as Superior or Baikal, are
-inland whole, where until 2026-12-19 only water above 1 m was; without that file the builders
-keep the earlier rule) is water with its glint since 2026-12-20 (from 2026-12-19 drawn as
-land, `inland_water` "land");
+is water where it is at least half. Inland water (off the relief's ocean: `terrain` also writes
+etopo2022-30s-ocean.npy, the cells at or below sea level joined to the world ocean or in another
+such region of more than 1e5 km² (the Caspian's basin alone), grown by one cell; the lakes below sea
+level, the Dead Sea and the Sea of Galilee, and the lakes whose bed ETOPO gives below sea level, as
+Superior or Baikal, are inland whole, where until 2026-12-19 only water above 1 m was; without that
+file the builders keep the earlier rule) is water with its glint since 2026-12-20 (from 2026-12-19
+drawn as land, `inland_water` "land");
 the ice's, the land ice's on the rest and the sea ice's concentration on the water. The
 renderer weights the glint by the first (docs/model.md, Coasts and lakes); a product without
 them falls back to the texel's colour.

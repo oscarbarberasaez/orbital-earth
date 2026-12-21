@@ -272,8 +272,8 @@ The warp backend has two tiers, `quality=`:
   night, terminator, limb, a moving camera), it passes the strictest tier of that comparison,
   set from what separates two runs of the PyTorch renderer with different random draws: mean
   ΔE00 ≤ 0.3, PSNR ≥ 42 dB, 95 % of the pixels within 2 levels of 8 bits, and limits on flicker
-  and on one-frame jumps (each relaxed where those two runs differ more). `orbital_earth.fast.RealtimeOptions` holds its
-  settings.
+  and on one-frame jumps (each relaxed where those two runs differ more).
+  `orbital_earth.fast.RealtimeOptions` holds its settings.
 
 From the command line, `orbital-earth render` and `orbital-earth serve` take `--backend
 auto|torch|warp` (default `auto`) and `--quality exact|realtime` (default `exact`);
@@ -325,8 +325,9 @@ Loading the global and tiled products takes 4–5 s (4.1–4.8 s with PyTorch, 4
 warp). The first view of a process also assembles its patch and, with PyTorch and Triton,
 compiles the fused kernels: 20–21 s with PyTorch, 2.0 s with warp, whose kernel is compiled
 once per machine and version and then cached on disk (155 s the first time). The peak of
-PyTorch's allocator over these views was 5.5 GB with PyTorch and 4.2 GB with warp. Without Triton (`ORBITAL_EARTH_COMPILE=0`, or Windows without
-Triton) the PyTorch backend runs eagerly: slower, with no compilation.
+PyTorch's allocator over these views was 5.5 GB with PyTorch and 4.2 GB with warp. Without Triton
+(`ORBITAL_EARTH_COMPILE=0`, or Windows without Triton) the PyTorch backend runs eagerly: slower,
+with no compilation.
 
 A video, `examples/render_orbit.py` at 1920 x 1080 on the tiled product: 300 frames a 3.1 s
 step apart, from the day over North America through the dusk to the night over the Atlantic,

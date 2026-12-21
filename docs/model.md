@@ -1,7 +1,8 @@
 # The model
 
 orbital-earth traces one or more rays per pixel from the camera against the WGS84
-ellipsoid, on the GPU with PyTorch. The works cited below by author and year are in
+ellipsoid, on the GPU with PyTorch, or with one NVIDIA Warp kernel per frame (the optional warp
+backend of the README). The works cited below by author and year are in
 [`references.bib`](references.bib).
 
 The ellipsoid is rendered as the sphere of the equatorial radius a, in a space stretched by
@@ -105,10 +106,10 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
     matches PyTorch within 1e-4 (tests/test_brdf.py).
   - Against GOES-18 ABI (2026-09-22, 16:20–22:20 UTC, ~21 000 clear land cells of 4 km; median
     of render / ABI − 1, red C02 and blue C01): −0.24 and −0.06 on the product with the day's
-    aerosol and GIBS's land (a product built during development on 2026-12-18), −0.21 and −0.08 with the NBAR alone,
-    +0.03 and 0.00 with the NBAR and its BRDF (another of 2026-12-18; the red's spread, MAD,
-    from 0.048 to 0.034). The clear sea does not change (+0.06 and −0.05 on both). The same
-    cells and geometries the pair was fitted on: not an independent check.
+    aerosol and GIBS's land (a product built during development on 2026-12-18), −0.21 and −0.08 with
+    the NBAR alone, +0.03 and 0.00 with the NBAR and its BRDF (another of 2026-12-18; the red's
+    spread, MAD, from 0.048 to 0.034). The clear sea does not change (+0.06 and −0.05 on both). The
+    same cells and geometries the pair was fitted on: not an independent check.
   - On three hours left out of the fit, rendered on that product with the NBAR one ray a 4 km cell
     (1500 clear land cells each; the top of the atmosphere, median of render / ABI − 1): the
     red +0.01 (GOES-18 at 16:00, the Sun ahead), −0.08 (GOES-18 at 21:10, the hot spot seen
@@ -148,20 +149,20 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   90–92.25° W) it marks 0.5 % water, GIBS's mask 16 %, and the photographs from the ISS
   show those lakes. Where GIBS's mask has water the Blue Marble draws as land, its shading of
   the sea is not used (the clear ocean's colour): along the Levant coast it drew a fringe of
-  the land's colour, sRGB (68, 75, 58) on the texels of the water's edge, now (33, 38, 50). The glint is weighted by the water's share and the land's
-  bidirectional reflectance by the land's (one less the two shares; ice stays Lambertian),
-  each texel's albedo being already the area mean of the two colours. Before, a texel was
-  water or not by its own blurred colour (dark and blue): along a coast the mixed texels,
-  darker than the land, were taken as land and drew a dark fillet without glint between the
-  bright land and the glinting sea. In a view of the Mediterranean coast at 11:17 UTC on
-  2026-09-22 (on a global product built for 11:17 UTC; the camera: TODO) the 3037 pixels of that fillet go from sRGB (41, 66, 89) to (95, 119,
-  132), the sea beside them (99, 120, 144); across the coast in column 1600 the luminance went
-  85, 74, 58, 50 down to the shore and back up to 129 at sea, now 149, 145, 139, 131, 127
-  falling smoothly to the sea's. A product without the map (built before) keeps the binary
-  test. Clear water's colour is still the deep ocean's reflectance scaled to at most 0.15
-  (turbid shallows), now scaled as a whole: a clip per channel at 0.15 changed its hue.
-  Inland water (off the relief's ocean, docs/data.md) is water since 2026-12-20: it glints
-  (its share of open water, as the sea's), and its colour is its own, not the Blue Marble's
+  the land's colour, sRGB (68, 75, 58) on the texels of the water's edge, now (33, 38, 50). The
+  glint is weighted by the water's share and the land's bidirectional reflectance by the land's (one
+  less the two shares; ice stays Lambertian), each texel's albedo being already the area mean of the
+  two colours. Before, a texel was water or not by its own blurred colour (dark and blue): along a
+  coast the mixed texels, darker than the land, were taken as land and drew a dark fillet without
+  glint between the bright land and the glinting sea. In a view of the Mediterranean coast at 11:17
+  UTC on 2026-09-22 (on a global product built for 11:17 UTC; the camera: TODO) the 3037 pixels of
+  that fillet go from sRGB (41, 66, 89) to (95, 119, 132), the sea beside them (99, 120, 144);
+  across the coast in column 1600 the luminance went 85, 74, 58, 50 down to the shore and back up to
+  129 at sea, now 149, 145, 139, 131, 127 falling smoothly to the sea's. A product without the map
+  (built before) keeps the binary test. Clear water's colour is still the deep ocean's reflectance
+  scaled to at most 0.15 (turbid shallows), now scaled as a whole: a clip per channel at 0.15
+  changed its hue. Inland water (off the relief's ocean, docs/data.md) is water since 2026-12-20: it
+  glints (its share of open water, as the sea's), and its colour is its own, not the Blue Marble's
   shading of the sea: the day's where the day sees it clear (its excess over the lake's clear
   background, the clear days' composite, else the day's low percentile around it, under
   `lake_clear`, 0.02 in luminance), else the composite's. Both are reflectances at the top
@@ -182,8 +183,8 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   and 68 % over the boreal lakes (72 % before); measured once with a script of our own, not in
   validation/. Inland water's clouds are the excess over that background (the sea's, a low
   percentile raised by the satellite's glint, is the land's brightness around a lake). The
-  relief keeps its level there (the sea is flattened to 0 m). From 2026-12-19 to 2026-12-20 inland water
-  was drawn as land, with the clear days' colour and no glint (`inland_water` "land" keeps
+  relief keeps its level there (the sea is flattened to 0 m). From 2026-12-19 to 2026-12-20 inland
+  water was drawn as land, with the clear days' colour and no glint (`inland_water` "land" keeps
   that rule): the Dead Sea's glint, which the photographs show in sharp patches (below), was
   missing. Until 2026-12-19 water below sea level counted as sea (the rule was water above
   1 m of relief), so the Sea of Galilee and the Dead Sea were drawn as sea where the water
@@ -195,8 +196,8 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   `shallow_depth`) the day's excess over the water's background is the bottom seen through
   the water as far as it is coloured (its saturation from 0.25 to 0.45, `shallow_chroma`;
   clouds are grey): surface, added to the clear ocean's colour, not cloud. Not on the texels
-  beside the land, where the day's coast a texel off the mask is a coloured excess too. Until 2026-12-20
-  the turquoise of reefs and atolls, ~0.4–0.9 in saturation on the day over the Maldives
+  beside the land, where the day's coast a texel off the mask is a coloured excess too. Until
+  2026-12-20 the turquoise of reefs and atolls, ~0.4–0.9 in saturation on the day over the Maldives
   (S-NPP, 2026-08-17), was taken for cloud, and the Blue Marble, dark there, gave the sea
   little of it. The excess is the top-of-atmosphere one, not divided by the air's two-way
   transmittance (~0.7–0.8 in green at these angles): the bottom comes out somewhat darker
@@ -295,14 +296,14 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   nitrate + brown carbon) / (those + sea salt + dust), from GEOS-FP's per-species optical
   depths of the same mean (SUEXTTAU, OCEXTTAU, BCEXTTAU, NIEXTTAU, BREXTTAU, SSEXTTAU,
   DUEXTTAU; since 2026-12-19 the server no longer serves BREXTTAU, and a mean fetched since
-  is without brown carbon in the share, its file's `species` listing those used). A second table holds OPAC's *continental average* at 80 % relative humidity
-  (Hess et al. 1998, Table 4: water soluble 7000, insoluble 0.4 and soot 8300 cm⁻³; at
-  550 nm g = 0.7035, ω = 0.925, Ångström 1.42 between 0.5 and 0.8 µm; Table 3: 0.703, 0.925,
-  1.42). Each ray reads the share where it reads the optical depth and takes the phase
-  function linearly between the two tables (PyTorch, Warp exact and realtime;
-  `aerosol_mix=False`, or a product without the map, keeps the maritime table). Only the phase
-  is mixed: the extinction's colour, the single-scattering albedo and the delta scaling's g
-  stay the maritime ones (provisional: the continental average absorbs, ω 0.925 against
+  is without brown carbon in the share, its file's `species` listing those used). A second table
+  holds OPAC's *continental average* at 80 % relative humidity (Hess et al. 1998, Table 4: water
+  soluble 7000, insoluble 0.4 and soot 8300 cm⁻³; at 550 nm g = 0.7035, ω = 0.925, Ångström 1.42
+  between 0.5 and 0.8 µm; Table 3: 0.703, 0.925, 1.42). Each ray reads the share where it reads the
+  optical depth and takes the phase function linearly between the two tables (PyTorch, Warp exact
+  and realtime; `aerosol_mix=False`, or a product without the map, keeps the maritime table). Only
+  the phase is mixed: the extinction's colour, the single-scattering albedo and the delta scaling's
+  g stay the maritime ones (provisional: the continental average absorbs, ω 0.925 against
   0.997, so a continental haze comes out too bright; mixing them changes the sunlight's tables
   and the multiple scattering's, which are the profile's). On 2026-09-22 22:30 UTC the share
   averages 0.58 over the globe, weighted by area and optical depth.
@@ -385,13 +386,13 @@ photograph's cloud excess instead of 28 %. Over the Nile delta (ISS075-E-150524,
 the cover went from 2.2 % to 3.6 % against the photograph's 1.0 % and the gap from 0.31 to
 0.51 decades (the blocks kept 84 % of the excess instead of 70 %): its cumulus are smaller
 than the 490 m texel, and with their reflectance kept more texels pass the threshold
-(measured once with a script of our own, not in validation/). The new test also takes for cloud the edges of salt flats when they differ from the month's composite
-(Salar de Uyuni's shore): the old test did too, a little less. Late snow on high ground is not
-cloud since 2026-12-20: above 4000 m, where the day's retrieval sees no cloud within 10 km, the
-excess is surface (docs/data.md, What the builders do).
-Over the Sahel at 2026-09-22 a smooth beige excess (a dust veil) passes too: 33 % of the clear
-land away from the retrieval's clouds has an own reflectance r above 0.03. Tried and left out
-(2026-12-20): weighting the excess down where GEOS-FP's dust optical depth at 550 nm is above
+(measured once with a script of our own, not in validation/). The new test also takes for cloud the
+edges of salt flats when they differ from the month's composite (Salar de Uyuni's shore): the old
+test did too, a little less. Late snow on high ground is not cloud since 2026-12-20: above 4000 m,
+where the day's retrieval sees no cloud within 10 km, the excess is surface (docs/data.md, What the
+builders do). Over the Sahel at 2026-09-22 a smooth beige excess (a dust veil) passes too: 33 % of
+the clear land away from the retrieval's clouds has an own reflectance r above 0.03. Tried and left
+out (2026-12-20): weighting the excess down where GEOS-FP's dust optical depth at 550 nm is above
 0.15–0.3 and the excess is smooth and coloured, or raising the grey offset's cap with the
 dust's optical depth. The acceptance was fixed beforehand: the Sahel's false positives halved,
 and the clouds with a retrieved optical thickness losing at most 2 % of their reflectance there
@@ -439,10 +440,10 @@ reach 15–17 km) are drawn at 12 km.
   Measured on the ISS photographs (the power of the excess over the P10 background in
   octave bands, mean |log10| of the render's to the photograph's over 0.5–8 km; the global
   product of docs/data.md and a tiled product of 2026-09-22 rebuilt from it during development
-  on 2026-12-20; measured once with a script of our own, not in validation/): at ell 300 m, r_c 0.35, edge 0.08, dome 0.5,
-  ISS075-E-150533 went from 0.39 / 0.50 (sea, the windows of even / odd index) and
-  0.36 / 0.35 (land) to 0.25 / 0.55 and 0.20 / 0.31; on the sea of even index the bands of
-  0.25–0.5 / 0.5–1 / 1–2 km went from -1.53 / -0.86 / -0.14 (log10) to +0.38 / +0.21 / +0.07,
+  on 2026-12-20; measured once with a script of our own, not in validation/): at ell 300 m, r_c
+  0.35, edge 0.08, dome 0.5, ISS075-E-150533 went from 0.39 / 0.50 (sea, the windows of even / odd
+  index) and 0.36 / 0.35 (land) to 0.25 / 0.55 and 0.20 / 0.31; on the sea of even index the bands
+  of 0.25–0.5 / 0.5–1 / 1–2 km went from -1.53 / -0.86 / -0.14 (log10) to +0.38 / +0.21 / +0.07,
   those of 2–8 km stay ~+0.3 too strong (the product's), and the median diameter of the
   clouds (D50) from 2.24 km to 1.39 km against the photograph's 0.96 km. On ISS075-E-150524,
   whose render already covers three times more than the photograph, nothing gains.
@@ -482,8 +483,8 @@ not moved at all; 1.51 km in the product itself, 1.18 km in the photograph), and
 metric's mean gap in power over 0.5–8 km from 0.50 to 0.41 decades. The mean wind of
 the 45 hPa below the top (three slices in pressure, the standard atmosphere's heights), as
 Velden & Bedka's layer, was tried on 2026-12-19 and left out: on the same product
-(the product with the NBAR of 2026-12-18) it erred by 8.88 km smoothed and 5.50 km raw (`validation/advection.py`)
-against the single height's 8.63 and 5.41 km.
+(the product with the NBAR of 2026-12-18) it erred by 8.88 km smoothed and 5.50 km raw
+(`validation/advection.py`) against the single height's 8.63 and 5.41 km.
 
 Check (independent review), NOAA-21 moved to the times NOAA-20 saw the same clouds (44–56 min
 later or earlier), in 339 tiles of ~250 km in six regions (tropics, mid-latitudes, the southern
@@ -527,8 +528,8 @@ crystals 0.48–0.59 within 5° (Reinhardt et al. 2014, table 1 and supplement),
 at 10–20°. So f = 0.60 for both (`GLINT_FORWARD_SHARE`; 1 − f from 0.34 to 0.46 over the lobe's
 width): provisional, single scattering. Neither f = g (0.86: everything within ~45°) nor the
 delta-Eddington f = g² (0.75, ~25°) fits a lobe of 10–20°; under τ = 10 at μ0 = μ = 1 they let
-through 7 % and 0.6 % of the glint, f = 0.60 0.03 %. `glint_forward_peak` (a key of the
-globe's settings) sets f; false takes the bare Beer–Lambert exp(−τ (1/μ0 + 1/μ)). Until 2026-12-19
+through 7 % and 0.6 % of the glint, and f = 0.60 lets through 0.03 %. `glint_forward_peak` (a key
+of the globe's settings) sets f; false takes the bare Beer–Lambert exp(−τ (1/μ0 + 1/μ)). Until 2026-12-19
 the glint was transmitted like the diffuse light: in `tests/test_render.py` a cloud over the
 mirror point under a zenith Sun let through 14 % of the clear glint; it now lets through less
 than 0.3 % (10⁻⁶ with the bare law), so the glint no longer shows through thick clouds as a
@@ -549,18 +550,18 @@ table of the air uses above.
 **Angular reflectance (`cloud_shading="table"`, the default).** The march's closed form for a
 uniform slab, μ0 ρm(τ, μ0, μ) with ρm = (1 + (1 − g)μ/μ0)/μ · (1 − e^(−τa))/a, a = 1/μ + (1 − g)/μ0,
 has no phase function: no forward peak, no glory or cloudbow, and a thin cloud that does not
-brighten at a low Sun. Each ray's cloud light is multiplied by K = I(τ̄, μ0, μ, φ)/(μ0 ρm(τ̄, μ0, μ)),
-so that a uniform slab sends what a radiative-transfer solution gives for it:
+brighten at a low Sun. Each ray's cloud light is multiplied by K = I(τ̄, μ0, μ, φ)/(μ0 ρm(τ̄, μ0,
+μ)), so that a uniform slab sends what a radiative-transfer solution gives for it:
 
-- I = μ0 ρ from a table (`orbital_earth/cloud_table.npz`, built by `orbital_earth.data.cloud_table`):
-  liquid water droplets, Mie scattering by a gamma size distribution (effective radius 10 µm,
-  effective variance 0.1, as in the IPRT case A5 of Emde et al. 2015; Hansen & Travis 1974,
-  eq. 2.56; water index of Hale & Querry 1973, Table I, p. 557), three wavelengths per camera
-  channel; a non-absorbing slab over a black surface solved with DISORT (Stamnes et al. 1988;
-  PythonicDISORT, Ho 2024, 128 streams, δ-M of Wiscombe 1977 with the TMS correction of
-  Nakajima & Tanaka 1988, §2.4, eq. 15; their IMS correction, eq. 23, which PythonicDISORT
-  also applies, touches only downward directions) on 27 optical depths (1/16 to 512), 19 Sun
-  and 19 view zenith angles and 19 relative azimuths;
+- I = μ0 ρ from a table (`orbital_earth/cloud_table.npz`, built by
+  `orbital_earth.data.cloud_table`): liquid water droplets, Mie scattering by a gamma size
+  distribution (effective radius 10 µm, effective variance 0.1, as in the IPRT case A5 of Emde et
+  al. 2015; Hansen & Travis 1974, eq. 2.56; water index of Hale & Querry 1973, Table I, p. 557),
+  three wavelengths per camera channel; a non-absorbing slab over a black surface solved with DISORT
+  (Stamnes et al. 1988; PythonicDISORT, Ho 2024, 128 streams, δ-M of Wiscombe 1977 with the TMS
+  correction of Nakajima & Tanaka 1988, §2.4, eq. 15; their IMS correction, eq. 23, which
+  PythonicDISORT also applies, touches only downward directions) on 27 optical depths (1/16 to 512),
+  19 Sun and 19 view zenith angles and 19 relative azimuths;
 - the single scattering in closed form from the phase function at 0.25°, the rest read
   quadrilinearly;
 - τ̄ the column optical depth averaged over the march's steps with the light each gave (a
@@ -630,7 +631,8 @@ what lies below it and dims the sunlight on the ground.
 - Until 2026-12-19 the halo was 0.3 times twice the high clouds' share within a Gaussian of
   40 km (clipped to 1): a plateau of τ = 0.3 between and around high clouds, frayed by
   the fibres, 4–5 times GOES's excess: a whitish film with fibres over clear sea
-  beside every front. The veil is a function of the place, not of the patch it is computed in: its noises
+  beside every front. The veil is a function of the place, not of the patch it is computed in: its
+  noises
 are read at the texels' coordinates on the global grid, its filaments in eight fixed
 directions mixed by the local streak direction, and every smoothing is local (no wrap at a
 patch's edges, no mean over the patch). Two patches over the same ground draw the same fibres
@@ -663,12 +665,13 @@ The night side has three sources of light:
   ~12 nW cm⁻² sr⁻¹ (median 8, upper quartile 17; 12 % of the lit pixels, suburbs and city
   centres alike), and below that rises as v^0.5–0.85 (taken as 8 v^0.85 nW). The saturated
   value (a measurement of our own) is ~9·10⁻⁷ of the luminance of a white Lambertian panel square to
-  the Sun (~350 lm W⁻¹ in the band, an estimate of our own: the band's spectral response, NOAA's, and
-  measured street-lamp spectra, LICA-UCM's, give 333–451 lm W⁻¹ for high-pressure sodium and
-  ~600 for 4000 K LEDs; our calculation). City centres brighter than that are lost in the composite: they render as
-  plateaus. The composite draws the brightest centres white, where red less blue would read
-  them dimmer than the saturated pixels; a pixel of full red is taken as saturated (those white
-  pixels measure a median of 28 nW cm⁻² sr⁻¹ on the same night: still rendered at the plateau). The lights are seen through the clouds and the air.
+  the Sun (~350 lm W⁻¹ in the band, an estimate of our own: the band's spectral response, NOAA's,
+  and measured street-lamp spectra, LICA-UCM's, give 333–451 lm W⁻¹ for high-pressure sodium and
+  ~600 for 4000 K LEDs; our calculation). City centres brighter than that are lost in the composite:
+  they render as plateaus. The composite draws the brightest centres white, where red less blue
+  would read them dimmer than the saturated pixels; a pixel of full red is taken as saturated (those
+  white pixels measure a median of 28 nW cm⁻² sr⁻¹ on the same night: still rendered at the
+  plateau). The lights are seen through the clouds and the air.
   - Their grid is the composite's own (512 px a 9° tile, 20480 × 10240, ~1.95 km), and the
     calibration is applied to its own pixels, where it was measured. The renderer reads them
     with the uniform cubic B-spline (4 × 4 texels, weights ≥ 0 summing to 1, each texel's
@@ -679,10 +682,10 @@ The night side has three sources of light:
   - Until 2026-12-19 the tiles were reduced from 512 to 384 px (the surface's 15360 × 7680
     grid, 4:3 of the composite's) by averaging their sRGB codes before the calibration, and the
     lights were read bilinearly. Seen from 420 km at night (a view of northern Italy; its instant
-    and camera: TODO; ~6 pixels a texel), the bilinear read drew each texel as a square pyramid: the render's mean |second
-    difference| across a texel's centre was 2.2 times that away from them (3.3 against 1.5,
-    sRGB luminance), with a period of three texels from the 4:3 resampling; now 1.1 (2.3
-    against 2.1) and no period. Calibrating the composite's own pixels instead of averaged
+    and camera: TODO; ~6 pixels a texel), the bilinear read drew each texel as a square pyramid: the
+    render's mean |second difference| across a texel's centre was 2.2 times that away from them (3.3
+    against 1.5, sRGB luminance), with a period of three texels from the 4:3 resampling; now 1.1
+    (2.3 against 2.1) and no period. Calibrating the composite's own pixels instead of averaged
     codes raises the lights' area mean by 8.9 % (the same in float and in the 8-bit maps; the
     saturated pixels, 0.2 % of the area, carry 59 % of it): the saturation's test and the
     power law are not linear, and an average of codes is not the codes' average radiance.
@@ -740,9 +743,9 @@ agrees with JPL Horizons over Paris to 0.1° in azimuth and elevation (244.9° a
 the method of the daytime photographs (`examples/validate_iss.py`, which renders only by day)
 adapted to the log luminance of the city lights instead of the colour, in a script of our own
 that is not in validation/: the ISS 0.4° south and 1.5° east of the catalogue's nadir
-(47.4° N, 8.5° E: the catalogue's point is ~120 km, some 16 s of flight, off), the focal length as catalogued
-(24 mm; 3 % longer or shorter correlates worse), normalised cross-correlation 0.78 against 0.25
-at the catalogue's nadir.
+(47.4° N, 8.5° E: the catalogue's point is ~120 km, some 16 s of flight, off), the focal length as
+catalogued (24 mm; 3 % longer or shorter correlates worse), normalised cross-correlation 0.78
+against 0.25 at the catalogue's nadir.
 
 The statistics were fixed before measuring (and measured once with a script of our own, not
 in validation/), on the display luminance of each image as it is seen
@@ -769,9 +772,9 @@ display's white against the photograph's 0.009, 1.2 EV brighter as the ground is
 former white, 9·10⁻⁷ (the city lights' saturated value, chosen with the former curve's toe,
 which crushed the moonlit ground), the curve without a toe put the moonlit ground and the limb's
 band 4.1 EV and the cities 1.7 EV above the photograph's. In the view of northern Italy at
-night from 420 km (Night side, above), the median luminance code of the image goes from 52 with the former white
-to 14 with the new one (its 95th percentile from 212 to 126), no pixel burnt either way. The
-airglow's brightness against the cities cannot be checked this way: in the photograph a lit
+night from 420 km (Night side, above), the median luminance code of the image goes from 52 with the
+former white to 14 with the new one (its 95th percentile from 212 to 126), no pixel burnt either
+way. The airglow's brightness against the cities cannot be checked this way: in the photograph a lit
 pixel is a lamp-lit street at a few hundred metres, here an average over 2 km.
 
 ## Earthshine
@@ -832,8 +835,8 @@ reddening, light refracted into the geometric umbra, and a monotonic sunset.
     linear spread of the image, so it keeps the colour of its source;
   - a split per channel (each channel clipped at the knee on its own) turned the bloom of
     the sunset limb, orange and far above the white, nearly neutral: in the sunset view of the
-    terminator above (rows 400-470 above the Sun) the halo was a grey (mean sRGB 75, 71, 73) against an
-    orange limb; it is now the limb's colour (80, 70, 67). The Sun's disc, white, has the
+    terminator above (rows 400-470 above the Sun) the halo was a grey (mean sRGB 75, 71, 73) against
+    an orange limb; it is now the limb's colour (80, 70, 67). The Sun's disc, white, has the
     same wings as before;
 - 18 % vignetting in the corners;
 - the ACES filmic curve (Narkowicz 2016's fit) applied to the luminance with the chromaticity
@@ -953,8 +956,8 @@ E = L t S / N² of each pixel's luminance L (cd m⁻²; a white panel square to 
 133 000 / π cd m⁻²: a round value of our own for the solar illuminance at 1 AU outside the
 air; Allen 1973, §80, gives 127 000 lx, though his mean luminance of the disc gives
 ~134 600 lx, and the TSIS-1 spectrum, Coddington et al. 2021, weighted by the CIE V(λ) gives
-134 600 lx, our calculation) through a camera response, nothing fitted to the image. The responses are
-the standard output sensitivity S = 10/H_m of CIPA DC-004:2020 (§3.2 and §5.5), which follows
+134 600 lx, our calculation) through a camera response, nothing fitted to the image. The responses
+are the standard output sensitivity S = 10/H_m of CIPA DC-004:2020 (§3.2 and §5.5), which follows
 ISO 12232:2019 (ch. 7) ("iso": 18 % grey at E = 10/q, linear; q = 0.65 = τπ/4 for a lens
 transmittance τ = 0.828, CIPA DC-004 §5.5(4) and its Explanation 4) and
 the one fitted to NASA's catalogue JPEGs of ISS photographs below ("iss-catalogue-jpeg-20260922",
@@ -975,8 +978,9 @@ Syria, the Levant coast and the Dead Sea at 78–290 mm), each pixel's rendered 
 the photo's own settings, E = L t S / N², is compared with the photo's luminance (the figures
 below: `validation/iss_exposure.py` on the global product of 11:17 of docs/data.md, built `--at`
 11:17 UTC with this release's atmosphere and water fractions, the cameras' poses kept fixed in
-`validation/iss_poses.json` (the search is fragile on the Levant's hazy frames); the figures before, γ 0.74, 0.17 / 0.24 stops and
-1.0 stop, were measured on a product of 2026-12-17 that no longer exists):
+`validation/iss_poses.json` (the search is fragile on the Levant's hazy frames); the figures before,
+γ 0.74, 0.17 / 0.24 stops and 1.0 stop, were measured on a product of 2026-12-17 that no longer
+exists):
 
 - what it tests: the exposure's scaling with t S / N² (1.66 stops across the photographs) and,
   weakly, the radiance across scenes (the rendered luminances span only 1.5 stops);
@@ -986,9 +990,9 @@ below: `validation/iss_exposure.py` on the global product of 11:17 of docs/data.
   f/22 differ by up to ~0.4 stops: the exposure holds to ~0.2–0.5 stops, not better;
 - absolute: the fitted 18 % grey sits 0.9 stop below the standard's (CIPA DC-004 and
   ISO 12232: E = 10/q = 15.4): the catalogue JPEGs render brighter than the standard and/or the
-  rendered radiance is low; JPEGs cannot tell them apart. The slope of the response (0.88 on all the blocks, 0.80 on the land alone) is not the
-  sRGB-decoded JPEG's of a linear camera either: the camera's tone curve and the render's
-  contrast are confounded;
+  rendered radiance is low; JPEGs cannot tell them apart. The slope of the response (0.88 on all the
+  blocks, 0.80 on the land alone) is not the sRGB-decoded JPEG's of a linear camera either: the
+  camera's tone curve and the render's contrast are confounded;
 - the open sea against the land beside it (`--globe`: the blocks of open water in the
   product, cloud-free in the photo, against the land blocks, through the response fitted on
   the land): in the 10 photographs that show it the render's sea, relative to its land, comes
@@ -1077,8 +1081,8 @@ straightforward computation):
 - **Skipped where it cannot show:** the airglow on rays brighter than 1e-5 (the airglow
   reaches ~1e-7 at the limb: < 1 % of those pixels); the night lights in views where no ground
   has the Sun below ~3 deg of elevation (sunlit ground is ~1e4 times brighter than them; such a
-  view neither reads nor loads them); the clouds' occupancy test reads a 4 times coarser maximum of the coverage
-  (conservative: rays that may meet a cloud still march).
+  view neither reads nor loads them); the clouds' occupancy test reads a 4 times coarser maximum of
+  the coverage (conservative: rays that may meet a cloud still march).
 - **Float32 marches.** The cloud and air marches run in float32. The height of a point is not
   |x| − R (two radii of 6.4e6 m: ~0.5 m of rounding, ~0.02 optical depths in a thick cloud)
   but (|x|² − R²)/(|x| + R) with |x|² − R² = q + d(2b + d), q = |o|² − R² from float64 and
