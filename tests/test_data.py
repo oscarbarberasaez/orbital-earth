@@ -1099,8 +1099,9 @@ def test_a_coloured_excess_over_a_shallow_sea_floor_is_its_bottom_not_cloud(tmp_
     # a deep ocean, a reef's turquoise (0.04, 0.09, 0.08) on a strip of rows, over a sea floor
     # 10 m deep west of 10.5 E and 500 m deep east of it (then land); a grey cloud on a
     # third strip over the shallow floor. Over the shallow floor the turquoise is surface
-    # (its excess over the deep sea added to the deep ocean's surface, no cloud); the grey stays cloud; over the deep floor the turquoise
-    # stays as before (cloud: a coloured haze of dust over the deep sea)
+    # (its excess over the deep sea added to the deep ocean's surface, no cloud); the grey stays
+    # cloud; over the deep floor the turquoise stays as before (cloud: a coloured haze of dust
+    # over the deep sea)
     from orbital_earth.data.patch import build_patch
 
     reef = np.array([0.04, 0.09, 0.08])

@@ -917,10 +917,10 @@ def _sun_over(lat, lon):
 
 def test_the_sun_glint_crosses_a_thick_cloud_as_a_direct_beam():
     """The glint is an image of the Sun: under a cloud of optical depth tau it passes with the
-    direct transmittance exp(-(1 - f) tau (1 / mu0 + 1 / mu)), f = 0.60 the share of the
-    scattering left within the glint's lobe, or exp(-tau (1 / mu0 + 1 / mu)) without it; not with the diffuse light's two-stream transmission (14 % of the clear glint
-    under the synthetic band before). Clear, it is the Cox-Munk glint lit through the air and
-    seen through it, as before."""
+    direct transmittance exp(-(1 - f) tau (1 / mu0 + 1 / mu)), f = 0.60 the share of the scattering
+    left within the glint's lobe, or exp(-tau (1 / mu0 + 1 / mu)) without it; not with the diffuse
+    light's two-stream transmission (14 % of the clear glint under the synthetic band before).
+    Clear, it is the Cox-Munk glint lit through the air and seen through it, as before."""
 
     def glint_of(lat, lon, forward=True):
         out = []

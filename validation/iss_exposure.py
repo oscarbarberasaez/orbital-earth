@@ -175,7 +175,7 @@ def main():
     numbers.update({"held_out_range_stops": [min(held), max(held)], "scenes": s["scenes"],
                     "offsets_stops": {k: v["offset_stops"] for k, v in result["photos"].items()},
                     "poses": {k: v["pose_deg"] + [v["corr"]] for k, v in poses.items()},
-                    "excluded": list(EXCLUDED), "globe": str(a.globe)})  # fmt: skip
+                    "excluded": list(EXCLUDED), "globe": a.globe.name})  # fmt: skip
     checks = {
         "photographs >= 35": (s["photos"], ">=", 35),
         "photographs <= 35": (s["photos"], "<=", 35),

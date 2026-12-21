@@ -421,7 +421,7 @@ def test_the_patch_with_subtexel_cumulus_keeps_the_relief_and_dims_by_share():
     assert bool((sub.tau[0] > plain.tau[0]).all())
     assert torch.equal(sub.cover[1], plain.cover[1]) and torch.equal(sub.tau[1], plain.tau[1])
     assert not sub.cover[2:].any() and not plain.cover[2:].any()
-    for a, b in zip(sub.relief, plain.relief):
+    for a, b in zip(sub.relief, plain.relief, strict=True):
         assert torch.equal(a, b)
 
 

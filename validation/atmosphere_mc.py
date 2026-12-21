@@ -152,7 +152,7 @@ def main():
             for al, e in errors.items():
                 checks[f"albedo {al}: mean |error| <= {bound[al]:.2%}"] = (
                     float(np.abs(e).mean()), "<=", bound[al])
-            checks[f"worst |error| <= {bound['worst']:.0%}"] = (
+            checks[f"worst |error| <= {bound['worst']:.1%}"] = (
                 max(float(np.abs(e).max()) for e in errors.values()), "<=", bound["worst"])
         return report(f"atmosphere_mc_k{scale:g}", "the renderer with the day's aerosol (the "
                       "profile times k, its tables the profile's) against a Monte Carlo of it: "

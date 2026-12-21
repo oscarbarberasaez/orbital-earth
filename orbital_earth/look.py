@@ -394,9 +394,10 @@ SEQUENCE_DUSK = 1.3  # a sequence's twilight follows only part of its darkening 
 def sequence_meter(radiance, white, percentile=97.0, level=1.2):
     """The white of a sequence's frame: `white` (the image's automatic one, e.g. metered on the
     ground alone) raised so that the `percentile` of the luminance stays below `level` times
-    it (2.0 x 0.6, see SUN_WHITE). Across a dusk the lit part of a high-contrast view then keeps the exposure until it
-    shrinks below (100 - percentile) % of the image, and a dawn's sunlit band takes it over
-    only once it is that large: both continuous, the median alone burns or blackens them."""
+    it (2.0 x 0.6, see SUN_WHITE). Across a dusk the lit part of a high-contrast view then keeps
+    the exposure until it shrinks below (100 - percentile) % of the image, and a dawn's sunlit
+    band takes it over only once it is that large: both continuous, the median alone burns or
+    blackens them."""
     if (t := _torch(radiance)) is not None:
         lum = radiance.reshape(-1, 3).float() @ t._luma(radiance.device)
         high = t._quantile(lum, percentile / 100.0) if lum.numel() else 0.0

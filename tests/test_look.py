@@ -125,7 +125,7 @@ def test_a_sequence_night_keeps_its_ratio_to_a_still_night():
     still's, as the former 2e-6 against 9e-7."""
     from orbital_earth import look
 
-    assert look.SEQUENCE_NIGHT_WHITE / NIGHT_WHITE == pytest.approx(2e-6 / 9e-7, rel=0.01)
+    assert pytest.approx(2e-6 / 9e-7, rel=0.01) == look.SEQUENCE_NIGHT_WHITE / NIGHT_WHITE
 
 
 def test_the_night_target_rule_leaves_a_sunlit_or_low_sun_ground_unchanged():

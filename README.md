@@ -470,8 +470,8 @@ the full Sun, per channel: 1 in full sun, 0 in the Earth's umbra, and in the pen
 disc cut by the Earth and seen through the air (dimmed, refracted, first bluish through the
 ozone then red). Multiplied into an engine's Sun light, a target in the Earth's shadow goes
 dark. From 420 km the Sun sets through the air over ~2.4° of the orbit (~35 s).
-`orbital_earth.eclipse.sunlight_approx` is the same without PyTorch (a table of it, within 0.005),
-for the engine examples.
+`orbital_earth.eclipse.sunlight_approx` is the same without PyTorch (a table of it, 0.0044 at
+worst over 800 penumbra cases: `validation/eclipse.py`), for the engine examples.
 
 ## Validation
 

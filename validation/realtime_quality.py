@@ -341,7 +341,7 @@ def main():
 
     worst = min(results, key=psnr)
     numbers = {
-        "refs": str(a.refs.resolve()), "candidate": {**REALTIME, **extra},
+        "refs": a.refs.resolve().parent.name, "candidate": {**REALTIME, **extra},
         "cloud_shading": {"candidate": shading, "references": made_with},
         "items": len(results),
         "passed": {t: sum(r["verdict"][t]["pass"] for r in results)

@@ -324,7 +324,7 @@ def main():
                "dt_min_range": [float(dt.min()), float(dt.max())],
                "resolution_km": resolution, "folded_9h": folds,
                "untrace_residual_km": residual, "tle_epochs": elements,
-               "globe": str(a.globe), "data": str(a.data)}  # fmt: skip
+               "globe": a.globe.name, "data": a.data.name}  # fmt: skip
     checks = {
         "tiles >= 339": (len(tiles), ">=", 339), "tiles <= 339": (len(tiles), "<=", 339),
         "observed shift median >= 26.45 km": (err["not_moved"], ">=", 26.45),
