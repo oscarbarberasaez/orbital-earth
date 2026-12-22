@@ -889,6 +889,8 @@ class Session:
         the next Earth's, and only its host part is the thread's."""
         import torch
 
+        from ._core import GPU_SHORT_LOCK
+
         if self._meter_pool is None:
             self._meter_pool = ThreadPoolExecutor(1, thread_name_prefix="metering")
         if composed.is_cuda and hasattr(meter, "start"):
@@ -909,6 +911,7 @@ class Session:
         def aside():
             with contextlib.ExitStack() as scope:
                 if ready is not None:
+                    scope.enter_context(GPU_SHORT_LOCK)  # (not during a CUDA graph's capture)
                     scope.enter_context(torch.cuda.stream(self._meter_stream))
                     self._meter_stream.wait_event(ready)
                 ev = meter(composed, camera, utc, alpha)
@@ -923,6 +926,8 @@ class Session:
         the composition's work), brought to a ring of pinned host buffers and written as the
         PNG `out` by the files' threads. A new one waits while the ring is full."""
         import torch
+
+        from ._core import GPU_SHORT_LOCK
 
         if self._look_pool is None:
             self._look_pool = ThreadPoolExecutor(1, thread_name_prefix="look")
@@ -942,7 +947,7 @@ class Session:
         ready.record()
 
         def aside():
-            with torch.cuda.stream(self._look_stream):
+            with GPU_SHORT_LOCK, torch.cuda.stream(self._look_stream):  # (not during a capture)
                 self._look_stream.wait_event(ready)
                 srgb = self.renderer.to_srgb(composed, camera, utc, alpha=alpha, white=white)
                 host.copy_(srgb, non_blocking=True)

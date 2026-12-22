@@ -122,6 +122,10 @@ _GRAPHED = weakref.WeakSet()  # every `graphed`, for `drop_cuda_graphs`
 # held while a graph is captured and while another thread puts work on the GPU (a prefetched
 # patch): work from another thread during a capture invalidates it
 GPU_THREADS_LOCK = threading.RLock()
+# the same for a thread's short work (the server's image made behind its answer), apart: it does
+# not wait for a patch being assembled. A capture takes both, this one last; no graph is
+# captured by a thread that holds it
+GPU_SHORT_LOCK = threading.Lock()
 
 _PACED = threading.local()
 
@@ -228,7 +232,7 @@ class graphed:
                 static[i] = torch.cat([a, pad]).contiguous()
             else:
                 static[i] = a.clone()
-        with GPU_THREADS_LOCK:
+        with GPU_THREADS_LOCK, GPU_SHORT_LOCK:
             return self._captured(args, static)
 
     def _captured(self, args, static):

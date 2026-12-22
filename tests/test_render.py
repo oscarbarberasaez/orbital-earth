@@ -780,6 +780,10 @@ def test_graphed_loops_match_direct_calls_and_reuse_their_graphs(monkeypatch):
     sun2 = torch.tensor([2.0, 0.0, 0.0], device="cuda")  # copied in: no new graph
     out = g(x, w, sun2, grid)
     assert torch.allclose(out[0], loop(x, w, sun2, grid)[0], atol=1e-6) and g.captures == 2
+    alone = []  # captured with no other thread's work on the GPU: both locks held
+    g = _core.graphed(lambda x: alone.append(_core.GPU_SHORT_LOCK.locked()) or (x + 1,), (0,))
+    g(x)
+    assert alone == [True, True] and not _core.GPU_SHORT_LOCK.locked()
 
 
 

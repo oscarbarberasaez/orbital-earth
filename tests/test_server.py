@@ -5,6 +5,7 @@ first protocol's frame to the bit."""
 import functools
 import json
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -349,6 +350,42 @@ def test_the_images_made_behind_the_answers_are_the_ones_in_them(tmp_path, devic
     (raw, whites), (files, same) = run("raw"), run("none")
     assert whites == same
     assert all(np.array_equal(a, b) for a, b in zip(raw, files, strict=True))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA GPU")
+@pytest.mark.parametrize("exposure", ["sequence", "frame"])
+def test_the_work_behind_the_answers_is_not_during_a_capture(tmp_path, exposure):
+    # the image (and the "frame" metering) made in a thread waits while a CUDA graph is
+    # captured, which work from another thread invalidates; not while a patch is assembled
+    sys.path.insert(0, str(TESTS))
+    from orbital_earth._core import GPU_SHORT_LOCK, GPU_THREADS_LOCK
+    from orbital_earth.server import Session
+    from test_render import renderer
+
+    r = renderer("cuda")
+    look, locked = r.to_srgb, []
+    r.to_srgb = lambda *a, **kw: locked.append(GPU_SHORT_LOCK.locked()) or look(*a, **kw)
+    camera = {"world_from_camera": POSE.tolist(), "K": K.tolist(), "width": WIDTH,
+              "height": HEIGHT, "world_to_ecef": STAGE.world_to_ecef.tolist()}  # fmt: skip
+    session = Session(r)
+
+    def compose(i):
+        session.compose({"camera": camera, "utc": WHEN, "k_rgb": [0.5, 0.6, 0.7], "gain": 2.0,
+                         "sequence": "s", "dt": 0.1 if i else 0.0, "scale": 1.0,
+                         "exposure": exposure, "shape": [HEIGHT, WIDTH, 4], "dtype": "float32",
+                         "reply": "none", "out": str(tmp_path / f"{i}.png")},
+                        bytearray(target().tobytes()))  # fmt: skip
+
+    with GPU_THREADS_LOCK:  # (this thread's: another's work goes on)
+        compose(0), compose(1)
+        session.files.flush()
+    assert locked == [True, True]
+    with GPU_SHORT_LOCK:
+        compose(2)
+        time.sleep(0.2)
+        assert len(locked) == 2 and not (tmp_path / "2.png").exists()
+    session.files.flush()
+    assert locked == [True] * 3 and (tmp_path / "2.png").exists()
 
 
 def test_supersampled_where_the_earth_is_seen_grazing():
