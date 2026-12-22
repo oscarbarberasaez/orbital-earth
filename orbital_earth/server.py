@@ -27,8 +27,8 @@ Requests ("op"):
   constant of max(lag, lag_steps x dt), lag_steps_up when it rises (defaults 0.3 s, 6 and 2
   steps: a camera's 0.3 s at 30 steps a second, a few steps in a time-lapse whose steps are
   seconds apart). From a sequence's second frame on, it follows the metering of the frame
-  before, made in a worker thread on its own CUDA stream while this frame is finished (its
-  waits for the GPU off the answer's path). Answer: {"white"} and the 8-bit PNG's bytes.
+  before: launched on the GPU with that frame, read in a worker thread (its waits for the GPU
+  off the answer's path). Answer: {"white"} and the 8-bit PNG's bytes.
   Optional (protocol 2):
 
   - "exposure": "sequence" (default, as above) or "frame": each frame metered as a still
@@ -55,7 +55,8 @@ Requests ("op"):
     "none" (no bytes);
   - "out": a path the PNG is written to; with "png" before the answer, with "raw" or "none" in
     a worker thread after it (the file appears complete, written under a temporary name and
-    renamed: "flush" waits for them);
+    renamed: "flush" waits for them; on CUDA with "none" the 8-bit image itself is made
+    behind the answer);
   - "profile": true: the answer's "profile" has the time of each stage (ms; the GPU waited
     for at each one, which costs a little). With an "earth" rendered ahead it also has
     "earth_host" (that request's render call: the host's part, a tiled patch waited for or
@@ -90,6 +91,7 @@ Windows paths (C:\\... or C:/...) are read as /mnt/c/... when the server runs on
 """
 
 import contextlib
+import functools
 import json
 import math
 import os
@@ -138,8 +140,10 @@ def serve(globe, patch=None, tiles=None, vram=None, backend="auto", quality="exa
     `tiled_px`: the side of the patch assembled from `tiles` and `handover`: how the next
     patch is got; `reuse` and `reanchor`: the samples reused from frame to frame
     (EarthRenderer's; no reuse where the backend is PyTorch's)."""
+    from ._host import ask_full_speed
     from .render import EarthRenderer
 
+    ask_full_speed()
     reply_to = sys.stdout.buffer
     requests = sys.stdin.buffer
     sys.stdout = sys.stderr  # the protocol alone on the standard output
@@ -187,6 +191,44 @@ def write_environment(path, env, meta):
     part = meta_path.with_name(meta_path.name + ".part")
     part.write_text(json.dumps(meta) + "\n", encoding="utf-8")
     os.replace(part, meta_path)
+
+
+def _opaque(payload, dtype, shape):
+    """The pixels of a frame's bytes (`payload`: a buffer, or a uint8 tensor on the host) whose
+    alpha is at least 1, (H, W) bool, on the host."""
+    buf = payload.numpy() if hasattr(payload, "numpy") else payload
+    if np.dtype(dtype) == np.float16:  # (its bits: numpy has no fast comparison of halves)
+        a = np.frombuffer(buf, np.int16).reshape(shape)[..., 3]
+        return (a >= 0x3C00) & (a <= 0x7C00)
+    return np.frombuffer(buf, dtype).reshape(shape)[..., 3] >= 1
+
+
+def _eroded(opaque, margin):
+    """`Session._hidden`'s erosion on the host: `opaque` without the pixels that have one not
+    opaque, or the box's outside, within `margin`."""
+    import cv2
+
+    if margin <= 0 or opaque.size == 0:
+        return opaque
+    kernel = np.ones((2 * margin + 1, 2 * margin + 1), np.uint8)
+    return cv2.erode(opaque.view(np.uint8), kernel, borderType=cv2.BORDER_CONSTANT,
+                     borderValue=0).astype(bool)  # fmt: skip
+
+
+def _seen(hidden, opaque, origin, width):
+    """The flat indices (int32, ascending, in a frame `width` pixels wide) of the pixels of
+    `hidden` (a box's bool, its (x0, y0)) not under `opaque` (another box's, at `origin`)."""
+    hid, (hx, hy) = hidden
+    x0, y0 = origin
+    left, top = max(hx, x0), max(hy, y0)
+    right = min(hx + hid.shape[1], x0 + opaque.shape[1])
+    low = min(hy + hid.shape[0], y0 + opaque.shape[0])
+    need = hid.copy()
+    if right > left and low > top:
+        need[top - hy : low - hy, left - hx : right - hx] &= (
+            ~opaque[top - y0 : low - y0, left - x0 : right - x0])  # fmt: skip
+    rows, cols = np.nonzero(need)
+    return ((rows + hy) * width + cols + hx).astype(np.int32)
 
 
 class Files:
@@ -320,7 +362,9 @@ class Session:
         # an "earth" leaves out what the sequence's target hid in its frame before, eroded by
         # hide_margin pixels: key -> (H, W) bool on the device (False: everything rendered)
         self.skip_hidden, self.hide_margin, self.hidden = skip_hidden, int(hide_margin), {}
+        self.hidden_host = {}  # the same on the host: key -> (the box's bool, its (x0, y0))
         self._meter_pool = self._meter_stream = None
+        self._look_pool = self._look_stream = self._looking = None  # (_look_aside's)
         self.k_default = np.array(renderer.camera_model.k, np.float64)
         self.device = torch.device(getattr(renderer, "device", "cpu"))
         self.whites = {}
@@ -554,7 +598,7 @@ class Session:
         fine, later = self.renderer.render_behind(camera, req["utc"], skip, supersample=ss)
         parts = {"fine": fine}
 
-        def fill(need):
+        def fill(need, listed=None):  # (its pixels listed: not all of them are drawn here)
             if later is None or later(need & fine_mask):
                 return True
             parts["fine"], _ = self.renderer.render_behind(camera, req["utc"], ~fine_mask,
@@ -631,7 +675,8 @@ class Session:
         else:
             earth, fill = self.render(camera, req), None
         marks.end()
-        self.earths[name] = (self.earth_key(req), earth, marks, (hidden, fill, merge))
+        on_host = self.hidden_host.get(req.get("sequence", "")) if hidden is not None else None
+        self.earths[name] = (self.earth_key(req), earth, marks, (hidden, fill, merge, on_host))
         while len(self.earths) > self.keep_earths:
             self.earths.popitem(last=False)
         stages("render")
@@ -648,10 +693,11 @@ class Session:
         stages = _Stages(bool(req.get("profile")), self.device)
         camera = self.camera(req)
         earth, reused, marks, (hidden, fill, merge) = None, False, None, (None, None, None)
+        hidden_host = None
         if req.get("earth") is not None:  # rendered ahead for this very view
             key, kept, marks, left_out = self.earths.pop(str(req["earth"]), (None,) * 4)
             if key == self.earth_key(req):
-                earth, reused, (hidden, fill, merge) = kept, True, left_out
+                earth, reused, (hidden, fill, merge, hidden_host) = kept, True, left_out
                 if stages.on:
                     stages.extra.update(marks.waited())
             elif key is not None:
@@ -661,11 +707,18 @@ class Session:
             earth = self.render(camera, req)
         stages("earth")
         height, width = camera.height, camera.width
+        listed = opaque = None
         box = req.get("bbox")
         x0, y0, x1, y1 = (0, 0, width, height) if box is None else (int(v) for v in box)
         if not (0 <= x0 <= x1 <= width and 0 <= y0 <= y1 <= height):
             raise ValueError(f"bbox {box} outside the {width} x {height} frame")
         if payload is not None:
+            if self.skip_hidden and earth.is_cuda:  # (before the upload: the same bytes)
+                opaque = _opaque(payload, req.get("dtype", "float32"), req["shape"])
+                if hidden is not None and hidden_host is not None:
+                    listed = _seen(hidden_host, opaque, (x0, y0), width)
+                    listed = torch.from_numpy(listed).pin_memory().to(self.device,
+                                                                      non_blocking=True)
             rgba = self.upload(payload, req.get("dtype", "float32"), req["shape"])
         elif req.get("target"):
             rgba = np.ascontiguousarray(np.load(local_path(req["target"])))
@@ -682,7 +735,7 @@ class Session:
             need = hidden.clone()
             if rgba is not None and rgba.numel():
                 need[y0:y1, x0:x1] &= ~(rgba[..., 3] >= 1)
-            if not fill(need):  # another view rendered since: this one again, whole
+            if not fill(need, listed):  # another view rendered since: this one again, whole
                 earth, merge = self.render(camera, req), None
         if merge is not None:  # (supersample_where: the supersampled pixels in)
             if stages.on:
@@ -691,9 +744,12 @@ class Session:
             earth = merge(earth)
         stages("upload")
         # the engine's units into the renderer's, its exposure gain undone
+        # (non_blocking: a blocking copy, however small, waits for the whole queue, that is for
+        # the Earth's kernel)
         to_default = torch.as_tensor(
             self.k_default / np.asarray(req.get("k_rgb", self.k_default), np.float64)
-            / float(req.get("gain", 1.0)), dtype=torch.float32, device=earth.device)
+            / float(req.get("gain", 1.0)), dtype=torch.float32,
+        ).to(earth.device, non_blocking=True)
         premultiplied = bool(req.get("premultiplied", False))
 
         def over(earth, rgba):
@@ -715,8 +771,11 @@ class Session:
         if self.skip_hidden and rgba is not None and rgba.numel() and composed.is_cuda:
             # for this sequence's next "earth"
             self.hidden[key] = self._hidden(rgba[..., 3] >= 1, (x0, y0), (height, width))
+            self.hidden_host[key] = (None if opaque is None else
+                                     (_eroded(opaque, self.hide_margin), (x0, y0)))  # fmt: skip
         else:
             self.hidden.pop(key, None)
+            self.hidden_host.pop(key, None)
         dt, (meter, lags) = float(req.get("dt", 0.0)), self._exposure(req)
         follow = key in self.whites and dt > 0 and max(lags) > 0
         previous = self.metering.pop(key, None) if follow and self.meter_previous else None
@@ -735,44 +794,22 @@ class Session:
             self.metering[key] = (self._meter_aside(meter, composed, camera, req["utc"], alpha)
                                   if previous is not None else metered)  # fmt: skip
         stages("metering")
-        srgb = r.to_srgb(composed, camera, req["utc"], alpha=alpha,
-                         white=2.0 ** self.whites[key])  # fmt: skip
-        stages("look")
         answer = {"out": req.get("out"), "white": 2.0 ** self.whites[key], "earth_reused": reused}
         mode = req.get("reply", "png")
         out = Path(local_path(req["out"])) if req.get("out") else None
-        if mode == "none" and out is not None and torch.is_tensor(srgb) and srgb.is_cuda:
-            # Async D2H into a pinned ring buffer so the answer goes out without stalling on D2H
-            ring_n = self.files.backlog + 2
-            shape = tuple(srgb.shape)
-            if self._out_ring is None or tuple(self._out_ring[0][0].shape) != shape:
-                self.files.flush()
-                self._out_ring = [
-                    [torch.empty(shape, dtype=srgb.dtype, pin_memory=True), None]
-                    for _ in range(ring_n)
-                ]
-                self._out_idx = 0
-            slot = self._out_ring[self._out_idx]
-            self._out_idx = (self._out_idx + 1) % ring_n
-            if slot[1] is not None:
-                slot[1].result()  # wait only if this ring slot is still being written
-            host = slot[0]
-            host.copy_(srgb, non_blocking=True)
-            done = torch.cuda.Event()
-            done.record()
-            stages("download")
-
-            def _write_async(p, buf, ev):
-                ev.synchronize()
-                write_png(p, buf.numpy())
-
-            self.files.submit(_write_async, out, host, done)
-            slot[1] = self.files.pending[-1]
-            payload = None
-            stages("encode")
+        if mode == "none" and out is not None and composed.is_cuda:
+            # nothing of the image goes with the answer: made and written behind it, so that the
+            # next Earth is launched at once and the GPU does not wait for this thread
+            self._look_aside(out, composed, camera, req["utc"], alpha, 2.0 ** self.whites[key])
+            stages("look")
             if stages.on:
                 answer["profile"] = {"read": self.read_ms, **stages.times, **stages.extra}
-            return answer, payload
+            return answer, None
+        if self._looking is not None:  # (camera_look's buffers are one per size)
+            wait_futures([self._looking])
+        srgb = r.to_srgb(composed, camera, req["utc"], alpha=alpha,
+                         white=2.0 ** self.whites[key])  # fmt: skip
+        stages("look")
         srgb = srgb.cpu().numpy() if torch.is_tensor(srgb) else np.asarray(srgb)
         stages("download")
         if mode == "png":
@@ -829,6 +866,9 @@ class Session:
                 white = r.sequence_white(composed, camera, utc, alpha, **settings)
                 return None if white is None else math.log2(white)
 
+            if hasattr(r, "sequence_white_later"):
+                meter.start = functools.partial(r.sequence_white_later, **settings)
+
             steps = (look.SEQUENCE_LAG_STEPS, look.SEQUENCE_LAG_STEPS_UP)
         elif mode == "frame":
 
@@ -845,11 +885,20 @@ class Session:
     def _meter_aside(self, meter, composed, camera, utc, alpha):
         """A future of log2 of the white of this composition (`meter`'s), metered in a worker
         thread (on its own CUDA stream, after the composition's work) while the request goes
-        on."""
+        on. Where the meter can be launched whole (`start`), its GPU work is queued here, before
+        the next Earth's, and only its host part is the thread's."""
         import torch
 
         if self._meter_pool is None:
             self._meter_pool = ThreadPoolExecutor(1, thread_name_prefix="metering")
+        if composed.is_cuda and hasattr(meter, "start"):
+            finish = meter.start(composed, camera, utc, alpha)
+
+            def finished():
+                white = finish()
+                return None if white is None else math.log2(white)
+
+            return self._meter_pool.submit(finished)
         ready = None
         if composed.is_cuda:
             if self._meter_stream is None:
@@ -868,6 +917,44 @@ class Session:
                 return ev
 
         return self._meter_pool.submit(aside)
+
+    def _look_aside(self, out, composed, camera, utc, alpha, white):
+        """The composition's 8-bit image made in a worker thread (on its own CUDA stream, after
+        the composition's work), brought to a ring of pinned host buffers and written as the
+        PNG `out` by the files' threads. A new one waits while the ring is full."""
+        import torch
+
+        if self._look_pool is None:
+            self._look_pool = ThreadPoolExecutor(1, thread_name_prefix="look")
+            self._look_stream = torch.cuda.Stream(composed.device)
+        shape = tuple(composed.shape)
+        if self._out_ring is None or tuple(self._out_ring[0][0].shape) != shape:
+            self.files.flush()
+            self._out_ring = [[torch.empty(shape, dtype=torch.uint8, pin_memory=True), None]
+                              for _ in range(self.files.backlog + 2)]  # fmt: skip
+            self._out_idx = 0
+        slot = self._out_ring[self._out_idx]
+        self._out_idx = (self._out_idx + 1) % len(self._out_ring)
+        if slot[1] is not None:
+            slot[1].result()  # wait only if this ring slot is still being written
+        host = slot[0]
+        ready = torch.cuda.Event()
+        ready.record()
+
+        def aside():
+            with torch.cuda.stream(self._look_stream):
+                self._look_stream.wait_event(ready)
+                srgb = self.renderer.to_srgb(composed, camera, utc, alpha=alpha, white=white)
+                host.copy_(srgb, non_blocking=True)
+                self._look_stream.synchronize()  # (before the composition's memory is freed)
+
+        def write(path, looked):
+            looked.result()
+            write_png(path, host.numpy())
+
+        self._looking = self._look_pool.submit(aside)
+        self.files.submit(write, out, self._looking)
+        slot[1] = self.files.pending[-1]
 
     def tcp(self, req):
         """Move to a TCP connection (see the module's docstring)."""

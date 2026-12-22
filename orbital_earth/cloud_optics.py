@@ -37,6 +37,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from ._core import pace
+
 TABLE = Path(__file__).with_name("cloud_table.npz")
 MU0_MIN, MU_MIN = 0.02, 0.05  # the table's floors (clouds.MU_MIN and the march's view floor)
 K_MAX = 50.0  # the factor's ceiling (a guard: it stays below ~10 on the table's range)
@@ -121,9 +123,11 @@ class CloudOptics:
         lo = inv[j, i] + h * (inv[j, i + 1] - inv[j, i])
         hi = inv[j + 1, i] + h * (inv[j + 1, i + 1] - inv[j + 1, i])
         xt = torch.clamp(lo + b * (hi - lo), 0, self.n_tau - 1)
+        pace()
         for _ in range(4):  # exact once in the right cell (a piecewise-linear curve)
             f, slope = self._viirs_at(xt, j, b)
             xt = torch.clamp(xt + (r - f) / torch.clamp(slope, min=1e-7), 0, self.n_tau - 1)
+            pace()
         tau = 2.0 ** (self.log2_lo + self.log2_step * xt)
         f0, _ = self._viirs_at(torch.zeros_like(xt), j, b)
         thin = r < f0  # below the thinnest node: linear in tau (viirs_reflectance's)

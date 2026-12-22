@@ -24,7 +24,7 @@ import torch
 import torch.nn.functional as F
 
 from ._core import EARTH_RADIUS as R0
-from ._core import LUMA, blur_edge, srgb_decode_table, texel_load, texel_store, value_noise
+from ._core import LUMA, blur_edge, pace, srgb_decode_table, texel_load, texel_store, value_noise
 from .globe import own_tau_colour
 
 
@@ -132,6 +132,7 @@ def patch_from_arrays(arrays, meta, atm, g, texture_dtype=torch.float16, veil_wi
         colour[r0 : r0 + rows] = texel_store(torch.clamp(white * tint, max=1.0), texture_dtype)
         tau_map[r0 : r0 + rows] = tau[..., 0].half()
         r_own[r0 : r0 + rows] = r[..., 0].half()
+        pace()
     del pixels
     blocks, levels, offset, level = [], [], 0, colour
     while True:
@@ -148,8 +149,10 @@ def patch_from_arrays(arrays, meta, atm, g, texture_dtype=torch.float16, veil_wi
             src = texel_load(level[2 * r : 2 * (r + n), : w // 2 * 2])
             nxt[r : r + n] = texel_store(src.reshape(n, 2, w // 2, 2, 3).mean(dim=(1, 3)),
                                          texture_dtype)  # fmt: skip
+            pace()
         level = nxt
     atlas = torch.cat(blocks)
+    pace()
     del blocks, level, colour
     levels = torch.tensor(levels, dtype=torch.int64, device=device)
     box = meta["box_deg"]
@@ -166,13 +169,18 @@ def patch_from_arrays(arrays, meta, atm, g, texture_dtype=torch.float16, veil_wi
     clear = ()
     if atm.patch_surface and "surface" in arrays:
         codes = torch.as_tensor(arrays["surface"], device=device)
-        clear = tuple(lut[codes[..., c].long()].half().contiguous() for c in range(3))
+        clear = []
+        for c in range(3):
+            clear.append(lut[codes[..., c].long()].half().contiguous())
+            pace()
+        clear = tuple(clear)
         del codes
     fractions = ()
     if atm.patch_surface and "fractions" in arrays:  # open water and ice, x 255
         codes = torch.as_tensor(arrays["fractions"], device=device)
         fractions = tuple((codes[..., c].float() / 255.0).half().contiguous() for c in range(2))
         del codes
+        pace()
     veil_map = None
     if atm.cirrus and "cirrus" in arrays:
         mask = torch.as_tensor(arrays["cirrus"], device=device)
@@ -202,6 +210,7 @@ def patch_from_arrays(arrays, meta, atm, g, texture_dtype=torch.float16, veil_wi
             w = w * w * (3 - 2 * w) * (cot > 0)
             lift = 1 + 0.3 * atm.cot_texture * w * torch.log(torch.clamp(cot, min=0.25))
             heights[part] = atm.relief_m * r * cover[part].float() * lift
+            pace()
         del cot_all, cot, r, w, lift
     held = [heights]
     del heights
@@ -343,6 +352,7 @@ def veil_source(atm, mask, r_own, veil_tau=None, share=False):
         r = torch.clamp(r_own[r0 : r0 + block].float(), 0, 0.9)
         tau_v[r0 : r0 + block] = (alpha[r0 : r0 + block] * 2 * r
                                   / ((1 - r) * (1 - atm.cirrus_g)))  # fmt: skip
+    pace()
     del alpha, r
     halo = None
     if veil_tau is not None:
@@ -353,6 +363,7 @@ def veil_source(atm, mask, r_own, veil_tau=None, share=False):
         del veil_tau
         torch.maximum(tau_v, sheet, out=tau_v)
         del sheet
+        pace()
     if halo is None:
         return (tau_v, torch.ones_like(tau_v)) if share else tau_v
     cirrus = tau_v.clone() if share else None
@@ -446,12 +457,15 @@ def cirrus_veil(atm, mask, r_own, veil_tau=None, origin=(0, 0), wide=None):
     wav = F.interpolate(wav[None, None], size=(rows, cols), mode="bilinear",
                         align_corners=False)[0, 0]  # fmt: skip
     ang += wav.mul_(math.radians(atm.veil_wave_deg))
+    pace()
     del dbl, wav, small, gx, gy, jxx, jxy, jyy, theta, trace, lattice
     held = [tau_v]
     del tau_v
     # edges frayed along the streaks: the sheet smoothed along them, not isotropically
     tau_v = _lic(held, rows, cols, 2, 120, ang, dev).clamp_(min=0.0)
+    pace()
     fil = filaments(atm, ang, rows, cols, weights=tau_v, origin=origin)
+    pace()
     del ang
     base = atm.veil_sheet
     result = torch.empty((rows, cols), dtype=torch.float16, device=dev)
@@ -465,6 +479,7 @@ def cirrus_veil(atm, mask, r_own, veil_tau=None, origin=(0, 0), wide=None):
         # the outflow the retrieval misses, stays a smooth sheet without invented detail
         tau = t_v * (s * fibres * edge * edge * (3 - 2 * edge) + (1 - s))
         result[part] = tau.half()
+        pace()
     return result
 
 
@@ -640,6 +655,7 @@ def terrain_slopes(terrain, meta, device):
         east[r0:r1] = (torch.gradient(h[r0 - a : r1 - a], dim=1)[0] / dx[r0:r1]).half()
         grad = torch.gradient(h, dim=0)[0][r0 - a : r1 - a]
         north[r0:r1] = (-grad / dy).half()  # rows run southwards
+        pace()
     del height
     return east, north
 
@@ -654,6 +670,7 @@ def relief_maps(atm, cover, r_own, meta, height=None):
     if height is None:
         height = atm.relief_m * r_own.float() * cover.float()
     height = blur_edge(height, 1.0)
+    pace()
     rows, cols = height.shape
     step = math.radians(meta["deg_per_px"]) * R0
     lat = math.radians(meta["box_deg"]["lat_max"]) - (
@@ -671,4 +688,5 @@ def relief_maps(atm, cover, r_own, meta, height=None):
         if lo < hi:
             north[lo:hi] = ((height[lo - 1 : hi - 1] - height[lo + 1 : hi + 1])
                             / (2 * step)).half()  # fmt: skip
+        pace()
     return (height.half(), east, north)

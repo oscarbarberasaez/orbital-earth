@@ -456,6 +456,56 @@ def test_the_frame_does_not_depend_on_the_patch_box(tmp_path, backend, device):
 
 
 @needs_warp
+def test_the_veil_kernels_by_bands_are_the_whole_maps_to_the_bit(monkeypatch):
+    # a patch assembled aside runs them by bands of rows (the frames' kernels go in between)
+    from orbital_earth import patch
+    from orbital_earth._core import paced
+    from orbital_earth.fast import veil
+
+    gen = torch.Generator(device="cuda").manual_seed(5)
+    rows, cols = 300, 400
+    ang = torch.rand((rows, cols), generator=gen, device="cuda") * 6 - 3
+    sheet = torch.rand((rows, cols), generator=gen, device="cuda")
+    atm = Atmosphere({"multiple_scattering": False}, "cuda")
+    out = []
+    for band in (rows * cols, 7 * cols, 1):
+        monkeypatch.setattr(veil, "LIC_BAND", band)
+        monkeypatch.setattr(veil, "FILAMENTS_BAND", band)
+        with paced(torch.cuda.current_stream()):
+            out.append((patch._lic([sheet.clone()], rows, cols, 2, 40, ang,
+                                   torch.device("cuda")),
+                        patch.filaments(atm, ang, rows, cols, weights=sheet - 0.3,
+                                        origin=(5000, 20000))))  # fmt: skip
+    for lic, fibres in out[1:]:
+        assert torch.equal(lic, out[0][0]) and torch.equal(fibres, out[0][1])
+
+
+@pytest.mark.parametrize("device", WARP_DEVICES)
+def test_what_the_kernels_need_of_a_patch_is_made_once_and_goes_with_it(tmp_path, device):
+    # made with the patch (in the prefetch's thread), not in the frame that takes it, and
+    # freed with it
+    import gc
+
+    from orbital_earth.fast import renderer
+
+    r = _with_tiles(_renderer(device, "warp"), _tiled_product(tmp_path))
+    r._prefetch_box(SWEEP[-1])
+    patch = r.tiled_pending[1].result()[0]
+    key = id(patch.cover)
+    maps = renderer._PATCH_MAPS[key][1]
+    assert renderer._patch_maps(patch, r.globe) is maps
+    assert maps.box == tuple(float(t) for t in (patch.lat0, patch.lat1, patch.lon0, patch.span))
+    assert torch.equal(maps.clouds4, torch.stack([patch.cover, patch.tau, patch.top, patch.thick],
+                                                 dim=-1))  # fmt: skip
+    _sweep(r, SWEEP[-1:])
+    assert r.patch is patch and renderer._PATCH_MAPS[key][1] is maps
+    r._give_up_patch()
+    del patch, maps
+    gc.collect()
+    assert key not in renderer._PATCH_MAPS
+
+
+@needs_warp
 def test_the_veil_kernels_match_their_torch_code():
     # the cirrus veil's streaks (patch._lic) and fibres (patch.filaments) as Warp kernels: the
     # same maths as the PyTorch code, up to rounding (the noises are read at global texel

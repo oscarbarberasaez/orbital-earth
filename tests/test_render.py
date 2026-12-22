@@ -11,7 +11,7 @@ import torch
 from orbital_earth import Camera, CameraModel, EarthRenderer, composite_hdr, composite_ldr
 from orbital_earth.atmosphere import Atmosphere
 from orbital_earth.clouds import profile, profile_integral
-from orbital_earth.frames import spherical_to_ecef, sun_irradiance
+from orbital_earth.frames import as_utc, spherical_to_ecef, sun_irradiance
 from orbital_earth.globe import Globe, Texture
 from orbital_earth.patch import load_patch
 
@@ -61,6 +61,43 @@ def test_the_settings_are_taken_by_keyword_only():
     EarthRenderer(globe, patch, "cuda") is refused before anything is loaded."""
     with pytest.raises(TypeError):
         EarthRenderer("no-globe", None, "cpu")
+
+
+@pytest.mark.parametrize("device", ["cpu"] + ["cuda"] * torch.cuda.is_available())
+def test_the_metering_in_two_halves_is_the_metering(device):
+    # sequence_white_later launches its work on the device and reads it later, in another thread,
+    # the image changed meanwhile: the white of the pixels' own percentiles and mean cosine
+    from concurrent.futures import ThreadPoolExecutor
+
+    from orbital_earth import look
+    from orbital_earth._core import EARTH_RADIUS, pixel_rays, ray_sphere
+
+    r = renderer(device)
+    cam = nadir_camera(0.0, -20.0, size=(48, 32), fov=100.0, altitude=3000e3)  # the limb too
+    image = r.render(cam, WHEN, sun=SUN_OVER_0_0, as_tensor=True).clone()
+    alpha = torch.zeros(image.shape[:2], device=image.device)
+    alpha[10:20, 12:30] = 1.0
+    image[10:20, 12:30] *= 3.0
+    view = r.view(cam, WHEN, SUN_OVER_0_0)
+    v, u = np.mgrid[:32, :48] + 0.5
+    rays = pixel_rays(view["frame_from_optical"].cpu(), torch.as_tensor(np.array(cam.K)),
+                      torch.as_tensor(u.ravel()), torch.as_tensor(v.ravel()))  # fmt: skip
+    origin, off = view["origin"].cpu(), alpha.cpu().numpy().ravel() <= 0.5
+    hit, d = ray_sphere(origin, rays)
+    air, _ = ray_sphere(origin, rays, EARTH_RADIUS + r.atmosphere.top)
+    p = origin + d[:, None] * rays
+    cosine = ((p / p.norm(dim=1, keepdim=True)) @ view["sun"].cpu()).numpy()
+    ground, air = hit.numpy() & off, (air & ~hit).numpy() & off
+    lum = image.cpu().numpy().reshape(-1, 3) @ look.LUMA
+    assert ground.sum() > 500 and air.sum() > 20
+    expected = look.sequence_white(lum[ground], float(cosine[ground].clip(0).mean()), lum[~off],
+                                   r.camera_model.k_luminance, lum[air])  # fmt: skip
+    assert r.sequence_white(image, cam, WHEN, alpha, SUN_OVER_0_0) == pytest.approx(
+        expected, rel=1e-5)  # fmt: skip
+    finish = r.sequence_white_later(image, cam, WHEN, alpha, SUN_OVER_0_0)
+    image.zero_()
+    with ThreadPoolExecutor(1) as pool:
+        assert pool.submit(finish).result() == pytest.approx(expected, rel=1e-5)
 
 
 def test_clear_ocean_land_and_cloud_at_noon(cpu_renderer):
@@ -576,6 +613,64 @@ def _tiled_folder(tmp, shift_deg=0.0):
     return tmp
 
 
+def _needed_box_by_all_points(view, k, width, height, globe_texel_m, max_deg):
+    """tiled.needed_box from the angles of every point, sorted by footprint."""
+    from orbital_earth._core import EARTH_RADIUS, SHAPE
+    from orbital_earth.tiled import _sample_rays
+
+    rays = _sample_rays(tuple(map(tuple, k)), width, height, 48) @ view["frame_from_optical"].T
+    rays = rays / np.linalg.norm(rays, axis=1)[:, None]
+    origin = view["origin"]
+    b = rays @ origin
+    disc = b * b - (origin @ origin - EARTH_RADIUS**2)
+    d = -b - np.sqrt(np.maximum(disc, 0.0))
+    p = origin + d[:, None] * rays
+    cosine = np.maximum(-(rays * p).sum(axis=1) / np.linalg.norm(p, axis=1), 0.05)
+    footprint = d / k[0, 0] / np.sqrt(cosine)
+    fine = (disc > 0) & (d > 0) & (footprint < globe_texel_m)
+    if not fine.any():
+        return None
+    q = p[fine] @ view["turn"].T
+    lat = np.arcsin(np.clip(q[:, 2] / np.linalg.norm(q, axis=1), -1, 1))
+    lat = np.rad2deg(np.arctan2(SHAPE["stretch"] * np.sin(lat), np.cos(lat)))
+    lon = np.rad2deg(np.arctan2(q[:, 1], q[:, 0]))
+    first = np.argmin(footprint[fine])
+    lon = lon[first] + ((lon - lon[first] + 180.0) % 360.0 - 180.0)
+    keep = (abs(lat - lat[first]) <= max_deg / 2) & (abs(lon - lon[first]) <= max_deg / 2)
+    return lat[keep].min(), lat[keep].max(), lon[keep].min(), lon[keep].max()
+
+
+def test_the_box_a_view_needs_is_that_of_all_its_points():
+    # needed_box takes the angles of the extreme points alone where they tell the box: the poles
+    # in view, the antimeridian and boxes cut at the size included
+    from orbital_earth.tiled import needed_box
+
+    rng = np.random.default_rng(11)
+    cut = full = none = 0
+    for _ in range(600):
+        lat, lon = np.degrees(np.arcsin(rng.uniform(-1, 1))), rng.uniform(-180, 180)
+        ahead = rng.uniform(0, 25)
+        cam = Camera.over(lat, lon, 10 ** rng.uniform(5.3, 6.5),
+                          np.clip(lat + ahead * rng.uniform(-1, 1), -89.9, 89.9),
+                          lon + ahead, 64, 36, rng.uniform(15, 80))  # fmt: skip
+        position, rotation = cam.in_ecef(as_utc("2026-09-22T12:00:00Z"))
+        view = {"origin": position, "frame_from_optical": rotation, "turn": np.eye(3)}
+        k = np.asarray(cam.K, np.float64)
+        size = rng.uniform(4, 40)
+        texel = 10 ** rng.uniform(3.5, 5)
+        a = needed_box(view, k, 64, 36, texel, size)
+        b = _needed_box_by_all_points(view, k, 64, 36, texel, size)
+        if b is None:
+            assert a is None
+            none += 1
+            continue
+        np.testing.assert_allclose(a, b, rtol=0, atol=1e-9)
+        whole = _needed_box_by_all_points(view, k, 64, 36, texel, 360.0)
+        full += whole == b
+        cut += whole != b
+    assert min(cut, full) > 100 and none > 5
+
+
 def test_a_tiled_product_assembles_and_moves_its_blocks(tmp_path):
     from orbital_earth.tiled import TiledLayer
 
@@ -761,7 +856,7 @@ def test_a_need_no_patch_holds_is_not_assembled_again_every_frame():
     assembled = []
     r._tiled_need = lambda view, camera: need
     r._assemble = lambda box: assembled.append(box) or types.SimpleNamespace(focus=None)
-    r.view = lambda camera, when, sun=None: None
+    r.view = lambda camera, when, sun=None, host=False: None
     r.patch = r.tiled_box = r.tiled_pending = r.tiled_worker = None
     for _ in range(5):
         r._tiled_patch(None, None)
@@ -781,7 +876,7 @@ def _tiled_stub(events, handover=None):
         r.handover = handover
     r.tiled = types.SimpleNamespace(block_deg=4.5, rows=40)
     r.tiled_deg, r.device = 9.0, torch.device("cpu")
-    r.view = lambda camera, when, sun=None: None
+    r.view = lambda camera, when, sun=None, host=False: None
     r.patch = r.tiled_box = r.tiled_pending = r.tiled_worker = None
     r._fast = types.SimpleNamespace(release_patch=lambda: events.append("release"))
 

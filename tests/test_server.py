@@ -2,6 +2,7 @@
 small synthetic Earth (tests/test_render.py's): every new way of asking for a frame gives the
 first protocol's frame to the bit."""
 
+import functools
 import json
 import sys
 from pathlib import Path
@@ -190,6 +191,9 @@ def test_a_live_sequence_is_followed_by_steps(device):
     r = renderer(device)
     r.sequence_white = lambda radiance, camera, when, alpha=None, sun=None, **kw: 1e-3 + 10 * (
         float(radiance.float().mean()))  # fmt: skip
+    # (its two halves, as the server asks for it on CUDA)
+    r.sequence_white_later = lambda *a, **kw: functools.partial(
+        float, r.sequence_white(*a, **kw))  # fmt: skip
     camera = {"world_from_camera": POSE.tolist(), "K": K.tolist(), "width": WIDTH,
               "height": HEIGHT, "world_to_ecef": STAGE.world_to_ecef.tolist()}  # fmt: skip
     gains = [2.0, 0.25, 0.25, 4.0, 1.0]
@@ -272,6 +276,81 @@ def test_an_earth_without_what_the_target_hid_gives_the_same_frames(device):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="pixels left out: the warp backend")
+@pytest.mark.parametrize("dtype", ["float16", "float32"])
+@pytest.mark.parametrize("margin", [0, 1, 3])
+def test_the_pixels_seen_again_counted_on_the_host_are_the_devices(dtype, margin):
+    # what the target hid (eroded) and hides no more, from the frames' bytes alone: the pixels
+    # Session's masks give, whichever way the target's box moved, one emptied included
+    from orbital_earth.server import Session, _eroded, _opaque, _seen
+
+    rng = np.random.default_rng(3)
+    size, session = (40, 56), Session.__new__(Session)
+    session.hide_margin = margin
+    boxes = [(5, 4, 45, 34), (9, 2, 50, 30), (0, 0, 56, 40), (30, 20, 56, 40), (0, 0, 8, 6),
+             (12, 12, 12, 12), (3, 3, 33, 33)]  # fmt: skip
+    before, counted = None, []
+    for x0, y0, x1, y1 in boxes:
+        rgba = np.zeros((y1 - y0, x1 - x0, 4), dtype)
+        solid = cv2.blur(rng.random(size), (7, 7))[y0:y1, x0:x1] > 0.47
+        rgba[..., 3] = np.where(solid, 1.0, 0.75)
+        if rgba.size:
+            rgba[0, :3, 3] = np.nan, np.inf, 2.0
+        opaque = _opaque(bytearray(rgba.tobytes()), dtype, rgba.shape)
+        assert np.array_equal(opaque, rgba[..., 3] >= 1)
+        if before is not None:
+            hidden, on_host = before
+            need = hidden.clone()
+            need[y0:y1, x0:x1] &= ~torch.from_numpy(opaque)
+            got = _seen(on_host, opaque, (x0, y0), size[1])
+            assert got.dtype == np.int32
+            assert np.array_equal(got, torch.nonzero(need.reshape(-1)).reshape(-1).numpy())
+            counted.append(len(got))
+        if rgba.size:
+            before = (session._hidden(torch.from_numpy(opaque), (x0, y0), size),
+                      (_eroded(opaque, margin), (x0, y0)))  # fmt: skip
+    assert max(counted) > 0
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_the_images_made_behind_the_answers_are_the_ones_in_them(tmp_path, device):
+    # reply "none" with a file: the image made, brought and written after the answer, the
+    # requests going on (more frames than its ring holds): each file its own frame's image, as
+    # an answer brings it, and the same exposure
+    sys.path.insert(0, str(TESTS))
+    from orbital_earth.server import Session
+    from test_render import renderer
+
+    r = renderer(device)
+    camera = {"world_from_camera": POSE.tolist(), "K": K.tolist(), "width": WIDTH,
+              "height": HEIGHT, "world_to_ecef": STAGE.world_to_ecef.tolist()}  # fmt: skip
+
+    def run(reply):
+        session, frames, whites = Session(r, hide_margin=1), [], []
+        for i in range(session.files.backlog + 9):
+            rgba = np.roll(target(), i % 5, axis=1)
+            session.earth({"camera": camera, "utc": WHEN, "id": f"e{i}", "scale": 1.0,
+                           "sequence": "s"})  # fmt: skip
+            req = {"camera": camera, "utc": WHEN, "k_rgb": [0.5, 0.6, 0.7],
+                   "gain": 2.0 ** (i % 3), "sequence": "s", "dt": 0.1 if i else 0.0,
+                   "scale": 1.0, "earth": f"e{i}", "shape": [HEIGHT, WIDTH, 4],
+                   "dtype": "float32", "reply": reply}  # fmt: skip
+            if reply == "none":
+                req["out"] = str(tmp_path / f"{i}.png")
+            answer, rgb = session.compose(req, bytearray(rgba.tobytes()))
+            whites.append(answer["white"])
+            if reply == "raw":
+                frames.append(np.array(rgb).reshape(HEIGHT, WIDTH, 3))
+        session.files.flush()
+        if reply == "none":
+            frames = [cv2.imread(str(tmp_path / f"{i}.png"))[..., ::-1]
+                      for i in range(len(whites))]  # fmt: skip
+        return frames, whites
+
+    (raw, whites), (files, same) = run("raw"), run("none")
+    assert whites == same
+    assert all(np.array_equal(a, b) for a, b in zip(raw, files, strict=True))
+
+
 def test_supersampled_where_the_earth_is_seen_grazing():
     # "supersample_where": "grazing": 2 x 2 rays in the pixels near the limb (the band of
     # incidences the cone test gives, checked against each ray met with the ellipsoid in

@@ -4,9 +4,10 @@ one, a frame's rays and lights per call, one radiance launch per frame (after tw
 night: whether the Moon's pass is drawn and the gate of the night lights), no host
 synchronisation of its own."""
 
-import contextlib
 import math
+import weakref
 from dataclasses import dataclass, fields
+from typing import NamedTuple
 
 import numpy as np
 import torch
@@ -97,6 +98,49 @@ def _all_day(origin, sun):
     return horizon + to_sun + 1e-3 < math.pi and math.cos(horizon + to_sun + 1e-3) > 0.05 + 1e-6
 
 
+class _PatchMaps(NamedTuple):
+    """What the kernels need of a patch beyond its maps, made once per patch (`_patch_maps`)."""
+
+    cover_max: torch.Tensor | None
+    top_max: torch.Tensor | None
+    clouds4: torch.Tensor  # (cover, tau, top, thick) packed, (H, W, 4) float16
+    box: tuple  # lat0, lat1, lon0, span (rad; on the host, like the rest)
+    fade: tuple | None  # the fade's width (m) and feather (rad), or None
+    colour_rows: int  # of the colour's finest level
+
+
+_PATCH_MAPS = {}  # id(patch.cover) -> (weak references to their sources, _PatchMaps, skip)
+
+
+def _patch_maps(patch, globe):
+    """The patch's `_PatchMaps`, made on the current stream at the first call (for a prefetched
+    patch in its thread, `FastRenderer._prepare`: the frame that takes the patch neither makes
+    them nor waits for the host values) and kept while the patch's coverage lives."""
+    key = id(patch.cover)
+    sources = [patch.cover, patch.tau, patch.top, patch.thick, patch.levels, patch.lat0,
+               patch.lat1, patch.lon0, patch.span]  # fmt: skip
+    if getattr(patch, "fade", None) is not None:
+        sources += [patch.fade, patch.feather]
+    skip = (globe.skip_max_path_m, globe.skip_samples)  # (cover_max's reach)
+    held = _PATCH_MAPS.get(key)
+    if held is not None and held[2] == skip and len(held[0]) == len(sources) and all(
+            ref() is t for ref, t in zip(held[0], sources, strict=True)):  # fmt: skip
+        return held[1]
+    from ..clouds import patch_top_tiles
+
+    fade = tuple(float(t) for t in sources[9:]) or None
+    maps = _PatchMaps(_cover_max(patch, globe), _top_max(patch),
+                      torch.stack([patch.cover, patch.tau, patch.top, patch.thick], dim=-1),
+                      patch_top_tiles(patch)[1], fade, int(patch.levels[0, 1]))  # fmt: skip
+
+    def gone(ref):  # with the patch: its memory goes back when the patch's does
+        if key in _PATCH_MAPS and _PATCH_MAPS[key][0][0] is ref:
+            del _PATCH_MAPS[key]
+
+    _PATCH_MAPS[key] = ([weakref.ref(t, gone) for t in sources], maps, skip)
+    return maps
+
+
 def _cover_max(patch, globe):
     """The patch's coverage for kernels.occupied: the maximum of each f x f block (f the
     largest of 16, 8, 4, 2 dividing its shape), dilated by enough blocks that the block of a
@@ -104,10 +148,7 @@ def _cover_max(patch, globe):
     within half the samples' spacing of one (skip_max_path_m / (2 skip_samples) at most;
     longer paths always march), in latitude and in longitude at the box's highest latitude,
     with 5 % for the geodetic latitude and the stretched space, and two texels for the
-    bilinear reads; the columns wrap as the reads do. None near a pole. Cached on the patch."""
-    cached = getattr(patch, "_fast_cover_max", None)
-    if cached is not None:
-        return cached
+    bilinear reads; the columns wrap as the reads do. None near a pole."""
     h, w = patch.cover.shape
     lat0, lat1 = float(patch.lat0), float(patch.lat1)
     reach = 1.05 * (globe.skip_max_path_m / (2 * globe.skip_samples) + 100.0) / EARTH_RADIUS
@@ -124,18 +165,12 @@ def _cover_max(patch, globe):
     c = torch.cat([c[..., -dc:], c, c[..., :dc]], dim=-1)
     c = torch.nn.functional.pad(c, (0, 0, dr, dr), mode="replicate")
     c = torch.nn.functional.max_pool2d(c, (2 * dr + 1, 2 * dc + 1), stride=1)
-    out = c[0, 0].half().contiguous()
-    with contextlib.suppress(AttributeError):  # (a NamedTuple patch: not cached)
-        patch._fast_cover_max = out
-    return out
+    return c[0, 0].half().contiguous()
 
 
 def _top_max(patch):
     """Coarse upper bound of patch.top + 0.1 * patch.thick for kernels.shell (8x8 max-pool +
     1-block dilation: ~1.6 MB for 7168^2, fits in L2 cache)."""
-    cached = getattr(patch, "_fast_top_max", None)
-    if cached is not None:
-        return cached
     h, w = patch.top.shape
     f = next(k for k in (8, 4, 2, 1) if h % k == 0 and w % k == 0)
     if f == 1:
@@ -145,10 +180,7 @@ def _top_max(patch):
     t = torch.cat([t[..., -1:], t, t[..., :1]], dim=-1)
     t = torch.nn.functional.pad(t, (0, 0, 1, 1), mode="replicate")
     t = torch.nn.functional.max_pool2d(t, 3, stride=1)
-    out = t[0, 0].half().contiguous()
-    with contextlib.suppress(AttributeError):
-        patch._fast_top_max = out
-    return out
+    return t[0, 0].half().contiguous()
 
 
 def _warp():
@@ -278,8 +310,9 @@ class FastRenderer:
 
         return texel_load(torch.arange(256, dtype=torch.uint8, device=device)).contiguous()
 
-    def _tex(self, texture, keep=None):
-        """The Tex of a globe.Texture (or of a patch's atlas and levels, scale 1)."""
+    def _tex(self, texture, keep=None, rows=None):
+        """The Tex of a globe.Texture (or of a patch's atlas and levels, scale 1); `rows`: its
+        finest level's, when known on the host."""
         atlas, levels = texture.atlas, texture.levels
         t = self.k.Tex()
         if atlas.dtype == torch.uint8:
@@ -295,7 +328,8 @@ class FastRenderer:
         t.lut = self._lut
         t.levels = self._array(levels, keep=keep)
         t.count = int(levels.shape[0])
-        t.texel = float(np.float32(math.pi * EARTH_RADIUS) / np.float32(int(levels[0, 1])))
+        rows = int(levels[0, 1]) if rows is None else rows
+        t.texel = float(np.float32(math.pi * EARTH_RADIUS) / np.float32(rows))
         t.scale = float(getattr(texture, "scale", 1.0))
         return t
 
@@ -530,21 +564,25 @@ class FastRenderer:
         stub_h = torch.zeros((2, 2), dtype=torch.float16, device=patch.cover.device)
         p = self.k.Patch()
         p.on = 1
-        lat0, lat1 = float(patch.lat0), float(patch.lat1)
+        maps = _patch_maps(patch, globe)
+        if patch.cover.is_cuda:  # (made on the prefetch's stream: see render._handed_over)
+            current = torch.cuda.current_stream(patch.cover.device)
+            for t in (maps.cover_max, maps.top_max, maps.clouds4):
+                if t is not None:
+                    t.record_stream(current)
+        lat0, lat1, p.lon0, p.span = maps.box
         p.lat0, p.lat1 = lat0, lat1
         p.mid = 0.5 * (lat0 + lat1)
         p.scale = math.pi / (lat1 - lat0)
-        p.lon0, p.span = float(patch.lon0), float(patch.span)
         p.cover = self._array(patch.cover, keep=keep)
-        cover_max = _cover_max(patch, globe)
+        cover_max = maps.cover_max
         p.has_max = int(cover_max is not None)
         p.cover_max = self._array(cover_max if p.has_max else stub_h, keep=keep)
-        top_max = _top_max(patch)
+        top_max = maps.top_max
         self._patch_top_max = top_max is not None
         p.has_top_max = self._use_top_max()
         p.top_max = self._array(top_max if top_max is not None else stub_h, keep=keep)
-        clouds4 = torch.stack([patch.cover, patch.tau, patch.top, patch.thick], dim=-1)
-        p.clouds4 = self._array(clouds4, dtype=self.wp.vec4h, keep=keep)
+        p.clouds4 = self._array(maps.clouds4, dtype=self.wp.vec4h, keep=keep)
         p.tau = self._array(patch.tau, keep=keep)
         p.top = self._array(patch.top, keep=keep)
         if getattr(patch, "subtexel", None) is not None:  # cumulus smaller than the texel
@@ -560,13 +598,13 @@ class FastRenderer:
         class _T:
             atlas, levels, scale = patch.atlas, patch.levels, 1.0
 
-        p.colour = self._tex(_T, keep=keep)
+        p.colour = self._tex(_T, keep=keep, rows=maps.colour_rows)
         stub = self._array(torch.zeros((2, 2), dtype=torch.float16, device=patch.top.device),
                            keep=keep)  # fmt: skip
         p.has_clear = int(bool(patch.clear))
-        maps = patch.clear if patch.clear else (stub, stub, stub)
+        clear = patch.clear if patch.clear else (stub, stub, stub)
         p.clear_r, p.clear_g, p.clear_b = (m if m is stub else self._array(m, keep=keep)
-                                           for m in maps)  # fmt: skip
+                                           for m in clear)  # fmt: skip
         p.relief_h, p.relief_e, p.relief_n = (self._array(m, keep=keep) for m in patch.relief)
         p.has_terrain = int(patch.terrain is not None)
         if p.has_terrain:
@@ -582,7 +620,7 @@ class FastRenderer:
                               else (stub, stub))  # fmt: skip
         p.has_fade = int(getattr(patch, "fade", None) is not None)
         if p.has_fade:
-            p.fade, p.feather = float(patch.fade), float(patch.feather)
+            p.fade, p.feather = maps.fade
             p.focus = self.wp.from_torch(patch.focus)  # set per view by the renderer, in place
         else:
             p.fade, p.feather = 1.0, 1.0
@@ -595,12 +633,10 @@ class FastRenderer:
 
     def _prepare(self, patch):
         """The renderer's hook on each tiled patch it assembles (in the prefetch's thread and
-        stream): the patch's highest-top tiles (clouds.patch_top_tiles, a host
-        synchronisation) made there, not in the frame that takes the patch."""
+        stream): what the kernels need of it (`_patch_maps`, with the highest-top tiles of
+        clouds.patch_top_tiles) made there, not in the frame that takes the patch."""
         if patch.thick is not None:
-            from ..clouds import patch_top_tiles
-
-            patch_top_tiles(patch)
+            _patch_maps(patch, self.renderer.globe)
 
     # --- a frame ---------------------------------------------------------------------------------
 
@@ -994,7 +1030,7 @@ class FastRenderer:
             out.masked_fill_(hid[..., None], 0.0)
         state = {"drawn": drawn}
 
-        def fill(need):
+        def fill(need, idx=None):
             need = need.reshape(rows, width).to(out.device) != 0
             stream = self._stream()
             ring = (pool(need.float()[None, None], 5, 1, 2)[0, 0] > 0) & ~state["drawn"]
@@ -1106,7 +1142,7 @@ class FastRenderer:
             r._auto_prefetch(camera, when, sun, auto)
             # (prefetching: the patch on its way is not waited for while the current one's
             # margin holds the view)
-            r._tiled_patch(r.view(camera, when, sun), camera, wait=not auto)
+            r._tiled_patch(r.view(camera, when, sun, host=True), camera, wait=not auto)
         self._sync_patch()
         moon = night and sun is None  # and where needs_moon would: decided on the device
         ss = int(supersample)
@@ -1170,12 +1206,15 @@ class FastRenderer:
                           hidden=hidden.to(torch.uint8).contiguous())  # fmt: skip
         views = self._views
 
-        def later(need):
+        def later(need, listed=None):
             # (the fill read now, not held: a patch given up, release_patch, takes it along)
             fill = self._fill
             if self._views != views or fill is None:  # another view rendered since: its
                 return False  # tables in their place
-            fill(need)
+            if listed is None:
+                fill(need)
+            elif listed.numel():  # (their indices known: not counted on the device)
+                fill(need, idx=listed)
             return True
 
         return out, later

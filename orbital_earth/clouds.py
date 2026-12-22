@@ -114,7 +114,9 @@ def patch_top_tiles(patch):
                                                patch.span]).cpu())  # fmt: skip
     for k in [k for k, v in _TOP_TILES.items() if v[0]() is None]:
         _TOP_TILES.pop(k, None)
-    _TOP_TILES[key] = (weakref.ref(patch.top), tiles, box)
+    feather = getattr(patch, "feather", None)
+    _TOP_TILES[key] = (weakref.ref(patch.top), tiles, box,
+                       None if feather is None else float(feather))  # fmt: skip
     return tiles, box
 
 
@@ -136,7 +138,7 @@ def highest_top(globe, patch, focus=None):
     lat0, lat1, lon0, span = (patch.focus.tolist() if focus is None else focus)
     if lat1 < lat0 or span < 0:  # an empty focus: the global layer everywhere
         return top_m
-    f = float(patch.feather)
+    f = _TOP_TILES[id(patch.top)][3]  # (`patch.feather`, read once: no synchronisation)
     lo, hi = lat0 - f, lat1 + f
     widen = f / max(math.cos(min(max(abs(lo), abs(hi)), 0.5 * math.pi * 0.999)), 1e-3)
     n_rows, n_cols = tiles.shape

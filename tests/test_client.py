@@ -2,6 +2,8 @@ import json
 import sys
 from datetime import timedelta
 
+import pytest
+
 from orbital_earth.client import EarthLightLoop, EngineSession
 from orbital_earth.server import local_path
 from orbital_earth.steps import Step, demo_steps
@@ -208,6 +210,58 @@ def test_not_waiting_for_a_fit_keeps_the_map_before_until_it_is_done(tmp_path):
     assert (path.name, new, loop.prepared) == ("env00002.hdr", True, "env00002.hdr")
     assert loop.pending is not None  # and asks for the next one
     loop.close()
+
+
+@pytest.mark.parametrize("delay", [1, 3, 9])
+def test_a_map_is_used_the_steps_asked_for_after_its_request(tmp_path, delay):
+    # the same step whether its fit is done or not (it is waited for there), and at the latest
+    # the step at which the next map is due
+    import threading
+
+    class Pending:  # a map whose answer has already arrived
+        def __init__(self, out):
+            self.out = out
+
+        def result(self):
+            return self.out
+
+        def on_ready(self, fn):
+            fn(self.out, None)
+
+    steps = [Step.from_dict(d, i) for i, d in enumerate(demo_steps(seconds=3.5, fps=4.0))]
+    seen = {}
+    for slow in (False, True):
+        gate = threading.Event()
+
+        def prepare(path, radiance, gate=gate, slow=slow):
+            if slow and path.name == "env00001.hdr":
+                assert gate.wait(5.0)  # done only once its step waits for it
+            return path.name
+
+        loop = EarthLightLoop(lambda *a: None, tmp_path, every=1.0, prepare=prepare, delay=delay,
+                              start=lambda frame, utc, width, out: Pending(out))  # fmt: skip
+        seen[slow] = []
+        for i, s in enumerate(steps):
+            if i == 4 + min(delay, 4):
+                threading.Timer(0.1, gate.set).start()
+            path, new = loop.at(s)
+            assert loop.prepared == path.name
+            seen[slow].append((path.name, new))
+        loop.close()
+    assert seen[True] == seen[False]
+    late = min(delay, 4)  # (every = 4 steps)
+    assert [i for i, (_, new) in enumerate(seen[True]) if new] == [
+        i for i in (0, 4 + late, 8 + late, 12 + late) if i < len(steps)]
+    with pytest.raises(ValueError):
+        EarthLightLoop(lambda *a: None, tmp_path, delay=0)
+
+
+def test_asking_the_system_for_full_speed_never_fails():
+    import sys
+
+    from orbital_earth._host import ask_full_speed
+
+    assert ask_full_speed() is (sys.platform == "win32")
 
 
 FAKE_MAP_SERVER = r'''

@@ -764,12 +764,14 @@ What each setting trades:
   --server-vram 13`). It needs
   `--compose`, and `--tiles` for the patch: without them it still runs, with a warning saying what
   does not apply. Which to use: [Choosing a preset](#choosing-a-preset).
-- **The lights of a new map** are fitted in a thread as the map arrives; the step after the
-  map's request waits for that fit (30–100 ms measured at 1080p). `--environment-no-wait` keeps
-  the lights before until the fit is done and switches at the first step that finds it done
-  (usually one step later), so that no step waits for it; the next map's step still does. Over
-  66 steps of a night pass (realtime Earth) the composed images differ from the default only on
-  the 1–4 steps after each map, by at most 5 levels of 255 on at most ~600 pixels of the target.
+- **The lights of a new map** are fitted in a thread as the map arrives (30–100 ms measured at
+  1080p) and used from the fourth step after the map's request, when the fit is done: no step
+  waits for it, and the same steps give the same images. `--environment-delay STEPS` sets that
+  count (1: from the next step, which waits for the fit). `--environment-no-wait` switches at the
+  first step that finds the fit done instead, a step that depends on the machine. Over 66 steps
+  of a night pass (realtime Earth) the composed images with `--environment-no-wait` differ from
+  those with `--environment-delay 1` only on the 1–4 steps after each map, by at most 5 levels of
+  255 on at most ~600 pixels of the target.
 - **Several vehicles** render in the same scene from the steps' `"objects"` (the built-in
   satellite, `.obj`/`.stl` meshes or MJCF files; `--ids` writes each pixel's vehicle label):
   [multisatellite.md](multisatellite.md).
@@ -920,7 +922,7 @@ world_to_ecef)`.
 
 What the starting configuration sustains, and under which conditions: [Choosing a
 preset](#choosing-a-preset). The steps where a new map of the Earth's light arrives take longer
-(MuJoCo refits its lights to it in a thread: the step after the map waits for the fit, §4).
+(MuJoCo refits its lights to it in a thread and uses them four steps after the request, §4).
 
 MuJoCo's part of a step is ~6 ms at `--supersample 2` (the render 1.2 ms, its reduction 4.2 ms):
 the rest is the Earth's server. Blender's with `iterate` is ~23 ms (the draw and read-back 16,

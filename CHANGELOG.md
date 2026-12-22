@@ -4,6 +4,37 @@ All notable changes to orbital-earth. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `EarthLightLoop(delay=)` and MuJoCo's `--environment-delay STEPS`: the steps from a map's
+  request to its use, the same on every machine.
+
+### Changed
+
+- **The server's composition no longer waits for the GPU**: the next frame's Earth is launched
+  while this one is still being drawn, and the GPU idles less (+10-20 % frames per second with
+  MuJoCo, and with Blender but for `iterate` in closed loop; none measured in Isaac's `iterate`).
+  - What the target uncovers is counted on the CPU, from the frame's own bytes.
+  - The metering is launched whole and read in its thread; with `"reply": "none"` and a file, the
+    8-bit image is made behind the answer.
+  - The metering's percentiles are the CPU's: the exposure can change in its last digit, the
+    images by one level of 255 in a few pixels.
+- **Fewer slow steps with the engines**, the Earth's images the same to the bit:
+  - the patch assembled ahead advances piece by piece on the GPU, and a frame no longer waits
+    behind all its kernels (the worst frame of a handover ~90 → ~20 ms in the server);
+  - what the kernels need of a patch is made with it, in the prefetch's thread, not in the frame
+    that takes it;
+  - the patch's box is found from the extreme points of the view, and the frame's small geometric
+    tests send nothing to the GPU.
+- MuJoCo's lights fitted to a new map are used from the fourth step after its request (before: the
+  next step, which waited for the fit): the three steps between keep the lights before.
+  `--environment-delay 1` is the former behaviour.
+- On Windows, the server and the engine's process ask not to be slowed down as background work
+  ("HighQoS"): without a window in the foreground, Windows may run them on a hybrid CPU's
+  efficiency cores.
+
 ## [2.0.0] - 2026-12-21
 
 The images change: the clouds are shaded from a radiative-transfer table instead of the

@@ -10,7 +10,20 @@ import math
 import torch
 import warp as wp
 
+from .._core import pace
 from .renderer import _warp
+
+# texels a launch: ~1 ms of GPU each (an RTX 5080), so that a frame rendered while a patch is
+# assembled waits for one of them, not for the whole map (_core.pace)
+LIC_BAND, FILAMENTS_BAND = 1 << 19, 1 << 21
+
+
+def _launch_bands(kernel, h, w, band, inputs, stream):
+    """`kernel` (its first input the band's first row) over h x w texels, by bands of rows."""
+    rows = max(1, band // w)
+    for r0 in range(0, h, rows):
+        wp.launch(kernel, dim=(min(rows, h - r0), w), inputs=[r0, *inputs], stream=stream)
+        pace()
 
 
 @wp.func
@@ -31,10 +44,11 @@ def _bilinear(f: wp.array2d(dtype=wp.float32), x: float, y: float):
 
 
 @wp.kernel
-def _lic_kernel(cos2: wp.array2d(dtype=wp.float32), sin2: wp.array2d(dtype=wp.float32),
-                noise: wp.array2d(dtype=wp.float32), steps: int,
-                out: wp.array2d(dtype=wp.float32)):  # fmt: skip
-    y, x = wp.tid()
+def _lic_kernel(row0: int, cos2: wp.array2d(dtype=wp.float32),
+                sin2: wp.array2d(dtype=wp.float32), noise: wp.array2d(dtype=wp.float32),
+                steps: int, out: wp.array2d(dtype=wp.float32)):  # fmt: skip
+    r, x = wp.tid()
+    y = row0 + r
     total = noise[y, x]
     weight = float(1.0)
     for side in range(2):
@@ -71,9 +85,9 @@ def lic(vec, noise, steps):
     noise = noise.float().contiguous()
     out = torch.empty((h, w), dtype=torch.float32, device=noise.device)
     stream = wp.stream_from_torch(torch.cuda.current_stream(noise.device))
-    wp.launch(_lic_kernel, dim=(h, w),
-              inputs=[wp.from_torch(cos2), wp.from_torch(sin2), wp.from_torch(noise), int(steps),
-                      wp.from_torch(out)], stream=stream)  # fmt: skip
+    _launch_bands(_lic_kernel, h, w, LIC_BAND,
+                  [wp.from_torch(cos2), wp.from_torch(sin2), wp.from_torch(noise), int(steps),
+                   wp.from_torch(out)], stream)  # fmt: skip
     return out
 
 
@@ -144,14 +158,16 @@ def _ridge(lat: wp.array2d(dtype=wp.float32), u: float, v: float, along: float, 
 
 
 @wp.kernel
-def _filaments_kernel(ang: wp.array2d(dtype=wp.float32), weights: wp.array2d(dtype=wp.float32),
+def _filaments_kernel(row0: int, ang: wp.array2d(dtype=wp.float32),
+                      weights: wp.array2d(dtype=wp.float32),
                       has_weights: int, warp_lat: wp.array2d(dtype=wp.float32),
                       lat16: wp.array2d(dtype=wp.float32), lat7: wp.array2d(dtype=wp.float32),
                       lat3: wp.array2d(dtype=wp.float32), pres_lat: wp.array2d(dtype=wp.float32),
                       origin_y: int, origin_x: int, dirs: wp.array(dtype=wp.vec3),
                       width: float, veil_warp: float, along: wp.vec4,
                       out: wp.array2d(dtype=wp.float32)):  # fmt: skip
-    r, c = wp.tid()
+    i, c = wp.tid()
+    r = row0 + i
     fibres = float(0.0)
     if has_weights == 0 or weights[r, c] > 0.0:
         a = ang[r, c]
@@ -197,9 +213,8 @@ def filaments(ang, weights, lattices, origin, directions, veil_warp, aspect):
     dirs = torch.tensor(dirs, dtype=torch.float32).to(ang.device)
     along = wp.vec4(*(x * aspect for x in (16.0, 7.0, 3.0, 60.0)))
     stream = wp.stream_from_torch(torch.cuda.current_stream(ang.device))
-    wp.launch(_filaments_kernel, dim=(h, w),
-              inputs=[wp.from_torch(ang), wp.from_torch(weights), int(has_weights), *lat,
-                      int(origin[0]), int(origin[1]), wp.from_torch(dirs, dtype=wp.vec3),
-                      float(width), float(veil_warp), along, wp.from_torch(out)],
-              stream=stream)  # fmt: skip
+    _launch_bands(_filaments_kernel, h, w, FILAMENTS_BAND,
+                  [wp.from_torch(ang), wp.from_torch(weights), int(has_weights), *lat,
+                   int(origin[0]), int(origin[1]), wp.from_torch(dirs, dtype=wp.vec3),
+                   float(width), float(veil_warp), along, wp.from_torch(out)], stream)  # fmt: skip
     return out

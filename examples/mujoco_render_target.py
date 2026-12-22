@@ -196,10 +196,14 @@ parser.add_argument("--environment-raw", action=argparse.BooleanOptionalAction, 
                     help="ask the server for each map's floats in its answer (default; no .hdr "
                     "read back; a server that cannot sends none and the file is read): "
                     "--no-environment-raw reads every map's file")
+parser.add_argument("--environment-delay", type=int, default=4, metavar="STEPS",
+                    help="the steps from a map's request to the lights fitted to it (default 4: "
+                    "the fit, ~35 ms, is done by then and no step waits for it; the same steps "
+                    "give the same images); 1: from the next step, which waits for the fit")
 parser.add_argument("--environment-no-wait", action="store_true",
-                    help="do not wait for a map's lights to be fitted at the step after its "
-                    "request (~35 ms at 1080p): keep the lights before until the fit is done, "
-                    "usually one step later")
+                    help="use a map's lights from the first step that finds them fitted, "
+                    "whatever --environment-delay (sooner, at a step that depends on the "
+                    "machine)")
 parser.add_argument("--compose", action="store_true",
                     help="also the Earth behind every frame, in the loop (<output>/composed)")
 parser.add_argument("--compose-scale", type=float, default=1.0,
@@ -1029,12 +1033,13 @@ def main():
             return (*fit_lights(irradiance_target(radiance, np.eye(3))), radiance)
 
         # the maps after the first fitted in a worker thread as soon as they arrive (while
-        # the server composes the step that asked for them), used from the next step
+        # the server composes the step that asked for them), used --environment-delay later
         earth_light = EarthLightLoop(server.environment, a.output / "earthshine",
                                      a.environment_every, a.environment_width,
                                      start=server.environment_async, prepare=fit_map,
                                      raw=a.environment_raw,
-                                     wait=not a.environment_no_wait)  # fmt: skip
+                                     wait=not a.environment_no_wait,
+                                     delay=max(1, a.environment_delay))  # fmt: skip
         earth_light.at(first)
         earth_dirs, diffuse, ambient, rms, earth_peak, radiance = earth_light.prepared
         print(f"earthshine: {len(diffuse)} lights and an ambient {ambient.round(6)}, fitted to "
@@ -1066,7 +1071,6 @@ def main():
 
     model.light_active[own_lights] = own_lights_on  # (the objects': at each step, below)
 
-    # the steps: render each as it comes
     # the steps: render each as it comes. The Earth is asked for as soon as a step's state is
     # known (the server renders it while MuJoCo renders the target); the frame's files are
     # written in threads while the server composes, and are on disk when the step is answered

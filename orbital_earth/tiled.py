@@ -25,7 +25,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from ._core import srgb_decode_table
+from ._core import pace, srgb_decode_table
 from .constants import EARTH_RADIUS
 from .patch import patch_from_arrays
 
@@ -357,6 +357,7 @@ class TiledLayer:
         lut = torch.tensor(srgb_decode_table(), dtype=torch.float32, device=device)
         out = {}
         for name in list(arrays.keys()):
+            pace()
             if name in ("surface", "terrain", "fractions"):  # the ground does not move
                 if isinstance(arrays, _Joined):
                     out[name] = arrays.region(name, r0, r1, c0, c1)
@@ -534,9 +535,13 @@ def needed_box(view, camera_k, width, height, globe_texel_m, max_deg, samples=48
             np.asarray(x, np.float64))  # fmt: skip
 
     k = host(camera_k)
+    # (columns apart: a frame waits for this, and sums over axis 1 of (N, 3) are slow)
+    def norm(x, y, z):
+        return np.sqrt(x * x + y * y + z * z)
+
     rays = _sample_rays(tuple(map(tuple, k)), int(width), int(height), int(samples))
     rays = rays @ host(view["frame_from_optical"]).T
-    rays /= np.sqrt((rays * rays).sum(axis=1))[:, None]
+    rays /= norm(*rays.T)[:, None]
     origin = host(view["origin"]).reshape(3)
     b = rays @ origin
     disc = b * b - (origin @ origin - EARTH_RADIUS**2)
@@ -545,25 +550,48 @@ def needed_box(view, camera_k, width, height, globe_texel_m, max_deg, samples=48
     if not hit.any():
         return None
     p = origin + d[:, None] * rays
-    normal = p / np.sqrt((p * p).sum(axis=1))[:, None]
-    cosine = np.maximum(-(rays * normal).sum(axis=1), 0.05)
+    px, py, pz = p.T
+    r = norm(px, py, pz)
+    dx, dy, dz = rays.T
+    cosine = np.maximum(-(dx * (px / r) + dy * (py / r) + dz * (pz / r)), 0.05)
     footprint = d / float(k[0, 0]) / np.sqrt(cosine)  # m per pixel on the ground
     fine = hit & (footprint < globe_texel_m)
     if not fine.any():
         return None
     fixed = p[fine] @ host(view["turn"]).T
-    r = np.sqrt((fixed * fixed).sum(axis=1))
-    lat = np.arcsin(np.clip(fixed[:, 2] / r, -1, 1))
+    x, y, z = fixed.T
+    z = np.clip(z / norm(x, y, z), -1, 1)
+    first = int(np.argmin(footprint[fine]))  # the finest point
     stretch = SHAPE["stretch"]
-    if stretch != 1.0:  # (_core.geodetic)
-        lat = np.clip(np.arctan2(stretch * np.sin(lat), np.cos(lat)), -np.pi / 2, np.pi / 2)
-    lat = np.rad2deg(lat)
-    lon = np.rad2deg(np.arctan2(fixed[:, 1], fixed[:, 0]))
-    order = np.argsort(footprint[fine], kind="stable")
-    lat, lon = lat[order], lon[order]
-    # longitudes unwrapped around the finest point; then the finest points that fit the size
-    lon = lon[0] + ((lon - lon[0] + 180.0) % 360.0 - 180.0)
-    keep = (np.abs(lat - lat[0]) <= max_deg / 2) & (np.abs(lon - lon[0]) <= max_deg / 2)
+
+    def degrees(at):
+        lat = np.arcsin(z[at])
+        if stretch != 1.0:  # (_core.geodetic)
+            lat = np.clip(np.arctan2(stretch * np.sin(lat), np.cos(lat)), -np.pi / 2, np.pi / 2)
+        lon = np.rad2deg(np.arctan2(y[at], x[at]))
+        # longitudes unwrapped around the finest point
+        lon0 = np.rad2deg(np.arctan2(y[first], x[first]))
+        return np.rad2deg(lat), lon0 + ((lon - lon0 + 180.0) % 360.0 - 180.0)
+
+    def ends(v):  # the least and the greatest, with those a rounding away
+        return np.flatnonzero((v <= v.min() + 1e-11) | (v >= v.max() - 1e-11))
+
+    # the finest points that fit the size around the finest one. Usually all: then the angles
+    # of the extremes alone (latitudes grow with z; longitudes, within a quarter turn of the
+    # finest point's, with the tangent of their difference), a tenth of the arcs of tangent
+    size = max_deg / 2
+    along = x[first] * x + y[first] * y
+    if along.min() > 0.0:
+        across = (x[first] * y - y[first] * x) / along
+        if max(across.max(), -across.min()) < 10.0:
+            at = np.concatenate([ends(z), ends(across), [first]])
+            if len(at) < len(z):
+                lat, lon = degrees(at)
+                if (np.abs(lat - lat[-1]) <= size).all() and (np.abs(lon - lon[-1]) <= size).all():
+                    return (float(lat.min()), float(lat.max()), float(lon.min()),
+                            float(lon.max()))  # fmt: skip
+    lat, lon = degrees(slice(None))
+    keep = (np.abs(lat - lat[first]) <= size) & (np.abs(lon - lon[first]) <= size)
     lat, lon = lat[keep], lon[keep]
     return (float(lat.min()), float(lat.max()), float(lon.min()), float(lon.max()))
 

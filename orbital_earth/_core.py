@@ -123,6 +123,30 @@ _GRAPHED = weakref.WeakSet()  # every `graphed`, for `drop_cuda_graphs`
 # patch): work from another thread during a capture invalidates it
 GPU_THREADS_LOCK = threading.RLock()
 
+_PACED = threading.local()
+
+
+@contextlib.contextmanager
+def paced(stream):
+    """In this block, this thread's work on `stream` (a CUDA stream; None: no pacing) advances
+    piece by piece: `pace` waits for what it queued. A patch assembled in the background would
+    otherwise queue hundreds of short kernels at once, and a frame's kernels wait behind them
+    all, whatever the streams' priorities (~90 ms on an RTX 5080, Windows)."""
+    old = getattr(_PACED, "stream", None)
+    _PACED.stream = stream
+    try:
+        yield
+    finally:
+        _PACED.stream = old
+
+
+def pace():
+    """Within `paced`: wait until the GPU has done what this thread queued (without the
+    interpreter's lock). Elsewhere: nothing."""
+    stream = getattr(_PACED, "stream", None)
+    if stream is not None:
+        stream.synchronize()
+
 
 def _graph_key(x):
     """What a captured graph depends on: the address of a tensor (its data is read where it

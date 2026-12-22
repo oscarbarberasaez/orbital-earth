@@ -712,12 +712,14 @@ class _View:
         )
         return image
 
-    def later(self, need):
-        """The pixels `need` (hidden then, seen now) rendered into `image`, in place; False,
-        having done nothing, once the renderer has rendered another view (as render_behind's
-        fill without the reuse)."""
+    def later(self, need, listed=None):
+        """The pixels `need` (hidden then, seen now; `listed`: their indices, where they are
+        known) rendered into `image`, in place; False, having done nothing, once the renderer
+        has rendered another view (as render_behind's fill without the reuse)."""
         if self.fast._views != self.views:  # another view rendered since: its tables in place
             return False
+        if listed is not None and listed.numel() == 0:
+            return True
         need = need.reshape(self.hidden.shape).to(self.hidden.device).bool() & self.hidden
         need_idx = torch.nonzero(need.reshape(-1)).reshape(-1).to(torch.int32)
         if need_idx.numel() == 0:

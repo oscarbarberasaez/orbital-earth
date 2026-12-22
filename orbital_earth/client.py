@@ -29,6 +29,8 @@ from pathlib import Path
 
 import numpy as np
 
+from ._host import ask_full_speed
+
 __all__ = ["EarthServer", "EarthLightLoop", "EngineSession"]
 
 
@@ -81,6 +83,7 @@ class EarthServer:
     client writing its request before it reads."""
 
     def __init__(self, command, transport="pipe"):
+        ask_full_speed()  # (the engine's process: the steps wait for it as for the server)
         if isinstance(command, str):
             command = command if os.name == "nt" else shlex.split(command)
         is_wsl = (isinstance(command, (list, tuple)) and bool(command)
@@ -866,10 +869,18 @@ class EarthLightLoop:
     `wait`: at the step after a map's request, wait for its `prepare` in the worker (the
     default: every map is used from that step). False: keep the map before it until the
     worker is done, and switch at the first step that finds it done (usually one step later),
-    so that no step waits for it; a step at which the next map is due still waits for it."""
+    so that no step waits for it; a step at which the next map is due still waits for it.
+
+    `delay`: the steps from a map's request to its use (1: the next step). With a few, its
+    `prepare` runs meanwhile and no step waits for it, and, unlike `wait=False`, the step that
+    switches does not depend on the machine: the same steps give the same images. A step at
+    which the next map is due takes the one on its way, whatever `delay`."""
 
     def __init__(self, make, folder, every=1.0, width=512, start=None, prepare=None, raw=False,
-                 wait=True):  # fmt: skip
+                 wait=True, delay=1):  # fmt: skip
+        if delay < 1:
+            raise ValueError("EarthLightLoop: a delay of at least 1 step")
+        self.delay, self._since = int(delay), 0  # (the steps since the pending map's request)
         self.make, self.start, self.prepare, self.raw = make, start, prepare, raw
         self.folder, self.every, self.width, self.wait = Path(folder), every, width, wait
         self.folder.mkdir(parents=True, exist_ok=True)
@@ -909,9 +920,10 @@ class EarthLightLoop:
         new = False
         when = step.when
         due = self.when is None or abs((when - self.when).total_seconds()) >= self.every
-        if self.pending is not None and (self.wait or due or not self._aside or
-                                         (self._preparing is not None and
-                                          self._preparing.done())):  # fmt: skip
+        self._since += 1
+        if self.pending is not None and (due or (
+                self._since >= self.delay if self.wait else not self._aside or (
+                    self._preparing is not None and self._preparing.done()))):  # fmt: skip
             # the map asked for at the step before (or later: not waiting for its fit)
             self.path, self.pending, new = Path(self.pending.result()), None, True
             if self.prepare is not None:
@@ -926,7 +938,7 @@ class EarthLightLoop:
                 if self.prepare is not None:
                     self.prepared = self.prepare(out, None)
             else:
-                self.pending = self._start(step, out)
+                self.pending, self._since = self._start(step, out), 0
             self.when, self.count = when, self.count + 1
         return self.path, new
 

@@ -19,6 +19,7 @@ from ._core import (
     POLAR_RADIUS,
     drop_cuda_graphs,
     earth_shape,
+    paced,
     ray_sphere,
     set_cuda_graphs,
     tensor,
@@ -501,7 +502,7 @@ class EarthRenderer:
         not wait, see _tiled_patch), the ground the patch holds."""
         if self.tiled is None:
             return None
-        need = self._tiled_need(self.view(camera, as_utc(when), sun), camera)
+        need = self._tiled_need(self.view(camera, as_utc(when), sun, host=True), camera)
         drawn = self._held_box() if getattr(self, "_margin_swap", False) else self.tiled_box
         if need is None or self._covers(drawn, need):
             return None
@@ -539,6 +540,7 @@ class EarthRenderer:
             with GPU_THREADS_LOCK, contextlib.ExitStack() as stack:  # (not during a capture)
                 if stream is not None:
                     stack.enter_context(torch.cuda.stream(stream))
+                    stack.enter_context(paced(stream))
                 patch = self._assemble(box, background=True)
                 done = None
                 if stream is not None:
@@ -649,7 +651,7 @@ class EarthRenderer:
         later = []  # the needs after it, every eighth of the lead over one and a half
         for k in range(1, 13):
             cam, t = ahead(hi + k * horizon / 8)
-            n = self._tiled_need(self.view(cam, as_utc(t), sun), cam)
+            n = self._tiled_need(self.view(cam, as_utc(t), sun, host=True), cam)
             if n is None:
                 break
             later.append(n)
@@ -678,9 +680,10 @@ class EarthRenderer:
 
     # --- geometry ------------------------------------------------------------------------------
 
-    def view(self, camera, when, sun=None):
+    def view(self, camera, when, sun=None, host=False):
         """The view dict of `clouds.radiance` (ECEF; float64 tensors) for `camera` at `when`;
-        `sun`: an ECEF direction overriding the ephemeris."""
+        `sun`: an ECEF direction overriding the ephemeris; `host`: its tensors on the host
+        alone (nothing sent to the GPU), for the frame's small geometric tests."""
         position, rotation = camera.in_ecef(when)
         sun = sun_direction(when, "ecef") if sun is None else np.asarray(sun, np.float64)
         # into the rendering space: z stretched by a / b, where the ellipsoid is the sphere of
@@ -688,7 +691,7 @@ class EarthRenderer:
         s = np.diag([1.0, 1.0, self.stretch])
         position, rotation, sun = s @ position, s @ rotation, s @ sun
         sun = sun / np.linalg.norm(sun)
-        dev = self.device
+        dev = torch.device("cpu") if host else self.device
         out = {"frame_from_optical": tensor(rotation, dev), "origin": tensor(position, dev),
                "sun": tensor(sun, dev), "turn": tensor(np.eye(3), dev)}  # fmt: skip
         if dev.type != "cpu":  # the same on the host: the frame's small geometric tests there
@@ -923,6 +926,12 @@ class EarthRenderer:
         pixels whose ray meets the Earth, the target's, `alpha` > 0.5, left out) with its
         mean Sun cosine, the air beyond it (the rays through the atmosphere, below its top,
         that miss the Earth: the limb's glow) and the target."""
+        return self.sequence_white_later(radiance, camera, when, alpha, sun, **settings)()
+
+    def sequence_white_later(self, radiance, camera, when, alpha=None, sun=None, **settings):
+        """`sequence_white` in two halves: its work on the device launched here, without waiting
+        for it, and the function returned, which waits for it and gives the white (in any
+        thread; `radiance` may be let go or changed in between)."""
         from ._core import pixel_rays
 
         rgb = torch.as_tensor(radiance)
@@ -931,27 +940,44 @@ class EarthRenderer:
         dev = rgb.device
         ys = torch.arange(stride // 2, h, stride, device=dev)
         xs = torch.arange(stride // 2, w, stride, device=dev)
-        luminance = rgb[ys][:, xs].reshape(-1, 3).float() @ torch.as_tensor(
-            look.LUMA, device=dev)  # fmt: skip
+        # (the small host values go up without waiting: a blocking copy waits for the queue)
+        up = lambda t: torch.as_tensor(t).to(dev, non_blocking=True)  # noqa: E731
+        luminance = rgb[ys][:, xs].reshape(-1, 3).float() @ up(look.LUMA)
         target = torch.zeros(luminance.shape, dtype=torch.bool, device=dev)
         if alpha is not None:
             target = torch.as_tensor(alpha, device=dev)[ys][:, xs].reshape(-1) > 0.5
         view = self.view(camera, when, sun)
         v, u = torch.meshgrid(ys.double() + 0.5, xs.double() + 0.5, indexing="ij")
-        origin = view["origin"].to(dev)
-        rays = pixel_rays(view["frame_from_optical"].to(dev), tensor(camera.K, dev),
+        origin = up(view["origin"])
+        rays = pixel_rays(up(view["frame_from_optical"]), up(tensor(camera.K, "cpu")),
                           u.reshape(-1), v.reshape(-1))  # fmt: skip
         hit, d = ray_sphere(origin, rays)
         ground = hit & ~target
         air, _ = ray_sphere(origin, rays, EARTH_RADIUS + self.atmosphere.top)
         air = air & ~hit & ~target
         p = origin + d[:, None] * rays
-        cosine = ((p / torch.linalg.norm(p, dim=1, keepdim=True)) @ view["sun"].to(dev))
-        n = int(ground.sum())
-        mean_cosine = float(cosine[ground].clamp(min=0).mean()) if n else 0.0
-        return look.sequence_white(luminance[ground], mean_cosine, luminance[target],
-                                   self.camera_model.k_luminance, luminance[air],
-                                   **settings)  # fmt: skip
+        cosine = ((p / torch.linalg.norm(p, dim=1, keepdim=True)) @ up(view["sun"]))
+        lit = torch.where(ground, cosine.clamp(min=0), 0.0).sum().reshape(1)
+        kind = ground.float() + 2 * air + 4 * target
+        parts, done = (torch.stack([luminance, kind]), lit), None
+        if dev.type == "cuda":
+            host = [torch.empty(t.shape, dtype=t.dtype, pin_memory=True) for t in parts]
+            for a, b in zip(host, parts, strict=True):
+                a.copy_(b, non_blocking=True)
+            parts, done = host, torch.cuda.Event()
+            done.record()
+
+        def finish():
+            if done is not None:
+                done.synchronize()
+            # (NumPy: Torch's CPU operations would wake a thread per core, and keep it spinning)
+            (luminance, kind), lit = (t.cpu().numpy() for t in parts)
+            ground, air, target = (luminance[kind == k] for k in (1, 2, 4))
+            mean_cosine = float(lit[0]) / len(ground) if len(ground) else 0.0
+            return look.sequence_white(ground, mean_cosine, target, self.camera_model.k_luminance,
+                                       air, **settings)  # fmt: skip
+
+        return finish
 
     def to_srgb(self, radiance, camera, when, alpha=None, white=None, exposure=1.0,
                 toe=look.TOE, blur=0.0, sun=None, settings=None):  # fmt: skip
