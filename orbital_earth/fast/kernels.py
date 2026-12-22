@@ -92,6 +92,7 @@ class Geo:
     anchor_rot: wp.mat33d
     anchor_inv_k: wp.mat33d
     lattice_c: wp.vec2d
+    seen_h: wp.array(dtype=float)  # (out) the height of what each of its samples sees (trace)
 
 
 @wp.struct
@@ -2223,7 +2224,8 @@ def shade(geo: Geo, lt: Light, air: Air, surf: Surface, cl: Clouds, pt: Patch, r
 def trace(geo: Geo, l1: Light, l2: Light, two: int, air: Air, surf: Surface, cl: Clouds,
           pt: Patch, ray: wp.vec3d, jit: float, emit: int):  # fmt: skip
     """clouds.radiance of one ray lit by `l1`, plus its pass lit by `l2` if `two` (the Moon's):
-    the geometry, the shells and the cloud march are shared by the two passes."""
+    the geometry, the shells and the cloud march are shared by the two passes. And the height of
+    what the ray sees (m): where it entered the cloud (0: the ground, or a cloud too thin)."""
     origin = geo.origin
     b = wp.dot(ray, origin)
     oo = wp.dot(origin, origin)
@@ -2259,7 +2261,11 @@ def trace(geo: Geo, l1: Light, l2: Light, two: int, air: Air, surf: Surface, cl:
     if two != 0:
         value = value + shade(geo, l2, air, surf, cl, pt, ray, ground, d_ground, reach, d0,
                               root_t, light2, trans, has_entered, entered, acc2, 0)  # fmt: skip
-    return value
+    height = float(0.0)
+    if has_entered:
+        e = wp.float64(entered)
+        height = wp.float32(wp.sqrt(oo + wp.float64(2.0) * b * e + e * e) - R64)
+    return value, height
 
 
 # --- the rays ---------------------------------------------------------------------------------
@@ -2444,7 +2450,10 @@ def sub_value(geo: Geo, sun_light: Light, moon_light: Light, two: int, air: Air,
     emit = int(0)
     if sun_light.has_lights != 0:
         emit = flags[call]
-    return trace(geo, sun_light, moon_light, two, air, surf, cl, pt, ray, jit, emit)
+    value, height = trace(geo, sun_light, moon_light, two, air, surf, cl, pt, ray, jit, emit)
+    if geo.lattice == 1:
+        geo.seen_h[tid] = height
+    return value
 
 
 # 64 registers a thread at most (ptxas spills the rest to the cache): 4 blocks of 256 threads per

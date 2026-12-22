@@ -719,10 +719,12 @@ class FastRenderer:
         g.seed = int(self.renderer.globe.jitter_seed)
         # the lattice anchored to the ground (reuse.WorldReuse sets it for a render): (the
         # anchor camera's origin, axes and intrinsics in the rendering space, the class's
-        # offset); None: each pixel's own ray
+        # offset, the image's focal length, its camera, the array of the heights the rays
+        # see); None: each pixel's own ray
         g.lattice = 0
         if self.lattice is not None and mode == 0:
-            origin, rot, k_anchor, c = self.lattice
+            origin, rot, k_anchor, c, k00 = self.lattice[:5]
+            g.k00 = float(k00)  # (the footprint: the image's pixel, not the lattice's step)
             rot = np.asarray(rot, np.float64)
             k_anchor = np.asarray(k_anchor, np.float64)
             g.lattice = 1
@@ -732,6 +734,7 @@ class FastRenderer:
             g.anchor_k = wp.mat33d(*k_anchor.ravel())
             g.anchor_inv_k = wp.mat33d(*np.linalg.inv(k_anchor).ravel())
             g.lattice_c = wp.vec2d(float(c[0]), float(c[1]))
+            g.seen_h = self.lattice[6]
         return g
 
     def _jitter_table(self, sizes):
@@ -1139,10 +1142,12 @@ class FastRenderer:
             # (its own when this wraps a renderer: `auto_prefetch`, on by default)
             own = getattr(r, "_fast", None) is self
             auto = r.auto_prefetch if own else self.auto_prefetch
-            r._auto_prefetch(camera, when, sun, auto)
+            # (the reuse's samples: the patch the image itself needs, not its wider pixels')
+            seen = camera if self.lattice is None else self.lattice[5]
+            r._auto_prefetch(seen, when, sun, auto)
             # (prefetching: the patch on its way is not waited for while the current one's
             # margin holds the view)
-            r._tiled_patch(r.view(camera, when, sun, host=True), camera, wait=not auto)
+            r._tiled_patch(r.view(seen, when, sun, host=True), seen, wait=not auto)
         self._sync_patch()
         moon = night and sun is None  # and where needs_moon would: decided on the device
         ss = int(supersample)

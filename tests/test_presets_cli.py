@@ -11,8 +11,8 @@ preset's or one given), the server calls passing the composed Earth's settings o
 each example's source, not run), Isaac Sim's error answer `errors` bound once in its module's
 own scope (read from its source, not run), Isaac Sim's --drop-raw with production, Cycles at
 128 samples with the exact Earth from options alone (--no-render-box), the command
-orbit_target_video.py gives Blender (Blender's production with --server-reuse none, the
-video's, or world when given; its --server-vram and --server-handover only when given), the
+orbit_target_video.py gives Blender (Blender's production with --server-reuse world, the
+preset's, or none when given; its --server-vram and --server-handover only when given), the
 server's reuse (--server-reuse: none by default and with iterate, world with production, either
 given wins) and its re-anchoring (--server-reanchor: the server's default by default and with
 iterate, whole with production, either given wins) and the video scripts' --x264-preset
@@ -384,12 +384,12 @@ def test_no_render_box_and_cycles_at_128_samples_from_options(monkeypatch):
 
 # Blender's production as orbit_target_video.py gives it: iterate's render (EEVEE drawn off
 # screen, 4 samples, the target's box, the realtime Earth), 2 x 2 rays in every pixel, the
-# preset's reuse left out (--server-reuse none, the video's: its wide view with the limb across
-# it is faster without), the 7168-texel patch, 13 GB, the server's default handover, prefetch
+# preset's reuse (--server-reuse world), the 7168-texel patch, 13 GB, the server's default
+# handover, prefetch
 PRODUCTION = {"engine": "eevee", "samples": 4, "render_box": True, "earth_quality": "realtime",
               "compose_supersample": 2, "compose_supersample_where": "all",
               "server_tiled_px": 7168, "server_vram": 13.0,
-              "server_handover": "prefetch", "server_reuse": "none"}  # fmt: skip
+              "server_handover": "prefetch", "server_reuse": "world"}  # fmt: skip
 
 
 def blender_from_video(monkeypatch, *argv):
@@ -408,7 +408,7 @@ def test_orbit_target_videos_blender_command_is_blenders_production(monkeypatch)
     assert command[command.index("--preset") + 1] == "production"
     assert "--server-vram" not in command and "--samples" not in command
     assert "--server-handover" not in command and "--server-reanchor" not in command
-    assert command[command.index("--server-reuse") + 1] == "none"
+    assert command[command.index("--server-reuse") + 1] == "world"
     assert b.preset == "production"
     assert {key: getattr(b, key) for key in PRODUCTION} == PRODUCTION
     assert b.compose and b.drop_raw and b.compose_scale == 1.0  # (the shot's and the script's)

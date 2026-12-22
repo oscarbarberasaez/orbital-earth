@@ -237,8 +237,8 @@ so a patch change does not stop the video.
 camera: the target flies that orbit nadir-pointing, the camera flies around it (70 deg) while
 closing in from 12 to 5 m, Blender renders it with the Earth composed in the loop, and ffmpeg
 makes the video (resumable; only the composed frames kept, ~1 MB each; the shot, the framing
-and the provenance in its docstring; Blender runs with `--preset production` and
-`--server-reuse none`: [Choosing a preset](docs/assets.md#choosing-a-preset)):
+and the provenance in its docstring; Blender runs with `--preset production`:
+[Choosing a preset](docs/assets.md#choosing-a-preset)):
 
     python examples/orbit_target_video.py --output runs/orbit-target --asset my_sat.blend --asset-rotation -90 0 -90 --globe ~/earth/globe --tiles ~/earth/tiles --server-python ~/venv/bin/python --video videos/orbit-target.mp4
 
@@ -422,8 +422,7 @@ The reuse and where it gains less: [docs/assets.md, Reuse](docs/assets.md#reuse)
 Earth is an option of its own (`--earth-quality exact`, the three engines), and Cycles at 128
 samples in Blender too (`--engine cycles --samples 128 --no-render-box`).
 
-`examples/orbit_target_video.py` runs the Blender example with `--preset production`, the
-Earth's rays not reused (`--server-reuse none`: its wide view with the limb is faster so). What
+`examples/orbit_target_video.py` runs the Blender example with `--preset production`. What
 each asks for, the measurements and their conditions, the commands at 1080p, what `--drop-raw`
 discards, how to tell whether the server fell back to PyTorch, and ffmpeg's libx264 for the
 videos:

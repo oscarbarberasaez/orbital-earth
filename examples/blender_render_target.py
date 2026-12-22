@@ -192,18 +192,17 @@ parser.add_argument("--server-handover", choices=("prefetch", "single"), default
 parser.add_argument("--server-reuse", choices=("none", "world"), default="none",
                     help="the server's composed Earth from frame to frame (its warp backend): "
                     "each frame its own --compose-supersample rays (none, the default), or the "
-                    "rays of the last 16 frames reused (world, --preset production's): one ray a "
-                    "pixel on a lattice anchored to the ground, each frame's own rays at the "
-                    "limb, the Earth's edge and the ground just uncovered, and each frame its own "
+                    "rays of the last 32 frames reused (world, --preset production's): one ray "
+                    "for two pixels on a lattice anchored to the ground, each frame's own rays "
+                    "at the Earth's edge and on the ground just uncovered, and each frame its own "
                     "rays where the view jumps or the Earth fills little of it "
                     "(orbital_earth.fast.reuse; docs/assets.md, Reuse)")
 parser.add_argument("--server-reanchor", choices=("spread", "whole"), default=None,
-                    help="how the lattice of --server-reuse world is anchored again (after a cut, "
-                    "or as the ground it holds drifts out of view): whole, in one frame of the "
-                    "full render (--preset production's: one ring of samples), or spread, two "
-                    "of its 16 classes a frame into a second ring, production's render "
-                    "meanwhile (the server's default without the preset; ~650 MiB more at 1920 "
-                    "x 1080). docs/assets.md, Reuse")
+                    help="how the samples of --server-reuse world start afresh after a cut: "
+                    "whole, in one frame of the full render (--preset production's: one ring "
+                    "of samples), or spread, two of their 32 classes a frame into a second "
+                    "ring, production's render meanwhile (the server's default without the "
+                    "preset; ~630 MiB more at 1920 x 1080). docs/assets.md, Reuse")
 parser.add_argument("--earth-quality", choices=("exact", "realtime"), default="exact",
                     help="the server's estimator of the Earth (its warp backend): exact, or "
                     "realtime (approximations, for video)")

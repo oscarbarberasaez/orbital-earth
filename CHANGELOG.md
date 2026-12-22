@@ -28,6 +28,18 @@ All notable changes to orbital-earth. The format follows
     that takes it;
   - the patch's box is found from the extreme points of the view, and the frame's small geometric
     tests send nothing to the GPU.
+- **`production`'s reuse of the Earth's rays is cheaper, and serves near the limb too**
+  ([Reuse](docs/assets.md#reuse)): the images of `production` change.
+  - One ray for two pixels a frame, over 32 frames (before: one a pixel over 16): as many samples
+    a pixel for half the rays.
+  - The clouds' parallax between the frames is followed, and the change of the light with the
+    direction of view put right: the ground seen grazing no longer needs its own rays, but for the
+    last of it.
+  - A new anchor of the lattice no longer renders its samples afresh: no step of ~0.24 s on the way.
+  - Against 8 x 8 rays a pixel, in nine views at 1920 x 1080: the error under 2.0.0's in all, the
+    flicker in eight (5-8 % over it in the one that looks 50° down, without the limb).
+- `examples/orbit_target_video.py` keeps the preset's reuse (before: `--server-reuse none`): its wide
+  shot is faster with it now (17-18 ms a frame against 27-28).
 - MuJoCo's lights fitted to a new map are used from the fourth step after its request (before: the
   next step, which waited for the fit): the three steps between keep the lights before.
   `--environment-delay 1` is the former behaviour.

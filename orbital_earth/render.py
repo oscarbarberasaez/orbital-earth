@@ -187,12 +187,12 @@ class EarthRenderer:
     settings of "realtime" (`orbital_earth.fast.RealtimeOptions` or a dict of them).
 
     `reuse` (warp, hash jitter): "none" (default) or "world": the samples reused from frame to
-    frame on a lattice anchored to the ground, one ray a pixel and own rays at the limb, the
-    Earth's edge and the ground just uncovered (`orbital_earth.fast.reuse`), for the whole
+    frame on a lattice anchored to the ground, one ray for two pixels and own rays at the
+    Earth's edge and on the ground just uncovered (`orbital_earth.fast.reuse`), for the whole
     frames at scale 1 without `sun` of `render(as_tensor=True)` and `render_behind`; it
-    replaces their supersampling. `reanchor`: how its lattice is anchored again, "spread"
-    (default: 2 of its 16 classes a frame while the current lattice serves) or "whole" (the
-    16 in the frame that needs them)."""
+    replaces their supersampling. `reanchor`: how its samples start afresh after a cut,
+    "spread" (default: 2 of their 32 classes a frame, production's render meanwhile) or "whole"
+    (the 32 in the frame that needs them)."""
 
     def __init__(self, globe, patch=None, *, device=None, atmosphere=None, clouds=None,
                  camera_model=None, memory_fraction=None, shape="wgs84", vram_gb=None,

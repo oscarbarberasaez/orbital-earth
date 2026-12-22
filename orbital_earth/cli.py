@@ -473,15 +473,15 @@ def main(argv=None):
                    "pause of the assembly's time at each change, 1.7-2.0 s)")
     p.add_argument("--reuse", choices=("none", "world"), default="none",
                    help="the Earth's samples reused from frame to frame (warp backend): none, "
-                   "or world: one ray a pixel on a lattice anchored to the ground, resolved "
-                   "from the last 16 frames, and each frame's own rays at the limb, the "
-                   "Earth's edge and the ground just uncovered, in place of the requests' "
+                   "or world: one ray for two pixels on a lattice anchored to the ground, "
+                   "resolved from the last 32 frames, and each frame's own rays at the "
+                   "Earth's edge and on the ground just uncovered, in place of the requests' "
                    "supersampling (orbital_earth.fast.reuse)")
     p.add_argument("--reanchor", choices=("spread", "whole"), default="spread",
-                   help="--reuse world: its lattice anchored again 2 of its 16 classes a frame "
-                   "into a second ring while the current one serves (spread), or the 16 in "
-                   "the frame that needs them, one ring (whole: a frame of ~0.3 s then at "
-                   "1920 x 1080; the examples' --preset production)")
+                   help="--reuse world: its samples started afresh after a cut 2 of their 32 "
+                   "classes a frame into a second ring, production's render meanwhile "
+                   "(spread), or the 32 in the frame after it, one ring (whole: a frame of "
+                   "~0.25 s then at 1920 x 1080; the examples' --preset production)")
     p.set_defaults(func=lambda a: __import__("orbital_earth.server", fromlist=["serve"]).serve(
         a.globe, a.patch, a.tiles, a.vram, a.backend, a.quality, a.tiled_px, a.handover,
         a.reuse, a.reanchor))
