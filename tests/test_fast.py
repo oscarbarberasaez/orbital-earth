@@ -336,6 +336,33 @@ def test_the_adaptive_supersampling_is_the_whole_frames_where_it_refines(device)
     fast.options = RealtimeOptions()
 
 
+@pytest.mark.skipif(not HAS_WARP, reason="needs warp-lang")
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("share", [0.0, 0.1, 1.0])
+def test_the_list_made_on_the_device_is_the_marked_pixels(device, share):
+    # FastRenderer.compact: torch.nonzero's list, its length left on the device; with `fit`, its
+    # first ones and the rest marked
+    import warp as wp
+
+    fast = _renderer(device, "warp")._fast
+    gen = torch.Generator().manual_seed(3)
+    mask = (torch.rand((37, 53), generator=gen) < share).to(device)
+    want = torch.nonzero(mask.reshape(-1)).reshape(-1)
+    marked = (mask, mask.to(torch.uint8) * 255, mask * 0.5)  # (any value but 0 marks)
+    for fit, m in ((None, marked[0]), (100, marked[0]), (mask.numel(), marked[0]),
+                   (None, marked[1]), (100, marked[1]), (None, marked[2])):  # fmt: skip
+        listed = fast.compact(m, fit)
+        count = int(wp.to_torch(listed.count)[0])
+        assert count == want.numel()
+        held = min(count, fit or count)
+        assert held <= listed.most <= (fit or mask.numel())
+        assert torch.equal(wp.to_torch(listed.idx)[:held].long(), want[:held])
+        if fit == 100:
+            assert torch.equal(torch.nonzero(listed.over).reshape(-1), want[held:])
+        else:
+            assert listed.over is None
+
+
 @pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("kind", ["torch", "hash", "exact", "realtime"])
 def test_the_pixels_left_out_and_filled_later_are_the_renders_to_the_bit(kind, device):

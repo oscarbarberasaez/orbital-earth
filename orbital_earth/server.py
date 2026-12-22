@@ -373,7 +373,9 @@ class Session:
         self.env_files = Files(workers=1, backlog=4)  # never blocked behind PNG backlog
         self._out_ring = None  # pinned host buffers for async D2H of composed sRGB
         self._out_idx = 0
-        self.pinned = self.pinned_np = self.pinned_free = None
+        # the requests' bytes on their way to the device: pinned buffers in turn, [the tensor, its
+        # NumPy view, the event after its copy]
+        self.pinned, self.pinned_at = [[None, None, None] for _ in range(3)], 0
         self._shm = None
         self.rx = self.tx = None
         self.read_ms = 0.0  # the last request's bytes read (ms)
@@ -397,19 +399,39 @@ class Session:
     def read_payload(self, n):
         """The request's `n` bytes: on a CUDA device into a pinned buffer (a uint8 tensor;
         its copy to the device runs without staging), else a bytearray."""
-        import torch
 
         if self.device.type != "cuda":
             buf = bytearray(n)
             _read_into(self.rx, memoryview(buf))
             return buf
-        if self.pinned is None or self.pinned.numel() < n:
-            self.pinned = torch.empty(n + (1 << 20), dtype=torch.uint8, pin_memory=True)
-            self.pinned_np, self.pinned_free = self.pinned.numpy(), None
-        if self.pinned_free is not None:  # the previous request's copy out of it
-            self.pinned_free.synchronize()
-        _read_into(self.rx, memoryview(self.pinned_np)[:n])
-        return self.pinned[:n]
+        staging, view = self._staging(n)
+        _read_into(self.rx, memoryview(view)[:n])
+        return staging[:n]
+
+    def _staging(self, n):
+        """The next pinned buffer, of `n` bytes at least: (its tensor, its NumPy view). The copy
+        out of it (`_staged`) is ordered after the work the GPU has queued, the Earth's: with a
+        buffer alone the next request would wait for it all."""
+        import torch
+
+        self.pinned_at = (self.pinned_at + 1) % len(self.pinned)
+        slot = self.pinned[self.pinned_at]
+        if slot[2] is not None:  # its last copy
+            slot[2].synchronize()
+            slot[2] = None
+        if slot[0] is None or slot[0].numel() < n:
+            slot[0] = torch.empty(n + (1 << 20), dtype=torch.uint8, pin_memory=True)
+            slot[1] = slot[0].numpy()
+        return slot[0], slot[1]
+
+    def _staged(self, staged, dtype, shape):
+        """The last `_staging` buffer's bytes `staged` on the device, without waiting."""
+        import torch
+
+        t = staged.view(dtype).reshape(shape).to(self.device, non_blocking=True)
+        event = self.pinned[self.pinned_at][2] = torch.cuda.Event()
+        event.record()
+        return t
 
     def upload(self, payload, dtype, shape):
         """The request's bytes as a float32 tensor of `shape` on the renderer's device."""
@@ -420,24 +442,16 @@ class Session:
             types = {np.dtype("float16"): torch.float16, np.dtype("float32"): torch.float32}
             if dtype not in types:
                 raise ValueError(f"unsupported dtype {dtype}")
-            t = payload.view(types[dtype]).reshape(shape).to(self.device, non_blocking=True)
-            self.pinned_free = torch.cuda.Event()
-            self.pinned_free.record()
+            t = self._staged(payload, types[dtype], shape)
         elif isinstance(payload, memoryview) and self.device.type == "cuda":
             # Zero-copy view of local SharedMemory -> copy into pinned staging -> async H2D
             types = {np.dtype("float16"): torch.float16, np.dtype("float32"): torch.float32}
             if dtype not in types:
                 raise ValueError(f"unsupported dtype {dtype}")
             n = len(payload)
-            if self.pinned is None or self.pinned.numel() < n:
-                self.pinned = torch.empty(n + (1 << 20), dtype=torch.uint8, pin_memory=True)
-                self.pinned_np, self.pinned_free = self.pinned.numpy(), None
-            if self.pinned_free is not None:
-                self.pinned_free.synchronize()
-            self.pinned_np[:n] = np.frombuffer(payload, dtype=np.uint8)
-            t = self.pinned[:n].view(types[dtype]).reshape(shape).to(self.device, non_blocking=True)
-            self.pinned_free = torch.cuda.Event()
-            self.pinned_free.record()
+            staging, view = self._staging(n)
+            view[:n] = np.frombuffer(payload, dtype=np.uint8)
+            t = self._staged(staging[:n], types[dtype], shape)
         else:
             t = torch.as_tensor(np.frombuffer(payload, dtype).reshape(shape), device=self.device)
         return t.float()

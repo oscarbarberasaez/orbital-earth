@@ -367,9 +367,14 @@ def _lag(width: int, span: int, lw: int, tw: int, th: int, tile: float, age: flo
 
 
 @wp.kernel
-def _lag_list(idx: wp.array(dtype=wp.int32), width: int, span: int, lw: int, tw: int, th: int,
-              tile: float, age: float, rate: wp.array3d(dtype=float),
-              height: wp.array(dtype=float), res: wp.array(dtype=wp.vec3)):  # fmt: skip
+def _lag_list(idx: wp.array(dtype=wp.int32), count: wp.array(dtype=wp.int32), width: int,
+              span: int, lw: int, tw: int, th: int, tile: float, age: float,
+              rate: wp.array3d(dtype=float), height: wp.array(dtype=float),
+              res: wp.array(dtype=wp.vec3)):  # fmt: skip
+    """_lag of the first count[0] pixels of `idx` alone (as every _..._list kernel: launched with
+    the list's bound, its count being the device's)."""
+    if wp.tid() >= count[0]:
+        return
     _lag_pixel(idx[wp.tid()], width, span, lw, tw, th, tile, age, rate, height, res)
 
 
@@ -429,11 +434,13 @@ def _cells(u: wp.array(dtype=wp.vec2d), ok: wp.array(dtype=wp.int32), c: wp.vec2
 
 
 @wp.kernel
-def _cells_list(idx: wp.array(dtype=wp.int32), u: wp.array(dtype=wp.vec2d),
-                ok: wp.array(dtype=wp.int32), c: wp.vec2d, ao: wp.vec3d, amki: wp.mat33d,
-                rad: wp.float64, pad: wp.vec2i, tw: int, th: int,
+def _cells_list(idx: wp.array(dtype=wp.int32), count: wp.array(dtype=wp.int32),
+                u: wp.array(dtype=wp.vec2d), ok: wp.array(dtype=wp.int32), c: wp.vec2d,
+                ao: wp.vec3d, amki: wp.mat33d, rad: wp.float64, pad: wp.vec2i, tw: int, th: int,
                 cells: wp.array(dtype=wp.int32), owner: wp.array(dtype=wp.int32)):  # fmt: skip
     """_cells of the pixels `idx` alone."""
+    if wp.tid() >= count[0]:
+        return
     _own_cell(idx[wp.tid()], u, ok, c, ao, amki, rad, pad, tw, th, cells, owner)
 
 
@@ -445,10 +452,13 @@ def _store(slot: int, taken: wp.array(dtype=wp.vec3), cells: wp.array(dtype=wp.i
 
 
 @wp.kernel
-def _store_list(idx: wp.array(dtype=wp.int32), slot: int, taken: wp.array(dtype=wp.vec3),
-                cells: wp.array(dtype=wp.int32), owner: wp.array(dtype=wp.int32),
+def _store_list(idx: wp.array(dtype=wp.int32), count: wp.array(dtype=wp.int32), slot: int,
+                taken: wp.array(dtype=wp.vec3), cells: wp.array(dtype=wp.int32),
+                owner: wp.array(dtype=wp.int32),
                 samples: wp.array2d(dtype=Sample)):  # fmt: skip
     """_store of the pixels `idx` alone."""
+    if wp.tid() >= count[0]:
+        return
     _store_pixel(idx[wp.tid()], slot, taken, cells, owner, samples)
 
 
@@ -613,15 +623,18 @@ def _resolve(u0: wp.array(dtype=wp.vec2d), ok0: wp.array(dtype=wp.int32),
 
 
 @wp.kernel
-def _resolve_list(idx: wp.array(dtype=wp.int32), u0: wp.array(dtype=wp.vec2d),
-                  ok0: wp.array(dtype=wp.int32), u1: wp.array(dtype=wp.vec2d),
-                  ok1: wp.array(dtype=wp.int32), two: int, par0: wp.array(dtype=wp.vec2),
-                  par1: wp.array(dtype=wp.vec2), back: wp.array(dtype=float),
+def _resolve_list(idx: wp.array(dtype=wp.int32), count: wp.array(dtype=wp.int32),
+                  u0: wp.array(dtype=wp.vec2d), ok0: wp.array(dtype=wp.int32),
+                  u1: wp.array(dtype=wp.vec2d), ok1: wp.array(dtype=wp.int32), two: int,
+                  par0: wp.array(dtype=wp.vec2), par1: wp.array(dtype=wp.vec2),
+                  back: wp.array(dtype=float),
                   samples: wp.array2d(dtype=Sample), slots: wp.array(dtype=wp.vec2i),
                   cls: wp.array(dtype=wp.vec2), n: int, pad: wp.vec2i, tw: int, th: int,
                   width: int, height: int, r0: float, scaled: int, span: float,
                   out: wp.array(dtype=wp.vec3), cov: wp.array(dtype=float)):  # fmt: skip
     """_resolve of the pixels `idx` alone (in-place into `out` and `cov`)."""
+    if wp.tid() >= count[0]:
+        return
     _resolve_pixel(idx[wp.tid()], u0, ok0, u1, ok1, two, par0, par1, back, samples,
                    slots, cls, n, pad, tw, th, width, height, r0, scaled, span, out,
                    cov)  # fmt: skip
@@ -670,15 +683,17 @@ def _assemble_kernel(earth: wp.array(dtype=wp.uint8), cov: wp.array(dtype=float)
 
 
 @wp.kernel
-def _assemble_list_kernel(idx: wp.array(dtype=wp.int32), earth: wp.array(dtype=wp.uint8),
-                          cov: wp.array(dtype=float), res: wp.array(dtype=wp.vec3),
-                          out: wp.array(dtype=wp.vec3), edge: wp.array(dtype=wp.vec3),
-                          trail: wp.array(dtype=wp.uint8), limb: wp.array(dtype=wp.uint8),
-                          limb_w: wp.array(dtype=float), halo: wp.array(dtype=wp.uint8),
-                          rim: wp.array(dtype=wp.uint8), has_hidden: int,
-                          hidden: wp.array(dtype=wp.uint8),
+def _assemble_list_kernel(idx: wp.array(dtype=wp.int32), count: wp.array(dtype=wp.int32),
+                          earth: wp.array(dtype=wp.uint8), cov: wp.array(dtype=float),
+                          res: wp.array(dtype=wp.vec3), out: wp.array(dtype=wp.vec3),
+                          edge: wp.array(dtype=wp.vec3), trail: wp.array(dtype=wp.uint8),
+                          limb: wp.array(dtype=wp.uint8), limb_w: wp.array(dtype=float),
+                          halo: wp.array(dtype=wp.uint8), rim: wp.array(dtype=wp.uint8),
+                          has_hidden: int, hidden: wp.array(dtype=wp.uint8),
                           image: wp.array(dtype=wp.vec3)):  # fmt: skip
     """_assemble_kernel of the pixels `idx` alone (in-place into `image`)."""
+    if wp.tid() >= count[0]:
+        return
     _assemble_pixel(idx[wp.tid()], earth, cov, res, out, edge, trail, limb, limb_w, halo, rim,
                     has_hidden, hidden, image)  # fmt: skip
 
@@ -845,10 +860,10 @@ class Ring:
         tile[:, 4:7] /= age
         self.rate = tile if self.rate is None else self.rate * LAG_KEEP + tile
 
-    def lag(self, res, idx=None):
+    def lag(self, res, picked=None):
         """What the ring's samples, `age` frames old on average, miss of this frame's light added
-        to the image `res` (H, W, 3), in place (`idx`: to these pixels): their change a frame by
-        their mean age."""
+        to the image `res` (H, W, 3), in place (`picked`, a renderer.Listed: to these pixels):
+        their change a frame by their mean age."""
         ages = [self.time - self.taken[r[0]][0] for r in self.ring]
         age = sum(ages) / max(len(ages), 1)
         if self.rate is None or age <= 0:
@@ -857,25 +872,23 @@ class Ring:
         inputs = [self.w, SPAN, self.lw, rate.shape[2], rate.shape[1], float(LAG_TILE), float(age),
                   wp.from_torch(rate), self.w_height,
                   wp.from_torch(res.view(-1, 3), dtype=wp.vec3)]  # fmt: skip
-        if idx is None:
+        if picked is None:
             wp.launch(_lag, dim=self.n, inputs=inputs, device=self.device, stream=self.stream)
-        elif idx.numel():
-            wp.launch(_lag_list, dim=int(idx.numel()), inputs=[wp.from_torch(idx), *inputs],
+        elif picked.most:
+            wp.launch(_lag_list, dim=picked.most, inputs=[picked.idx, picked.count, *inputs],
                       device=self.device, stream=self.stream)  # fmt: skip
 
-    def push_pixels(self, slot, frame, idx, cam, c):
-        """The pixels `idx` (int32, on the device) of `frame` (this camera's, class c) into
+    def push_pixels(self, slot, frame, picked, cam, c):
+        """The pixels `picked` (a renderer.Listed) of `frame` (this camera's, class c) into
         `slot`, the last pushed."""
-        m = int(idx.numel())
+        m, which = picked.most, (picked.idx, picked.count)
         if m == 0:
             return
         self.coords(cam)
-        self._idx = idx.to(torch.int32).contiguous()
-        w_idx = wp.from_torch(self._idx)
-        wp.launch(_cells_list, dim=m, inputs=[w_idx, self.w_lu, self.w_lok, *self._lattice(c)],
+        wp.launch(_cells_list, dim=m, inputs=[*which, self.w_lu, self.w_lok, *self._lattice(c)],
                   device=self.device, stream=self.stream)  # fmt: skip
         wp.launch(_store_list, dim=m,
-                  inputs=[w_idx, slot,
+                  inputs=[*which, slot,
                           wp.from_torch(frame.reshape(-1, 3).contiguous(), dtype=wp.vec3),
                           self.w_cells, self.w_owner, self.w_samples],
                   device=self.device, stream=self.stream)  # fmt: skip
@@ -940,16 +953,17 @@ class Ring:
                   device=self.device, stream=self.stream)  # fmt: skip
         return self.out.view(self.h, self.w, 3), self.cov.view(self.h, self.w)
 
-    def resolve_list(self, cam, idx, out, cov):
-        """Resolve only pixels `idx` (int32) in-place into `out` (H, W, 3) and `cov` (H, W)."""
-        m = int(idx.numel())
+    def resolve_list(self, cam, picked, out, cov):
+        """Resolve only the pixels `picked` (a renderer.Listed) in-place into `out` (H, W, 3) and
+        `cov` (H, W)."""
+        m = picked.most
         if m == 0:
             return
         self.coords(cam)
         n, r0 = self._sync_ring_meta()
         self.parallax(cam)
         wp.launch(_resolve_list, dim=m,
-                  inputs=[wp.from_torch(idx), *self._lattices(), self.w_samples,
+                  inputs=[picked.idx, picked.count, *self._lattices(), self.w_samples,
                           self.w_slots, self.w_cls, n, self.pad, self.tw, self.th, self.w, self.h,
                           r0, int(SCALED), float(SPAN),
                           wp.from_torch(out.view(-1, 3), dtype=wp.vec3),
@@ -1046,9 +1060,6 @@ class _View:
     def _own(self, mask, n, dst):
         """The pixels `mask` with their own rays, n x n a pixel, written directly into `dst`
         at the masked pixels (no clone/copy of `self.out`)."""
-        idx = torch.nonzero(mask.reshape(-1)).reshape(-1).to(torch.int32)
-        if idx.numel() == 0:
-            return
         g = self.geo
         keep = (g.lattice, g.ss, g.sub_width, g.first, g.width)
         k = np.asarray(self.camera.K, np.float64).copy()
@@ -1058,7 +1069,7 @@ class _View:
         g.width = int(self.camera.width)
         g.inv_k = self.fast.wp.mat33d(*np.linalg.inv(k).ravel())
         try:
-            self.fill(mask, dst=dst, idx=idx)
+            self.fill(mask, dst=dst)
         finally:
             g.lattice, g.ss, g.sub_width, g.first, g.width = keep
             g.inv_k = self.fast.wp.mat33d(*np.linalg.inv(self.low.K).ravel())
@@ -1114,11 +1125,8 @@ class _View:
         if listed is not None and listed.numel() == 0:
             return True
         need = need.reshape(self.hidden.shape).to(self.hidden.device).bool() & self.hidden
-        need_idx = torch.nonzero(need.reshape(-1)).reshape(-1).to(torch.int32)
-        if need_idx.numel() == 0:
-            return True
         lneed = self._narrow(need) & self.lhid  # (the lattice's pixels not rendered yet)
-        l_idx = torch.nonzero(lneed.reshape(-1)).reshape(-1).to(torch.int32)
+        l_idx = self.fast.compact(lneed)
         self.fill(lneed, idx=l_idx)
         self.ring.push_pixels(self.slot, self.out, l_idx, self.cam, self.cls)  # (the ground's)
         self.lhid = self.lhid & ~lneed
@@ -1127,7 +1135,7 @@ class _View:
         self.hidden = self.hidden & ~need
         # Re-resolve only `need` and its 2-pixel border (whose 2x2 tent could touch new samples)
         patch = _dilate(need, 2) & self.vis
-        patch_idx = torch.nonzero(patch.reshape(-1)).reshape(-1).to(torch.int32)
+        patch_idx = self.fast.compact(patch)
         self.ring.resolve_list(self.cam, patch_idx, self.res, self.cov)
         self.ring.lag(self.res, patch_idx)
         # Update masks and draw own rays only for newly uncovered / newly low-coverage pixels
@@ -1145,13 +1153,14 @@ class _View:
         self._own(rim_new, RIM_SS, self.edge_img)
         self.drawn_edge = self.drawn_edge | edge2_new | rim_new
         # Assemble in-place ONLY on `patch_idx` using the exact same _assemble_pixel kernel
-        if patch_idx.numel() > 0:
+        if patch_idx.most > 0:
             earth_u8 = self.earth.reshape(-1).view(torch.uint8)
             wp.launch(
                 _assemble_list_kernel,
-                dim=int(patch_idx.numel()),
+                dim=patch_idx.most,
                 inputs=[
-                    wp.from_torch(patch_idx),
+                    patch_idx.idx,
+                    patch_idx.count,
                     wp.from_torch(earth_u8),
                     wp.from_torch(self.cov.reshape(-1)),
                     wp.from_torch(self.res.reshape(-1, 3), dtype=wp.vec3),

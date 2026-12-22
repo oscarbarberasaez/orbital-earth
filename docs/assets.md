@@ -348,7 +348,10 @@ Where the history cannot hold, the frame's own rays (production's sub-rays, each
 2 × 2 a pixel in the 40 pixels of space around the Earth, on the last ground before the limb (the
 cosine of the incidence under 0.02, blended into the reuse up to 0.04) and on the ground just
 uncovered (behind a vehicle that moved, at the frame's border: a history under half of a full
-one); 4 × 4 within 5 pixels of the Earth's edge.
+one); 4 × 4 within 5 pixels of the Earth's edge. The list of those pixels stays on the GPU, its length
+included: a ray a pixel of the image is launched, whose threads past the list return at once (and
+the pixels past that many rays, in a second pass), so that the server does not wait for the frame's
+queue to know how many there are.
 
 Production's render (2 × 2 rays in every pixel) serves a frame that cuts: its view moved more than
 8 pixels since the last, its light changed (the Sun moved more than 0.0021° in the Earth's frame

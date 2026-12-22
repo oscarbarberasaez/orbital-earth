@@ -2522,17 +2522,37 @@ def radiance(geo: Geo, sun_light: Light, moon_light: Light, moon: wp.array(dtype
     out[tid] = total
 
 
+@wp.kernel
+def compact_list(mask: wp.array(dtype=wp.uint8), ends: wp.array(dtype=int), fit: int,
+                 idx: wp.array(dtype=int), over: wp.array(dtype=wp.uint8)):  # fmt: skip
+    """The marked elements' indices in order, from the marks' inclusive sum `ends` (its last is
+    how many): the list torch.nonzero makes, without the host having to know its length. Those
+    past the first `fit` marked in `over` instead (fit < 0: none, `over` not written)."""
+    i = wp.tid()
+    marked = mask[i] != wp.uint8(0)
+    if marked:
+        idx[ends[i] - 1] = i
+    if fit >= 0:
+        over[i] = wp.uint8(0)
+        if marked and ends[i] > fit:
+            over[i] = wp.uint8(1)
+
+
 @wp.kernel(cuda_max_registers=64)
 def radiance_subrays(geo: Geo, sun_light: Light, moon_light: Light, moon: wp.array(dtype=int),
                      air: Air, surf: Surface, cl: Clouds, pt: Patch, flags: wp.array(dtype=int),
-                     jitter: wp.array(dtype=float), active_idx: wp.array(dtype=int), n_sub: int,
-                     sub_out: wp.array(dtype=wp.vec3), out: wp.array(dtype=wp.vec3)):  # fmt: skip
+                     jitter: wp.array(dtype=float), active_idx: wp.array(dtype=int),
+                     count: wp.array(dtype=int), n_sub: int, sub_out: wp.array(dtype=wp.vec3),
+                     out: wp.array(dtype=wp.vec3)):  # fmt: skip
     """Sparse pixel fill with one thread per (active pixel, sub-ray): full warp occupancy and
     parallel sub-rays even for thin masks (e.g. the limb's 4 x 4 rim). When n_sub == 1 writes
     directly to `out[pixel]`; else writes to `sub_out` for `reduce_subrays` to sum in exact
-    sub-ray order."""
+    sub-ray order. The first `count[0]` pixels of the list alone: the launch may be wider (the
+    count is the device's, compact_list)."""
     tid = wp.tid()
     pix_i = tid // n_sub
+    if pix_i >= count[0]:
+        return
     s = tid - pix_i * n_sub
     pixel = active_idx[pix_i]
     val = sub_value(geo, sun_light, moon_light, moon[0], air, surf, cl, pt, flags, jitter, pixel,
@@ -2544,10 +2564,13 @@ def radiance_subrays(geo: Geo, sun_light: Light, moon_light: Light, moon: wp.arr
 
 
 @wp.kernel
-def reduce_subrays(active_idx: wp.array(dtype=int), sub_out: wp.array(dtype=wp.vec3), n_sub: int,
+def reduce_subrays(active_idx: wp.array(dtype=int), count: wp.array(dtype=int),
+                   sub_out: wp.array(dtype=wp.vec3), n_sub: int,
                    out: wp.array(dtype=wp.vec3)):  # fmt: skip
     """Sum `n_sub` sub-ray samples per active pixel in exact order 0..n_sub-1 and average."""
     pix_i = wp.tid()
+    if pix_i >= count[0]:
+        return
     base = pix_i * n_sub
     total = wp.vec3(0.0)
     for s in range(n_sub):

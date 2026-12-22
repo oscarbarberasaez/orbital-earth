@@ -276,6 +276,30 @@ def test_an_earth_without_what_the_target_hid_gives_the_same_frames(device):
         assert left_out >= 5  # (after a frame with a target, at scale 1)
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA GPU")
+def test_the_requests_bytes_on_their_way_are_not_overwritten():
+    # each request's bytes copied to the device behind the work it has queued: the next ones, read
+    # meanwhile, go to other buffers (and a buffer is taken again once its copy is done)
+    import io
+
+    sys.path.insert(0, str(TESTS))
+    from orbital_earth.server import Session
+    from test_render import renderer
+
+    session = Session(renderer("cuda"))
+    shape, got = (540, 960, 4), []  # (8 MB: a small copy is made at once)
+    sent = [np.random.default_rng(i).random(shape, np.float32) for i in range(8)]
+    streams = [io.BytesIO(rgba.tobytes()) for rgba in sent]
+    busy = torch.rand((3000, 3000), device="cuda")
+    for session.rx in streams:
+        for _ in range(20):
+            busy = busy @ busy / 3000.0  # (the GPU's queue: longer than the reads to come)
+        payload = session.read_payload(sent[0].nbytes)
+        got.append(session.upload(payload, "float32", shape))
+    for a, b in zip(sent, got, strict=True):
+        assert np.array_equal(a, b.cpu().numpy())
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="pixels left out: the warp backend")
 @pytest.mark.parametrize("dtype", ["float16", "float32"])
 @pytest.mark.parametrize("margin", [0, 1, 3])

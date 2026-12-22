@@ -98,6 +98,15 @@ def _all_day(origin, sun):
     return horizon + to_sun + 1e-3 < math.pi and math.cos(horizon + to_sun + 1e-3) > 0.05 + 1e-6
 
 
+class Listed(NamedTuple):
+    """A list of pixels made on the device (FastRenderer.compact)."""
+
+    idx: object  # their indices (wp.array of int32), ascending
+    count: object  # how many they are, on the device (wp.array of one int32)
+    most: int  # a bound of the count, on the host
+    over: object  # the pixels that did not fit (uint8, (n,)); None: they all do
+
+
 class _PatchMaps(NamedTuple):
     """What the kernels need of a patch beyond its maps, made once per patch (`_patch_maps`)."""
 
@@ -267,6 +276,7 @@ class FastRenderer:
         self._views = 0  # the views rendered (a fill is made before the next one)
         self.lattice = None  # see _geo
         self._streams = {}
+        self._no_limit = self._array(torch.full((1,), 2**31 - 1, dtype=torch.int32, device=dev))
         self._sub_buf = None  # scratch (M * n_sub, 3) for compacted sub-ray fill
         self._vec_stub = self._array(torch.zeros((AIR_PARTS * 4, 3), dtype=torch.float32,
                                                  device=dev), dtype=wp.vec3)  # fmt: skip
@@ -895,6 +905,29 @@ class FastRenderer:
                                           lt.glow_tab)  # fmt: skip
             lt.has_glow_tab = 1
 
+    def compact(self, mask, fit=None):
+        """The indices of `mask`'s marked elements (int32, ascending) without waiting for the GPU
+        to know how many they are, as torch.nonzero does: a Listed. A kernel over the list is
+        launched with its `most`, and its threads past the count return at once (an empty thread
+        costs next to nothing: 33 million, 0.1 ms on an RTX 5080). With `fit`, the list holds
+        that many at most and `over` marks the rest."""
+        wp = self.wp
+        marks = mask if mask.dtype == torch.bool else mask != 0  # (what is summed: 0 or 1)
+        marks = marks.reshape(-1).contiguous().view(torch.uint8)
+        n = marks.numel()
+        ends = torch.cumsum(marks, 0, dtype=torch.int32)
+        idx = torch.empty(n, dtype=torch.int32, device=marks.device)
+        over = None if fit is None or fit >= n else torch.empty_like(marks)
+        w_over = self._pick_stub if over is None else wp.from_torch(over)
+        wp.launch(self.k.compact_list, dim=n,
+                  inputs=[wp.from_torch(marks), wp.from_torch(ends), -1 if over is None else fit,
+                          wp.from_torch(idx), w_over],
+                  device=self.device, stream=self._stream())  # fmt: skip
+        most = n if over is None else fit
+        if marks.device.type == "cpu":  # (nothing to wait for)
+            most = min(most, int(ends[-1]))
+        return Listed(wp.from_torch(idx), wp.from_torch(ends[-1:]), most, over)
+
     def _stream(self):
         if self.device == "cpu":
             return None
@@ -958,18 +991,21 @@ class FastRenderer:
                   device=self.device, stream=stream)  # fmt: skip
 
         def fill(need, dst=None, idx=None):
-            if idx is None:
-                idx = torch.nonzero(need.reshape(-1)).reshape(-1).to(torch.int32)
-            m = int(idx.numel())
-            if m == 0:
-                return
             st = self._stream()
             target = flat if dst is None else wp.from_torch(dst.view(-1, 3), dtype=wp.vec3)
             n_sub = int(geo.ss * geo.ss) if geo.mode == 0 else 1
-            w_idx = wp.from_torch(idx)
+            over = None
+            if idx is None:  # (the buffer below: a ray a pixel of the image)
+                idx = self.compact(need, None if n_sub == 1 else max(1, need.numel() // n_sub))
+                over = idx.over
+            elif torch.is_tensor(idx):  # (every one of them)
+                idx = Listed(wp.from_torch(idx), self._no_limit, int(idx.numel()), None)
+            w_idx, w_count, m = idx.idx, idx.count, idx.most
+            if m == 0:
+                return
             if n_sub == 1:
                 wp.launch(k.radiance_subrays, dim=m,
-                          inputs=[*inputs, w_idx, 1, self._vec_stub, target],
+                          inputs=[*inputs, w_idx, w_count, 1, self._vec_stub, target],
                           device=self.device, stream=st)  # fmt: skip
                 return
             total_rays = m * n_sub
@@ -979,10 +1015,17 @@ class FastRenderer:
                                                   device=out.device)  # fmt: skip
             w_sub = wp.from_torch(buf[:total_rays], dtype=wp.vec3)
             wp.launch(k.radiance_subrays, dim=total_rays,
-                      inputs=[*inputs, w_idx, n_sub, w_sub, target],
+                      inputs=[*inputs, w_idx, w_count, n_sub, w_sub, target],
                       device=self.device, stream=st)  # fmt: skip
-            wp.launch(k.reduce_subrays, dim=m, inputs=[w_idx, w_sub, n_sub, target],
+            wp.launch(k.reduce_subrays, dim=m, inputs=[w_idx, w_count, w_sub, n_sub, target],
                       device=self.device, stream=st)  # fmt: skip
+            if over is not None:  # the pixels past the buffer: all their sub-rays in a thread
+                n_whole = need.numel()
+                if geo.tiled:
+                    n_whole = -(-geo.width // 32) * -(-geo.rows // 8) * 256
+                wp.launch(k.radiance, dim=n_whole,
+                          inputs=[*inputs, wp.from_torch(over), 2, 0, *none, target],
+                          device=self.device, stream=st)  # fmt: skip
 
         def rerun(dst=None):
             target = flat if dst is None else wp.from_torch(dst.view(-1, 3), dtype=wp.vec3)

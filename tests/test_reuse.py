@@ -697,6 +697,64 @@ def test_the_pixels_hidden_then_seen_are_filled(device):
 
 
 @pytest.mark.parametrize("device", WARP_DEVICES)
+@pytest.mark.parametrize("fit", [1, 50])
+def test_the_own_rays_past_their_buffer_are_the_same_to_the_bit(monkeypatch, device, fit):
+    """The limb's own rays (4 or 16 a pixel) with a buffer for `fit` pixels alone, the rest a
+    thread each: the same frames, and the same pixels filled after."""
+    cam = Camera.over(0.0, 30.0, 420e3, 0.0, 44.0, W, H, 50.0)
+    hidden = torch.zeros((H, W), dtype=torch.bool, device=device)
+    hidden[:60, 80:120] = True  # (over the limb)
+    past = []
+
+    def run(limit):
+        r = _renderer("world", "whole", device=device)
+        r.render(cam, WHEN, 2, as_tensor=True)
+        r._fast.options.adaptive = False
+        own = r._fast.compact
+
+        def compact(mask, fit=None):
+            listed = own(mask, limit if fit is not None and limit else fit)
+            if limit and listed.over is not None:
+                past.append(int(listed.over.sum()))
+            return listed
+
+        monkeypatch.setattr(r._fast, "compact", compact)
+        for _ in range(3):
+            image, later = r.render_behind(cam, WHEN, hidden, 2)
+        first = image.clone()
+        assert later(hidden.clone()) is True
+        return first, image.clone()
+
+    whole, short = run(None), run(fit)
+    assert max(past) > 100, past  # (the limb in view, the buffer passed)
+    assert torch.equal(whole[0], short[0]) and torch.equal(whole[1], short[1])
+
+
+@needs_warp
+@pytest.mark.parametrize("reanchor", ["spread", "whole"])
+def test_a_frame_of_the_reuse_does_not_wait_for_the_gpu(reanchor):
+    """No operation that waits for the GPU's queue (torch.nonzero, .item(), a blocking copy) in a
+    frame the reuse serves, nor in the fill of what a vehicle leaves: the server's thread goes on
+    while the frame is drawn."""
+    cams = _cameras(n=24)
+    r = _renderer("world", reanchor)
+    hidden = torch.zeros((H, W), dtype=torch.bool, device="cuda")
+    hidden[40:70, 80:120] = True
+    need = torch.zeros_like(hidden)
+    need[40:70, 80:90] = True
+    for c in cams[:20]:
+        r.render(c, WHEN, 2, as_tensor=True)
+    try:
+        torch.cuda.set_sync_debug_mode("error")
+        for c in cams[20:]:
+            image, later = r.render_behind(c, WHEN, hidden, 2)
+            assert later is not None and later(need.clone()) is True
+    finally:
+        torch.cuda.set_sync_debug_mode("default")
+    assert float(image[need].mean()) > 0
+
+
+@pytest.mark.parametrize("device", WARP_DEVICES)
 def test_the_pixels_seen_through_a_vehicle_are_as_if_never_hidden(device):
     """A vehicle hides pixels in two frames, all of them seen through after (later(need) with
     need = hidden: the vehicle's own pixels transparent): those frames and the next ones are the

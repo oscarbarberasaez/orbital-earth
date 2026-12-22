@@ -37,6 +37,13 @@ All notable changes to orbital-earth. The format follows
   - The reuse keeps each sample at its point of the lattice, not in an image and a table: ~570 MiB
     instead of ~630 at 1920 x 1080.
   - MuJoCo's reduction of a small target wakes as many threads as its pixels pay for.
+- **The server no longer waits for the GPU to know how many rays a frame of `production` needs**
+  (+14-33 % frames per second with MuJoCo), the Earth's images the same to the bit.
+  - The list of the pixels with rays of their own (the limb, what a vehicle uncovers) is made and
+    counted on the GPU: the server no longer waits for the count, that is for the whole frame in
+    the queue, before it launches them.
+  - An engine's pixels go up through three buffers in turn: a frame does not wait for the copy of
+    the one before.
 - **`production`'s reuse of the Earth's rays is cheaper, and serves near the limb too**
   ([Reuse](docs/assets.md#reuse)): the images of `production` change.
   - One ray for two pixels a frame, over 32 frames (before: one a pixel over 16): as many samples
