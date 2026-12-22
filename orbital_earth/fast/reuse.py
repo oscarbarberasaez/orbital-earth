@@ -69,9 +69,11 @@ and the reuse's error grows with it (at 0.25 s a frame it is over production's, 
 under).
 
 A frame takes over production's: the request's supersampling is replaced by the above. The
-ring holds 32 frames of half the image and lattice tables, ~630 MiB at 1920 x 1080 (twice with
+ring holds 32 frames' samples, each at its lattice point: ~570 MiB at 1920 x 1080 (twice with
 "spread").
 """
+
+import functools
 
 import numpy as np
 import torch
@@ -147,28 +149,50 @@ def _hit(o, d):
     return o + t[:, None] * d, disc > 0
 
 
-def _reproject(src, dst, xy):
-    """The image positions in `dst` of the ground points the rays of `src` at `xy` meet, and
-    whether they meet it and lie in front of `dst`."""
-    o, d = _rays(src, xy)
-    x, hit = _hit(o, d)
+@functools.lru_cache(maxsize=64)
+def _axes(k, w, h, nx, ny, dx=0.0, dy=0.0):
+    """K^-1 (x, 1), (3, nx ny), of an nx x ny grid of the image's positions moved by (dx, dy)
+    (`k`: the intrinsics' bytes): the same for every frame of a camera."""
+    gx, gy = np.meshgrid((np.arange(nx) + 0.5) * w / nx + dx, (np.arange(ny) + 0.5) * h / ny + dy)
+    uv = np.stack([gx.ravel(), gy.ravel(), np.ones(nx * ny)])
+    out = np.ascontiguousarray(np.linalg.inv(np.frombuffer(k).reshape(3, 3)) @ uv)
+    out.setflags(write=False)
+    return out
+
+
+def _to_sphere(cam, axes):
+    """The unit rays (3, N) of `cam` along `axes` (_axes'), the distance to the sphere (to the
+    closest approach where they miss it), the cosine of the incidence there (sqrt(disc) / R: the
+    ray's d . x is -sqrt(disc)) and whether they meet it in front of the camera."""
+    o, m, _ = cam
+    d = m @ axes
+    d /= np.sqrt((d * d).sum(0))
+    b = o @ d
+    disc = b * b - (o @ o - EARTH_RADIUS * EARTH_RADIUS)
+    root = np.sqrt(np.maximum(disc, 0.0))
+    t = -b - root
+    return d, t, root / EARTH_RADIUS, (disc > 0) & (t > 0)
+
+
+def _seen_from(dst, o, d, t):
+    """The image positions (2, N) in `dst` of the points o + t d, and whether they lie in front
+    of it."""
     o2, m2, k2 = dst
-    v = np.linalg.solve(m2, (x - o2).T)
-    uv = k2 @ v
-    return (uv[:2] / uv[2]).T, hit & (uv[2] > 0)
-
-
-def _grid(w, h, nx, ny):
-    gx, gy = np.meshgrid((np.arange(nx) + 0.5) * w / nx, (np.arange(ny) + 0.5) * h / ny)
-    return np.stack([gx.ravel(), gy.ravel()], 1)
+    a = k2 @ np.linalg.inv(m2)
+    uv = a @ (d * t)
+    uv += (a @ (o - o2))[:, None]
+    return uv[:2] / uv[2], uv[2] > 0
 
 
 def jump_px(a, b, w, h):
     """The largest move between cameras `a` and `b` of a 16 x 9 grid of the image's points on
     the sphere (inf: none of them on it)."""
-    xy = _grid(w, h, 16, 9)
-    p, ok = _reproject(a, b, xy)
-    return float(np.linalg.norm(p - xy, axis=1)[ok].max()) if ok.any() else float("inf")
+    axes = _axes(a[2].tobytes(), w, h, 16, 9)
+    d, t, _, hit = _to_sphere(a, axes)
+    p, front = _seen_from(b, a[0], d, t)
+    ok = hit & front
+    move = p - (a[2] @ axes)[:2]
+    return float(np.sqrt((move * move).sum(0)[ok].max())) if ok.any() else float("inf")
 
 
 def deformation(anchor, cam, w, h):
@@ -176,46 +200,41 @@ def deformation(anchor, cam, w, h):
     image's rays that meet the ground with mu >= LIMB_MU + LIMB_BLEND, the 95th percentile of
     the larger |log| of the singular values of J = du/dx (the anchor's pixels per this camera's:
     a lattice coarser than the pixels below 1, finer above); 0 without such ground."""
-    xy = _grid(w, h, 32, 18)
-    o, d = _rays(cam, xy)
-    x, hit = _hit(o, d)
-    n = x / np.linalg.norm(x, axis=1, keepdims=True)
-    g = hit & (((x - o) * d).sum(1) > 0) & (-(d * n).sum(1) >= LIMB_MU + LIMB_BLEND)
+    k = cam[2].tobytes()
+    _, _, mu, hit = _to_sphere(cam, _axes(k, w, h, 32, 18))
+    g = hit & (mu >= LIMB_MU + LIMB_BLEND)
     if not g.any():
         return 0.0
-    xy, e = xy[g], 0.5
-    ex, ey = np.array([e, 0.0]), np.array([0.0, e])
-    jx = (_reproject(cam, anchor, xy + ex)[0] - _reproject(cam, anchor, xy - ex)[0]) / (2 * e)
-    jy = (_reproject(cam, anchor, xy + ey)[0] - _reproject(cam, anchor, xy - ey)[0]) / (2 * e)
-    sv = np.linalg.svd(np.stack([jx, jy], -1), compute_uv=False)
-    return float(np.percentile(np.abs(np.log(np.maximum(sv, 1e-9))).max(1), 95))
+
+    def at(dx, dy):
+        d, t, _, _ = _to_sphere(cam, _axes(k, w, h, 32, 18, dx, dy)[:, g])
+        return _seen_from(anchor, cam[0], d, t)[0]
+
+    # (central differences over a pixel; the singular values of a 2 x 2 matrix, closed form)
+    (a, c), (b, d) = at(0.5, 0.0) - at(-0.5, 0.0), at(0.0, 0.5) - at(0.0, -0.5)
+    q, r = np.hypot(a + d, c - b) / 2, np.hypot(a - d, c + b) / 2
+    sv = np.maximum(np.stack([q + r, np.abs(q - r)]), 1e-9)
+    return float(np.percentile(np.abs(np.log(sv)).max(0), 95))
 
 
 def off_lattice(anchor, cam, w, h):
     """The fraction of the ground this camera sees (a 64 x 36 grid of its rays) that lies off the
     anchor's lattice: outside its image and PAD around it, or behind it. No sample of it is kept:
     its pixels have their own rays in every frame."""
-    xy = _grid(w, h, 64, 36)
-    o, d = _rays(cam, xy)
-    x, hit = _hit(o, d)
-    g = hit & (((x - o) * d).sum(1) > 0)
-    if not g.any():
+    d, t, _, hit = _to_sphere(cam, _axes(cam[2].tobytes(), w, h, 64, 36))
+    if not hit.any():
         return 0.0
-    p, front = _reproject(cam, anchor, xy[g])
-    on = front & (np.abs(p - [w / 2, h / 2]) < [w / 2 + PAD, h / 2 + PAD]).all(1)
-    return 1.0 - float(np.mean(on))
+    p, front = _seen_from(anchor, cam[0], d, t)
+    on = front & (np.abs(p[0] - w / 2) < w / 2 + PAD) & (np.abs(p[1] - h / 2) < h / 2 + PAD)
+    return 1.0 - float(np.mean(on[hit]))
 
 
 def surface(cam, w, h):
     """The fraction of a 64 x 36 grid of the image's rays that meet the sphere in front of the
     camera with mu >= LIMB_MU + LIMB_BLEND: the ground the reuse serves (space and the limb
     cost it at least what they cost production)."""
-    o, d = _rays(cam, _grid(w, h, 64, 36))
-    x, hit = _hit(o, d)
-    n = x / np.linalg.norm(x, axis=1, keepdims=True)
-    mu = -(d * n).sum(1)
-    front = ((x - o) * d).sum(1) > 0
-    return float(np.mean(hit & front & (mu >= LIMB_MU + LIMB_BLEND)))
+    _, _, mu, hit = _to_sphere(cam, _axes(cam[2].tobytes(), w, h, 64, 36))
+    return float(np.mean(hit & (mu >= LIMB_MU + LIMB_BLEND)))
 
 
 def _dilate(mask, r):
@@ -226,6 +245,8 @@ def _dilate(mask, r):
 
 
 # --- the ring's kernels -----------------------------------------------------------------------
+
+Sample = wp.types.vector(3, wp.bfloat16)  # a lattice point's (NaN: none)
 
 
 @wp.kernel
@@ -372,56 +393,83 @@ def _cell(u: wp.vec2d, c: wp.vec2d, ao: wp.vec3d, amki: wp.mat33d, rad: wp.float
     return iy * tw + ix
 
 
-@wp.kernel
-def _push(u: wp.array(dtype=wp.vec2d), ok: wp.array(dtype=wp.int32), c: wp.vec2d,
-          ao: wp.vec3d, amki: wp.mat33d, rad: wp.float64, pad: wp.vec2i, tw: int, th: int,
-          slot: int, table: wp.array2d(dtype=wp.int32)):  # fmt: skip
-    """A frame's samples into its slot's table: each lattice point the least pixel index
-    that sampled it (atomic_min: the same whatever the threads' order)."""
-    i = wp.tid()
-    if ok[i] == 0:
-        return
-    cell = _cell(u[i], c, ao, amki, rad, pad, tw, th)
+@wp.func
+def _own_cell(i: int, u: wp.array(dtype=wp.vec2d), ok: wp.array(dtype=wp.int32), c: wp.vec2d,
+              ao: wp.vec3d, amki: wp.mat33d, rad: wp.float64, pad: wp.vec2i, tw: int, th: int,
+              cells: wp.array(dtype=wp.int32), owner: wp.array(dtype=wp.int32)):  # fmt: skip
+    """The lattice point pixel `i` sampled (`cells`, -1: none), and the point's `owner`: the least
+    pixel index that sampled it (atomic_min: the same whatever the threads' order)."""
+    cell = -1
+    if ok[i] != 0:
+        cell = _cell(u[i], c, ao, amki, rad, pad, tw, th)
+    cells[i] = cell
     if cell >= 0:
-        wp.atomic_min(table, slot, cell, i)
+        wp.atomic_min(owner, cell, i)
+
+
+@wp.func
+def _store_pixel(i: int, slot: int, taken: wp.array(dtype=wp.vec3),
+                 cells: wp.array(dtype=wp.int32), owner: wp.array(dtype=wp.int32),
+                 samples: wp.array2d(dtype=Sample)):  # fmt: skip
+    """The sample of pixel `i` into its slot, at the lattice point it owns."""
+    cell = cells[i]
+    if cell < 0:
+        return
+    if owner[cell] == i:
+        v = taken[i]
+        samples[slot, cell] = Sample(wp.bfloat16(v[0]), wp.bfloat16(v[1]), wp.bfloat16(v[2]))
 
 
 @wp.kernel
-def _changes(lw: int, step: int, u: wp.array(dtype=wp.vec2d), ok: wp.array(dtype=wp.int32),
-             c: wp.vec2d, ao: wp.vec3d, amki: wp.mat33d, rad: wp.float64, pad: wp.vec2i, tw: int,
-             th: int, slot: int, table: wp.array2d(dtype=wp.int32),
-             frames: wp.array3d(dtype=wp.bfloat16), taken: wp.array(dtype=wp.vec3),
+def _cells(u: wp.array(dtype=wp.vec2d), ok: wp.array(dtype=wp.int32), c: wp.vec2d, ao: wp.vec3d,
+           amki: wp.mat33d, rad: wp.float64, pad: wp.vec2i, tw: int, th: int,
+           cells: wp.array(dtype=wp.int32), owner: wp.array(dtype=wp.int32)):  # fmt: skip
+    """The lattice points a frame's pixels sampled, and their owners."""
+    _own_cell(wp.tid(), u, ok, c, ao, amki, rad, pad, tw, th, cells, owner)
+
+
+@wp.kernel
+def _cells_list(idx: wp.array(dtype=wp.int32), u: wp.array(dtype=wp.vec2d),
+                ok: wp.array(dtype=wp.int32), c: wp.vec2d, ao: wp.vec3d, amki: wp.mat33d,
+                rad: wp.float64, pad: wp.vec2i, tw: int, th: int,
+                cells: wp.array(dtype=wp.int32), owner: wp.array(dtype=wp.int32)):  # fmt: skip
+    """_cells of the pixels `idx` alone."""
+    _own_cell(idx[wp.tid()], u, ok, c, ao, amki, rad, pad, tw, th, cells, owner)
+
+
+@wp.kernel
+def _store(slot: int, taken: wp.array(dtype=wp.vec3), cells: wp.array(dtype=wp.int32),
+           owner: wp.array(dtype=wp.int32), samples: wp.array2d(dtype=Sample)):  # fmt: skip
+    """A frame's samples into its slot."""
+    _store_pixel(wp.tid(), slot, taken, cells, owner, samples)
+
+
+@wp.kernel
+def _store_list(idx: wp.array(dtype=wp.int32), slot: int, taken: wp.array(dtype=wp.vec3),
+                cells: wp.array(dtype=wp.int32), owner: wp.array(dtype=wp.int32),
+                samples: wp.array2d(dtype=Sample)):  # fmt: skip
+    """_store of the pixels `idx` alone."""
+    _store_pixel(idx[wp.tid()], slot, taken, cells, owner, samples)
+
+
+@wp.kernel
+def _changes(lw: int, step: int, slot: int, taken: wp.array(dtype=wp.vec3),
+             cells: wp.array(dtype=wp.int32), samples: wp.array2d(dtype=Sample),
              out: wp.array(dtype=wp.vec4)):  # fmt: skip
     """Per pixel of one row in `step`: its new sample less the slot's own of the same lattice
     point (the same ground point, a ring before), and 1; zeros where the slot has none."""
     at = wp.tid()
     i = at + (at // lw) * lw * (step - 1)
     out[at] = wp.vec4(0.0, 0.0, 0.0, 0.0)
-    if ok[i] == 0:
-        return
-    cell = _cell(u[i], c, ao, amki, rad, pad, tw, th)
+    cell = cells[i]
     if cell < 0:
         return
-    q = table[slot, cell]
-    if q == INTMAX:
+    old = samples[slot, cell]
+    r = float(old[0])
+    if wp.isnan(r):
         return
-    out[at] = wp.vec4(taken[i][0] - float(frames[slot, q, 0]),
-                      taken[i][1] - float(frames[slot, q, 1]),
-                      taken[i][2] - float(frames[slot, q, 2]), 1.0)  # fmt: skip
-
-
-@wp.kernel
-def _push_list(idx: wp.array(dtype=wp.int32), u: wp.array(dtype=wp.vec2d),
-               ok: wp.array(dtype=wp.int32), c: wp.vec2d, ao: wp.vec3d, amki: wp.mat33d,
-               rad: wp.float64, pad: wp.vec2i, tw: int, th: int, slot: int,
-               table: wp.array2d(dtype=wp.int32)):  # fmt: skip
-    """_push of the pixels `idx` alone."""
-    i = idx[wp.tid()]
-    if ok[i] == 0:
-        return
-    cell = _cell(u[i], c, ao, amki, rad, pad, tw, th)
-    if cell >= 0:
-        wp.atomic_min(table, slot, cell, i)
+    out[at] = wp.vec4(taken[i][0] - r, taken[i][1] - float(old[1]), taken[i][2] - float(old[2]),
+                      1.0)  # fmt: skip
 
 
 @wp.func
@@ -470,8 +518,7 @@ def _to_pixels(u: wp.array(dtype=wp.vec2d), ok: wp.array(dtype=wp.int32), i: int
 def _resolve_pixel(i: int, u0: wp.array(dtype=wp.vec2d), ok0: wp.array(dtype=wp.int32),
                    u1: wp.array(dtype=wp.vec2d), ok1: wp.array(dtype=wp.int32), two: int,
                    par0: wp.array(dtype=wp.vec2), par1: wp.array(dtype=wp.vec2),
-                   back: wp.array(dtype=float), frames: wp.array3d(dtype=wp.bfloat16),
-                   tables: wp.array2d(dtype=wp.int32),
+                   back: wp.array(dtype=float), samples: wp.array2d(dtype=Sample),
                    slots: wp.array(dtype=wp.vec2i), cls: wp.array(dtype=wp.vec2), n: int,
                    pad: wp.vec2i, tw: int, th: int, width: int, height: int, r0: float,
                    scaled: int, span: float, out: wp.array(dtype=wp.vec3),
@@ -535,11 +582,10 @@ def _resolve_pixel(i: int, u0: wp.array(dtype=wp.vec2d), ok0: wp.array(dtype=wp.
                         continue
                     qx = ix + ox
                     if qx >= 0 and qx < tw and qy >= 0 and qy < th:
-                        q = tables[s, qy * tw + qx]
-                        if q != INTMAX:
+                        e = samples[s, qy * tw + qx]
+                        if not wp.isnan(float(e[0])):
                             w = wx * wy
-                            v = wp.vec3(float(frames[s, q, 0]), float(frames[s, q, 1]),
-                                        float(frames[s, q, 2]))  # fmt: skip
+                            v = wp.vec3(float(e[0]), float(e[1]), float(e[2]))
                             num = num + w * v
                             den = den + w
                             num_u = num_u + ux * uy * v
@@ -555,15 +601,14 @@ def _resolve_pixel(i: int, u0: wp.array(dtype=wp.vec2d), ok0: wp.array(dtype=wp.
 def _resolve(u0: wp.array(dtype=wp.vec2d), ok0: wp.array(dtype=wp.int32),
              u1: wp.array(dtype=wp.vec2d), ok1: wp.array(dtype=wp.int32), two: int,
              par0: wp.array(dtype=wp.vec2), par1: wp.array(dtype=wp.vec2),
-             back: wp.array(dtype=float), frames: wp.array3d(dtype=wp.bfloat16),
-             tables: wp.array2d(dtype=wp.int32),
+             back: wp.array(dtype=float), samples: wp.array2d(dtype=Sample),
              slots: wp.array(dtype=wp.vec2i), cls: wp.array(dtype=wp.vec2), n: int,
              pad: wp.vec2i, tw: int, th: int, width: int, height: int, r0: float, scaled: int,
              span: float, out: wp.array(dtype=wp.vec3), cov: wp.array(dtype=float)):  # fmt: skip
     """Per pixel: the samples of the ring's n frames at the 2 x 2 lattice points of each one's
     class around the pixel's ground point, weighted by a tent of plateau r0."""
-    _resolve_pixel(wp.tid(), u0, ok0, u1, ok1, two, par0, par1, back, frames,
-                   tables, slots, cls, n, pad, tw, th, width, height, r0, scaled, span, out,
+    _resolve_pixel(wp.tid(), u0, ok0, u1, ok1, two, par0, par1, back, samples,
+                   slots, cls, n, pad, tw, th, width, height, r0, scaled, span, out,
                    cov)  # fmt: skip
 
 
@@ -572,14 +617,13 @@ def _resolve_list(idx: wp.array(dtype=wp.int32), u0: wp.array(dtype=wp.vec2d),
                   ok0: wp.array(dtype=wp.int32), u1: wp.array(dtype=wp.vec2d),
                   ok1: wp.array(dtype=wp.int32), two: int, par0: wp.array(dtype=wp.vec2),
                   par1: wp.array(dtype=wp.vec2), back: wp.array(dtype=float),
-                  frames: wp.array3d(dtype=wp.bfloat16),
-                  tables: wp.array2d(dtype=wp.int32), slots: wp.array(dtype=wp.vec2i),
+                  samples: wp.array2d(dtype=Sample), slots: wp.array(dtype=wp.vec2i),
                   cls: wp.array(dtype=wp.vec2), n: int, pad: wp.vec2i, tw: int, th: int,
                   width: int, height: int, r0: float, scaled: int, span: float,
                   out: wp.array(dtype=wp.vec3), cov: wp.array(dtype=float)):  # fmt: skip
     """_resolve of the pixels `idx` alone (in-place into `out` and `cov`)."""
-    _resolve_pixel(idx[wp.tid()], u0, ok0, u1, ok1, two, par0, par1, back, frames,
-                   tables, slots, cls, n, pad, tw, th, width, height, r0, scaled, span, out,
+    _resolve_pixel(idx[wp.tid()], u0, ok0, u1, ok1, two, par0, par1, back, samples,
+                   slots, cls, n, pad, tw, th, width, height, r0, scaled, span, out,
                    cov)  # fmt: skip
 
 
@@ -640,9 +684,9 @@ def _assemble_list_kernel(idx: wp.array(dtype=wp.int32), earth: wp.array(dtype=w
 
 
 class Ring:
-    """The last CLASSES frames' samples on the lattice of an anchor camera: their images
-    (slot x pixels x 3, bfloat16) and per slot the table of the pixel that sampled each lattice
-    point (int32, the image and PAD around it)."""
+    """The last CLASSES frames' samples, each kept at the point it sampled of the lattice of an
+    anchor camera (slot x lattice points x 3, bfloat16, NaN where there is none: the image and PAD
+    around it)."""
 
     def __init__(self, width, height, anchor, device):
         self.w, self.h = width, height
@@ -655,9 +699,11 @@ class Ring:
         if dev.type == "cuda" and dev.index is None:
             dev = torch.device("cuda", torch.cuda.current_device())
         n = self.n
-        self.frames = torch.zeros((CLASSES, self.ln, 3), dtype=torch.bfloat16, device=dev)
-        self.tables = torch.full((CLASSES, self.tw * self.th), INTMAX, dtype=torch.int32,
-                                 device=dev)  # fmt: skip
+        self.samples = torch.full((CLASSES, self.tw * self.th, 3), float("nan"),
+                                  dtype=torch.bfloat16, device=dev)  # fmt: skip
+        # of the last slot pushed: the point each pixel sampled, and the pixel each point keeps
+        self.cells = torch.full((self.ln,), -1, dtype=torch.int32, device=dev)
+        self.owner = torch.full((self.tw * self.th,), INTMAX, dtype=torch.int32, device=dev)
         self.us = [torch.zeros((n, 2), dtype=torch.float64, device=dev) for _ in range(2)]
         self.oks = [torch.zeros(n, dtype=torch.int32, device=dev) for _ in range(2)]
         self.mu = torch.zeros(n, dtype=torch.float32, device=dev)
@@ -678,8 +724,9 @@ class Ring:
         self.w_lu = wp.from_torch(self.lu, dtype=wp.vec2d)
         self.w_lok = wp.from_torch(self.lok)
         self.w_lmu = wp.from_torch(self.lmu)
-        self.w_frames = wp.from_torch(self.frames)
-        self.w_tables = wp.from_torch(self.tables)
+        self.w_samples = wp.from_torch(self.samples, dtype=Sample)
+        self.w_cells = wp.from_torch(self.cells)
+        self.w_owner = wp.from_torch(self.owner)
         self.w_us = [wp.from_torch(u, dtype=wp.vec2d) for u in self.us]
         self.w_oks = [wp.from_torch(ok) for ok in self.oks]
         self.w_mu = wp.from_torch(self.mu)
@@ -758,31 +805,35 @@ class Ring:
         if mask is not None:
             self._okm = self.lok * mask.reshape(-1).to(torch.int32)
             ok = wp.from_torch(self._okm)
+        taken = wp.from_torch(frame.reshape(-1, 3).contiguous(), dtype=wp.vec3)
+        self.owner.fill_(INTMAX)
+        wp.launch(_cells, dim=self.ln, inputs=[self.w_lu, ok, *self._lattice(c)],
+                  device=self.device, stream=self.stream)  # fmt: skip
         then, on, _ = self.taken.get(slot, (self.time, self.now, None))
         age = self.time - then
         if age > 0 and on == self.now:  # (the same lattice: the same ground points)
-            self._change(frame, c, ok, slot, age)
+            self._change(taken, slot, age)
         self.taken[slot] = (self.time, self.now, np.asarray(cam[0], np.float64))
-        self.frames[slot].copy_(frame.reshape(-1, 3))
-        self.tables[slot].fill_(INTMAX)
-        wp.launch(_push, dim=self.ln,
-                  inputs=[self.w_lu, ok, wp.vec2d(float(c[0]), float(c[1])), self.ao, self.amki,
-                          wp.float64(EARTH_RADIUS), self.pad, self.tw, self.th, slot,
-                          self.w_tables], device=self.device, stream=self.stream)  # fmt: skip
+        self.samples[slot].fill_(float("nan"))
+        wp.launch(_store, dim=self.ln,
+                  inputs=[slot, taken, self.w_cells, self.w_owner, self.w_samples],
+                  device=self.device, stream=self.stream)  # fmt: skip
         self.ring = [r for r in self.ring if r[0] != slot]
         self.ring.append((slot, (float(c[0]), float(c[1])), self.now))
         return slot
 
-    def _change(self, frame, c, ok, slot, age):
+    def _lattice(self, c):
+        """_cells' inputs after the pixels': the lattice of class offset c and its tables."""
+        return (wp.vec2d(float(c[0]), float(c[1])), self.ao, self.amki, wp.float64(EARTH_RADIUS),
+                self.pad, self.tw, self.th, self.w_cells, self.w_owner)  # fmt: skip
+
+    def _change(self, taken, slot, age):
         """The samples' change a frame (`rate`), from the new samples and the slot's own, `age`
         frames older, of the same ground points: averaged over tiles and frames."""
         rows = -(-self.h // LAG_STEP)
-        d = torch.empty((rows * self.lw, 4), dtype=torch.float32, device=frame.device)
+        d = torch.empty((rows * self.lw, 4), dtype=torch.float32, device=self.height.device)
         wp.launch(_changes, dim=rows * self.lw,
-                  inputs=[self.lw, LAG_STEP, self.w_lu, ok, wp.vec2d(float(c[0]), float(c[1])),
-                          self.ao, self.amki, wp.float64(EARTH_RADIUS), self.pad, self.tw, self.th,
-                          slot, self.w_tables, self.w_frames,
-                          wp.from_torch(frame.reshape(-1, 3), dtype=wp.vec3),
+                  inputs=[self.lw, LAG_STEP, slot, taken, self.w_cells, self.w_samples,
                           wp.from_torch(d, dtype=wp.vec4)],
                   device=self.device, stream=self.stream)  # fmt: skip
         cloud = self.height.view(self.h, self.lw)[::LAG_STEP].reshape(-1, 1) > 0.0
@@ -814,20 +865,20 @@ class Ring:
 
     def push_pixels(self, slot, frame, idx, cam, c):
         """The pixels `idx` (int32, on the device) of `frame` (this camera's, class c) into
-        `slot`, the frame's own."""
+        `slot`, the last pushed."""
         m = int(idx.numel())
         if m == 0:
             return
         self.coords(cam)
-        idx_l = idx.long()
-        self.frames[slot].index_copy_(
-            0, idx_l, frame.reshape(-1, 3).index_select(0, idx_l).to(torch.bfloat16))
         self._idx = idx.to(torch.int32).contiguous()
-        wp.launch(_push_list, dim=m,
-                  inputs=[wp.from_torch(self._idx), self.w_lu, self.w_lok,
-                          wp.vec2d(float(c[0]), float(c[1])), self.ao, self.amki,
-                          wp.float64(EARTH_RADIUS), self.pad, self.tw, self.th, slot,
-                          self.w_tables], device=self.device, stream=self.stream)  # fmt: skip
+        w_idx = wp.from_torch(self._idx)
+        wp.launch(_cells_list, dim=m, inputs=[w_idx, self.w_lu, self.w_lok, *self._lattice(c)],
+                  device=self.device, stream=self.stream)  # fmt: skip
+        wp.launch(_store_list, dim=m,
+                  inputs=[w_idx, slot,
+                          wp.from_torch(frame.reshape(-1, 3).contiguous(), dtype=wp.vec3),
+                          self.w_cells, self.w_owner, self.w_samples],
+                  device=self.device, stream=self.stream)  # fmt: skip
 
     def _lattices(self):
         """The resolve's first inputs: the anchors' positions of the pixels (the one the ring's
@@ -845,8 +896,7 @@ class Ring:
         moves = np.stack([self.taken[r[0]][2] - o for r in self.ring])
         far = moves[np.argmax((moves * moves).sum(1))]
         d2, old = float(far @ far), o + far
-        self.back[: len(moves)].copy_(torch.tensor(moves @ far / max(d2, 1e-12),
-                                                   dtype=torch.float32))  # fmt: skip
+        self._up(self.back, moves @ far / max(d2, 1e-12))
         for a in ((0, 1) if self.both() else (self.now,)):
             if d2 < 1.0:
                 self.pars[a].zero_()
@@ -860,12 +910,19 @@ class Ring:
                               self.w_height, self.w_oks[a], self.w_pars[a]],
                       device=self.device, stream=self.stream)  # fmt: skip
 
+    @staticmethod
+    def _up(dst, rows):
+        """Small host values into the first rows of `dst`, in the stream's order, without waiting
+        (a copy from memory that is not pinned waits for all the GPU has queued)."""
+        t = torch.as_tensor(np.asarray(rows), dtype=dst.dtype)
+        dst[: len(t)].copy_(t.pin_memory() if dst.is_cuda else t, non_blocking=True)
+
     def _sync_ring_meta(self):
         n = len(self.ring)
         rkey = tuple(self.ring)
         if rkey != self._ring_key:
-            self.slots[:n].copy_(torch.tensor([(s, a) for s, _, a in self.ring], dtype=torch.int32))
-            self.cls[:n].copy_(torch.tensor([c for _, c, _ in self.ring], dtype=torch.float32))
+            self._up(self.slots, [(s, a) for s, _, a in self.ring])
+            self._up(self.cls, [c for _, c, _ in self.ring])
             self._ring_key = rkey
         m = n // SPAN
         r0 = 0.25 if m < 8 else (0.32 if m < 16 else 0.375)  # the tent's plateau
@@ -877,7 +934,7 @@ class Ring:
         n, r0 = self._sync_ring_meta()
         self.parallax(cam)
         wp.launch(_resolve, dim=self.n,
-                  inputs=[*self._lattices(), self.w_frames, self.w_tables, self.w_slots,
+                  inputs=[*self._lattices(), self.w_samples, self.w_slots,
                           self.w_cls, n, self.pad, self.tw, self.th, self.w, self.h, r0,
                           int(SCALED), float(SPAN), self.w_out, self.w_cov],
                   device=self.device, stream=self.stream)  # fmt: skip
@@ -892,7 +949,7 @@ class Ring:
         n, r0 = self._sync_ring_meta()
         self.parallax(cam)
         wp.launch(_resolve_list, dim=m,
-                  inputs=[wp.from_torch(idx), *self._lattices(), self.w_frames, self.w_tables,
+                  inputs=[wp.from_torch(idx), *self._lattices(), self.w_samples,
                           self.w_slots, self.w_cls, n, self.pad, self.tw, self.th, self.w, self.h,
                           r0, int(SCALED), float(SPAN),
                           wp.from_torch(out.view(-1, 3), dtype=wp.vec3),

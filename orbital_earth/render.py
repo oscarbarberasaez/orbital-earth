@@ -932,14 +932,47 @@ class EarthRenderer:
         """`sequence_white` in two halves: its work on the device launched here, without waiting
         for it, and the function returned, which waits for it and gives the white (in any
         thread; `radiance` may be let go or changed in between)."""
-        from ._core import pixel_rays
-
         rgb = torch.as_tensor(radiance)
         h, w = int(camera.height), int(camera.width)
         stride = max(1, min(h // 270, w // 480))
+        # (N, 3): each pixel's luminance, kind (1 ground, 2 air alone, 4 target) and Sun's cosine
+        if self._fast is not None:
+            from .fast.look import meter_samples
+
+            view = self.view(camera, when, sun, host=True)
+            origin, rotation, to_sun = (view[k].numpy() for k in ("origin", "frame_from_optical",
+                                                                  "sun"))  # fmt: skip
+            rays = rotation @ np.linalg.inv(np.asarray(camera.K, np.float64))
+            samples = meter_samples(rgb, alpha, stride, look.LUMA, origin, rays, to_sun,
+                                    EARTH_RADIUS, EARTH_RADIUS + self.atmosphere.top)  # fmt: skip
+        else:
+            samples = self._meter_samples(rgb, camera, when, alpha, sun, stride)
+        done = None
+        if samples.is_cuda:
+            host = torch.empty(samples.shape, dtype=samples.dtype, pin_memory=True)
+            host.copy_(samples, non_blocking=True)
+            samples, done = host, torch.cuda.Event()
+            done.record()
+
+        def finish():
+            if done is not None:
+                done.synchronize()
+            # (NumPy: Torch's CPU operations would wake a thread per core, and keep it spinning)
+            luminance, kind, cosine = samples.numpy().T
+            ground, air, target = (luminance[kind == k] for k in (1, 2, 4))
+            lit = float(cosine.sum(dtype=np.float64))
+            return look.sequence_white(ground, lit / len(ground) if len(ground) else 0.0, target,
+                                       self.camera_model.k_luminance, air, **settings)  # fmt: skip
+
+        return finish
+
+    def _meter_samples(self, rgb, camera, when, alpha, sun, stride):
+        """fast.look.meter_samples in PyTorch: the metering without the warp backend."""
+        from ._core import pixel_rays
+
         dev = rgb.device
-        ys = torch.arange(stride // 2, h, stride, device=dev)
-        xs = torch.arange(stride // 2, w, stride, device=dev)
+        ys = torch.arange(stride // 2, int(camera.height), stride, device=dev)
+        xs = torch.arange(stride // 2, int(camera.width), stride, device=dev)
         # (the small host values go up without waiting: a blocking copy waits for the queue)
         up = lambda t: torch.as_tensor(t).to(dev, non_blocking=True)  # noqa: E731
         luminance = rgb[ys][:, xs].reshape(-1, 3).float() @ up(look.LUMA)
@@ -957,27 +990,8 @@ class EarthRenderer:
         air = air & ~hit & ~target
         p = origin + d[:, None] * rays
         cosine = ((p / torch.linalg.norm(p, dim=1, keepdim=True)) @ up(view["sun"]))
-        lit = torch.where(ground, cosine.clamp(min=0), 0.0).sum().reshape(1)
-        kind = ground.float() + 2 * air + 4 * target
-        parts, done = (torch.stack([luminance, kind]), lit), None
-        if dev.type == "cuda":
-            host = [torch.empty(t.shape, dtype=t.dtype, pin_memory=True) for t in parts]
-            for a, b in zip(host, parts, strict=True):
-                a.copy_(b, non_blocking=True)
-            parts, done = host, torch.cuda.Event()
-            done.record()
-
-        def finish():
-            if done is not None:
-                done.synchronize()
-            # (NumPy: Torch's CPU operations would wake a thread per core, and keep it spinning)
-            (luminance, kind), lit = (t.cpu().numpy() for t in parts)
-            ground, air, target = (luminance[kind == k] for k in (1, 2, 4))
-            mean_cosine = float(lit[0]) / len(ground) if len(ground) else 0.0
-            return look.sequence_white(ground, mean_cosine, target, self.camera_model.k_luminance,
-                                       air, **settings)  # fmt: skip
-
-        return finish
+        cosine = torch.where(ground, cosine.clamp(min=0), 0.0).float()
+        return torch.stack([luminance, ground.float() + 2 * air + 4 * target, cosine], 1)
 
     def to_srgb(self, radiance, camera, when, alpha=None, white=None, exposure=1.0,
                 toe=look.TOE, blur=0.0, sun=None, settings=None):  # fmt: skip

@@ -19,6 +19,7 @@ import torch
 
 from orbital_earth import Camera, CameraModel, EarthRenderer
 from orbital_earth.atmosphere import Atmosphere
+from orbital_earth.constants import EARTH_RADIUS
 from orbital_earth.globe import Globe, Texture
 
 WHEN = "2026-09-22T12:00:00Z"
@@ -104,6 +105,20 @@ def _reference(device, cams, first=WARM - 1):
     return _REFERENCES[key]
 
 
+def _rays(cam, xy):
+    """The rays (origin, unit directions) of reuse.camera_of's `cam` at the image positions xy."""
+    o, m, k = cam
+    d = np.concatenate([xy, np.ones((len(xy), 1))], 1) @ np.linalg.inv(k).T @ m.T
+    return o, d / np.linalg.norm(d, axis=1, keepdims=True)
+
+
+def _hit(o, d):
+    """Where the rays meet the sphere (their closest approach where they miss it), and whether."""
+    b = d @ o
+    disc = b * b - (o @ o - EARTH_RADIUS * EARTH_RADIUS)
+    return o + (-b - np.sqrt(np.maximum(disc, 0)))[:, None] * d, disc > 0
+
+
 def _bands(cam):
     """The image's bands (bool, H x W) from the sphere: the ground (mu >= 0.28, more than 8 px
     from the frame's border), the ground within 8 px of the border (where the view uncovers
@@ -113,8 +128,8 @@ def _bands(cam):
 
     c = reuse.camera_of(cam, 1.0)
     gx, gy = np.meshgrid(np.arange(W) + 0.5, np.arange(H) + 0.5)
-    o, d = reuse._rays(c, np.stack([gx.ravel(), gy.ravel()], 1))
-    x, hit = reuse._hit(o, d)
+    o, d = _rays(c, np.stack([gx.ravel(), gy.ravel()], 1))
+    x, hit = _hit(o, d)
     mu = -(d * (x / np.linalg.norm(x, axis=1, keepdims=True))).sum(1)
     front = ((x - o) * d).sum(1) > 0
     earth = torch.as_tensor((hit & front).reshape(H, W))
@@ -378,6 +393,70 @@ def test_a_change_of_light_is_productions_render_then_a_new_anchor(reanchor, cha
         print(reanchor, "ground error from the change: reuse", np.round(x, 4), "production",
               np.round(p, 4))  # fmt: skip
         assert (x <= p * (1 + 1e-6)).all(), (x, p)
+
+
+@pytest.mark.skipif(not HAS_WARP, reason="needs warp-lang")
+def test_the_frames_geometric_checks_are_their_definitions():
+    """jump_px, deformation, off_lattice and surface (written for speed: the rays' axes kept, the
+    incidence from the discriminant, the singular values in closed form) against the same
+    quantities computed a step at a time, over pairs of cameras near and far, the limb and space in
+    view of some."""
+    from orbital_earth.fast import reuse
+
+    w, h = 1920, 1080
+
+    def grid(nx, ny):
+        gx, gy = np.meshgrid((np.arange(nx) + 0.5) * w / nx, (np.arange(ny) + 0.5) * h / ny)
+        return np.stack([gx.ravel(), gy.ravel()], 1)
+
+    def ground(cam, xy):
+        o, d = _rays(cam, xy)
+        x, hit = _hit(o, d)
+        mu = -(d * x).sum(1) / np.linalg.norm(x, axis=1)
+        return x, hit & (((x - o) * d).sum(1) > 0), mu
+
+    def project(cam, x):
+        v = (x - cam[0]) @ np.linalg.inv(cam[1]).T @ cam[2].T
+        return v[:, :2] / v[:, 2:], v[:, 2] > 0
+
+    rng = np.random.default_rng(3)
+    seen = {"limb": 0, "off": 0, "deformed": 0}
+    for i in range(60):
+        lat, lon, ahead = rng.uniform(-70, 70), rng.uniform(-180, 180), rng.choice([0.5, 8, 16])
+        step = [0.0, 0.01, 0.5, 5.0][i % 4]
+        a, b = (reuse.camera_of(Camera.over(lat, lon + s, 420e3, lat + 0.1, lon + s + ahead, w, h,
+                                            50.0), 1.00336) for s in (0.0, step))  # fmt: skip
+
+        x, on, mu = ground(b, grid(64, 36))
+        served = on & (mu >= reuse.LIMB_MU + reuse.LIMB_BLEND)
+        assert reuse.surface(b, w, h) == pytest.approx(served.mean(), abs=1e-12)
+        p, front = project(a, x[on])
+        inside = front & (np.abs(p - [w / 2, h / 2])
+                          < [w / 2 + reuse.PAD, h / 2 + reuse.PAD]).all(1)
+        off = 1 - inside.mean() if on.any() else 0.0
+        assert reuse.off_lattice(a, b, w, h) == pytest.approx(off, abs=1e-12)
+
+        xy = grid(16, 9)
+        x, on, _ = ground(a, xy)
+        p, front = project(b, x)
+        move = np.linalg.norm(p - xy, axis=1)[on & front]
+        assert reuse.jump_px(a, b, w, h) == pytest.approx(
+            move.max() if len(move) else np.inf, rel=1e-9, abs=1e-6)  # fmt: skip
+
+        xy = grid(32, 18)
+        _, on, mu = ground(b, xy)
+        xy = xy[on & (mu >= reuse.LIMB_MU + reuse.LIMB_BLEND)]
+        spread = 0.0
+        if len(xy):
+            j = [project(a, ground(b, xy + e)[0])[0] - project(a, ground(b, xy - e)[0])[0]
+                 for e in (np.array([0.5, 0]), np.array([0, 0.5]))]
+            sv = np.linalg.svd(np.stack(j, -1), compute_uv=False)
+            spread = np.percentile(np.abs(np.log(np.maximum(sv, 1e-9))).max(1), 95)
+        assert reuse.deformation(a, b, w, h) == pytest.approx(spread, abs=1e-7)
+        seen["limb"] += not on.all()
+        seen["off"] += off > reuse.REANCHOR_OFF
+        seen["deformed"] += spread > reuse.REANCHOR_DEFORM
+    assert min(seen.values()) > 5, seen  # (the cases the checks are for)
 
 
 @pytest.mark.skipif(not HAS_WARP, reason="needs warp-lang")

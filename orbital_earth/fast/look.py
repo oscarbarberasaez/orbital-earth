@@ -163,6 +163,42 @@ def _coloured_k(rgb: wp.array(dtype=wp.vec3), g0: float, g1: float, g2: float, g
         wp.atomic_add(count, 0, 1)
 
 
+@wp.kernel
+def _meter_k(rad: wp.array2d(dtype=wp.vec3), alpha: wp.array2d(dtype=wp.float32), has_alpha: int,
+             stride: int, nx: int, luma: wp.vec3, o: wp.vec3d, m: wp.mat33d, sun: wp.vec3d,
+             ground: wp.float64, top: wp.float64, out: wp.array(dtype=wp.vec3)):  # fmt: skip
+    """One pixel in stride x stride for the metering of a live sequence: its luminance, what its
+    ray meets (1 the ground, 2 the air alone, 4 a target, 0 space) and, on the ground, the cosine
+    of the Sun's zenith angle (`m`: the rays' axes per pixel, `ground` and `top` the radii)."""
+    i = wp.tid()
+    y = i // nx
+    r = y * stride + stride // 2
+    c = (i - y * nx) * stride + stride // 2
+    half = wp.float64(0.5)
+    zero = wp.float64(0.0)
+    d = m @ wp.vec3d(wp.float64(c) + half, wp.float64(r) + half, wp.float64(1.0))
+    d = d / wp.length(d)
+    b = wp.dot(d, o)
+    oo = wp.dot(o, o)
+    kind = float(0.0)
+    cosine = float(0.0)
+    target = False
+    if has_alpha != 0:
+        target = alpha[r, c] > 0.5
+    disc = b * b - (oo - ground * ground)
+    t = -b - wp.sqrt(wp.max(disc, zero))
+    disc_top = b * b - (oo - top * top)
+    if target:
+        kind = 4.0
+    elif disc > zero and t > zero:
+        kind = 1.0
+        p = o + t * d
+        cosine = float(wp.max(wp.dot(p, sun) / wp.length(p), zero))
+    elif disc_top > zero and -b - wp.sqrt(wp.max(disc_top, zero)) > zero:
+        kind = 2.0
+    out[i] = wp.vec3(wp.dot(rad[r, c], luma), kind, cosine)
+
+
 _SCRATCH = {}
 _STREAMS = {}
 
@@ -277,6 +313,32 @@ def finish_wide(rad, glare_padded, wide, vignette, p, toe, pad):
             1 if toe else 0,
             int(pad),
             wp.from_torch(out),
+        ],
+        device=wp.device_from_torch(dev),
+        stream=_stream(dev),
+    )
+    return out
+
+
+def meter_samples(rad, alpha, stride, luma, origin, rays, sun, ground, top):
+    """(N, 3) float32 tensor of _meter_k over the image `rad` (H, W, 3); `alpha`: (H, W) or None;
+    the rest host values. Launched, not waited for."""
+    _warp()
+    dev = rad.device
+    rad32 = rad.to(torch.float32).contiguous()
+    h, w = rad32.shape[:2]
+    ny, nx = (len(range(stride // 2, n, stride)) for n in (h, w))
+    out = torch.empty((ny * nx, 3), dtype=torch.float32, device=dev)
+    mask = (torch.empty((1, 1), dtype=torch.float32, device=dev) if alpha is None
+            else torch.as_tensor(alpha, device=dev).reshape(h, w).to(torch.float32).contiguous())
+    wp.launch(
+        _meter_k,
+        dim=ny * nx,
+        inputs=[
+            wp.from_torch(rad32, dtype=wp.vec3), wp.from_torch(mask), 0 if alpha is None else 1,
+            int(stride), nx, wp.vec3(*(float(v) for v in luma)), wp.vec3d(*origin),
+            wp.mat33d(*rays.ravel()), wp.vec3d(*sun), wp.float64(ground), wp.float64(top),
+            wp.from_torch(out, dtype=wp.vec3),
         ],
         device=wp.device_from_torch(dev),
         stream=_stream(dev),

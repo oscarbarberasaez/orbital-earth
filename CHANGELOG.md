@@ -28,6 +28,15 @@ All notable changes to orbital-earth. The format follows
     that takes it;
   - the patch's box is found from the extreme points of the view, and the frame's small geometric
     tests send nothing to the GPU.
+- **Less work on the CPU a frame**, which the GPU was waiting for. The Earth's images are the same to
+  the bit.
+  - The metering of the exposure is one kernel (the Warp backend), not ~20 small operations: the
+    exposure can change in its last digits.
+  - The reuse's geometric checks take a third of the time, and its small copies no longer wait for
+    the GPU.
+  - The reuse keeps each sample at its point of the lattice, not in an image and a table: ~570 MiB
+    instead of ~630 at 1920 x 1080.
+  - MuJoCo's reduction of a small target wakes as many threads as its pixels pay for.
 - **`production`'s reuse of the Earth's rays is cheaper, and serves near the limb too**
   ([Reuse](docs/assets.md#reuse)): the images of `production` change.
   - One ray for two pixels a frame, over 32 frames (before: one a pixel over 16): as many samples

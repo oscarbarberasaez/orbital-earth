@@ -510,6 +510,7 @@ class FastRender:
 
     LEVELS = np.arange(256).astype(np.float32) / 255.0
     MARGIN = 2  # pixels around the geoms' projected boxes
+    BAND = 65536  # sub-pixels a band: a smaller box is reduced sooner by fewer threads
     _CORNERS = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], float)
 
     def __init__(self, model, renderer, bands=16, threads=None, crop=True, ring=2):
@@ -643,7 +644,8 @@ class FastRender:
         half = half_f[ry0:ry1, rx0:rx1]
         covers = np.zeros((rh, rw), bool)
         c_coef, d_coef = self.depth_coefficients()
-        bands = min(self.bands, rh // 16) or min(rh, 1)  # bands of 16 rows at least
+        # bands of 16 rows at least, and as many as their work pays the threads' waking for
+        bands = min(self.bands, rh // 16, 1 + rh * rw * s * s // self.BAND) or min(rh, 1)
         flipped = bool(r._gl_context)
         z_contig = (self._zbuf[:rh * s * rw * s].reshape(rh * s, rw * s)
                     if zbuf is not None else None)
@@ -716,7 +718,9 @@ class FastRender:
                 half[tr0:tr1, c_lo:c_hi, 3] = out_a
             covers[tr0:tr1, c_lo:c_hi] = cov_b
 
-        if bands:
+        if bands == 1:
+            band(0)
+        elif bands:
             list(self.pool.map(band, range(bands)))
         rows, cols = np.flatnonzero(covers.any(axis=1)), np.flatnonzero(covers.any(axis=0))
         box = ((int(cols[0]) + rx0, int(rows[0]) + ry0, int(cols[-1]) + 1 + rx0,

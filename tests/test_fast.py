@@ -127,6 +127,38 @@ def test_warp_matches_torch_on_a_synthetic_globe(device, aod):
             assert float((a - b).abs().mean()) < 1e-4 * scale, (name, sun)
 
 
+@pytest.mark.parametrize("target", [False, True])
+@pytest.mark.parametrize("device", WARP_DEVICES)
+def test_the_metering_in_one_kernel_is_the_torch_one(device, target):
+    # one pixel in 2 x 2 of a frame with the ground, the air alone, space and a target: the same
+    # kinds, the luminance and the Sun's cosine to the rounding of single precision, one white
+    from orbital_earth import look
+    from orbital_earth.fast.look import meter_samples
+
+    r, ref = _renderer(device, backend="warp"), _renderer(device)
+    w, h = 961, 541
+    cam = Camera.over(10.0, 60.0, 2000e3, 10.0001, 60.0, w, h, 140.0)
+    rgb = torch.rand((h, w, 3), device=device, generator=torch.Generator(device).manual_seed(5))
+    alpha = None
+    if target:
+        alpha = torch.zeros((h, w), device=device)
+        alpha[200:300, 400:500] = 1.0
+    view = r.view(cam, WHEN, host=True)
+    rays = view["frame_from_optical"].numpy() @ np.linalg.inv(np.array(cam.K))
+    new = meter_samples(rgb, alpha, 2, look.LUMA, view["origin"].numpy(), rays,
+                        view["sun"].numpy(), EARTH_RADIUS, EARTH_RADIUS + r.atmosphere.top)
+    old = r._meter_samples(rgb, cam, WHEN, alpha, None, 2)
+    assert new.shape == old.shape == (270 * 480, 3)
+    assert set(old[:, 1].tolist()) == {0.0, 1.0, 2.0} | ({4.0} if target else set())
+    assert torch.equal(new[:, 1], old[:, 1])
+    assert float((new - old).abs().max()) < 5e-7
+    white = r.sequence_white(rgb, cam, WHEN, alpha)
+    assert white == pytest.approx(ref.sequence_white(rgb, cam, WHEN, alpha), rel=1e-6)
+    finish = r.sequence_white_later(rgb, cam, WHEN, alpha)  # launched whole: the image let go
+    rgb.zero_()
+    assert finish() == white
+
+
 @needs_warp
 @pytest.mark.skipif("ORBITAL_EARTH_GLOBE" not in os.environ,
                     reason="set ORBITAL_EARTH_GLOBE to a global product")  # fmt: skip

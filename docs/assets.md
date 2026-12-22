@@ -406,10 +406,10 @@ reuse and no gain. A cut costs more than production's frame: with `whole`, the f
 renders the 32 classes, ~240 ms at 1920 x 1080 in the 50° view; with `spread`, the 15 frames from
 it take production's rays and 2 classes, 64-99 ms (one of them 144).
 
-**Memory.** The samples take ~630 MiB at 1920 x 1080: one ring with `whole`, production's, two
+**Memory.** The samples take ~570 MiB at 1920 x 1080: one ring with `whole`, production's, two
 with `spread`. Beside Isaac Sim, 1120 steps at 1080p with the tiles and the server's handover
 `prefetch` (production's), the memory sampled every second (Windows' counters; with 2.0.0, whose
-ring took ~650 MiB): the card's peak 15.2 GB of its 15.9 with production (1.9 GB of other programs
+samples took ~650 MiB): the card's peak 15.2 GB of its 15.9 with production (1.9 GB of other programs
 before) and 13.8 GB with `--server-reuse none` (1.8 GB before), the server's 10.5 against 9.5 GB.
 The card's peak came with the change of patch, two patches held a moment, and left 0.75 GB of it
 free; Isaac Sim's shared memory stayed at 0.9 GB and nothing moved to it. With `--server-reanchor
