@@ -375,24 +375,25 @@ until they leave the ring: no frame renders more than its own class, and there i
 last row 36 after 40, at 1280 x 720), against 8 × 8 rays a pixel; the mean error and the flicker
 (the root mean square of the second difference in time of the difference to the reference) in
 8-bit levels over the whole frame; the frame's time with the GPU synchronised, the median;
-`production` without the reuse first, then with it (`whole`); 2026-12-22, an RTX 5080:
+`production` without the reuse first, then with it (`whole`); 2026-12-23, an RTX 5080, against
+references whose clouds' march is converged as well:
 
 | view | px a frame | error | flicker | time |
 |---|---|---|---|---|
-| 73.7° lens, limb in view, day, 30 frames a second | 0.6 | 0.41 / 0.21 | 0.71 / 0.52 | 46 / 17 ms |
-| the same, 0.1 s a frame | 1.8 | 0.41 / 0.31 | 1.64 / 0.80 | 46 / 17 ms |
-| the same, 0.25 s a frame | 4.8 | 0.40 / 0.53 | 2.11 / 1.65 | 46 / 17 ms |
-| the same, the terminator | 0.6 | 0.45 / 0.26 | 1.42 / 0.66 | 75 / 21 ms |
-| the same, night | 0.6 | 4.57 / 4.55 | 2.06 / 2.03 | 48 / 18 ms |
-| 40° lens, the twilight limb | 0.3 | 0.06 / 0.05 | 0.28 / 0.22 | 33 / 16 ms |
-| 40° lens, 15° down, turning about a target | 6.5 | 0.22 / 0.14 | 1.85 / 0.92 | 21 / 12 ms |
-| the same, 30° down | 6.5 | 0.36 / 0.28 | 1.94 / 1.04 | 49 / 21 ms |
-| the same, 50° down (no limb) | 5.7 | 0.15 / 0.19 | 0.52 / 0.55 | 46 / 18 ms |
-| `examples/orbit_target_video.py`'s shot, 1280 x 720 | 0.4 | 0.58 / 0.28 | 0.86 / 0.60 | 25 / 11 ms |
+| 73.7° lens, limb in view, day, 30 frames a second | 0.6 | 0.41 / 0.25 | 0.70 / 0.53 | 33 / 13 ms |
+| the same, 0.1 s a frame | 1.8 | 0.41 / 0.33 | 1.60 / 0.85 | 33 / 14 ms |
+| the same, 0.25 s a frame | 4.8 | 0.41 / 0.55 | 2.09 / 1.73 | 33 / 13 ms |
+| the same, the terminator | 0.6 | 0.49 / 0.34 | 1.42 / 0.68 | 50 / 15 ms |
+| the same, night | 0.6 | 4.58 / 4.55 | 2.05 / 2.03 | 39 / 14 ms |
+| 40° lens, the twilight limb | 0.3 | 0.05 / 0.05 | 0.27 / 0.22 | 28 / 12 ms |
+| 40° lens, 15° down, turning about a target | 6.5 | 0.22 / 0.15 | 1.88 / 0.98 | 20 / 10 ms |
+| the same, 30° down | 6.5 | 0.36 / 0.33 | 1.96 / 1.21 | 40 / 15 ms |
+| the same, 50° down (no limb) | 5.7 | 0.18 / 0.26 | 0.63 / 0.78 | 26 / 10 ms |
+| `examples/orbit_target_video.py`'s shot, 1280 x 720 | 0.4 | 0.58 / 0.30 | 0.85 / 0.60 | 21 / 9 ms |
 
-Over 260 frames of the 30° and the 50° views the error was 0.30 and 0.21 (production's without
-the reuse 0.34 and 0.13) and the flicker 1.09 and 0.61 (1.87 and 0.49), level over the run (each
-third within 15 % of the mean), and no frame took over 26 ms, the new anchors' included.
+Over 260 frames of the 30° and the 50° views the error was 0.34 and 0.27 (production's without
+the reuse 0.34 and 0.17) and the flicker 1.20 and 0.78 (1.87 and 0.60), level over the run (each
+third within 20 % of the whole), and no frame took over 17 ms, the new anchors' included.
 
 Live, `--preset production` in MuJoCo with the tiles, 300 steps in advance (`--drop-raw`, the first
 3 left out, one run of each) at 1920 x 1080 with a camera of 40°: 57 frames a second against 44 with
@@ -402,8 +403,8 @@ each): 17-18 ms a frame against 27-28.
 
 **Where it gains less, or not at all.** The faster the view moves over the ground, the older the
 direction the samples were seen from: at 0.25 s a frame, and in a view that turns fast over ground
-without the limb (50° down, above), the error is over production's without the reuse, 0.53
-against 0.40 and 0.19 against 0.15 levels. With frames further apart in time keep
+without the limb (50° down, above), the error is over production's without the reuse, 0.55
+against 0.41 and 0.26 against 0.18 levels. With frames further apart in time keep
 `--server-reuse none`. Two cameras under one sequence's name (or alternated on one renderer) are a
 cut each frame: production's render serves them, the same images as without the reuse and no gain.
 Give each its own name ([Several cameras](#several-cameras)). A cut costs more than production's frame: with `whole`, the frame after it
