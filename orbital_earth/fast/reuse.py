@@ -1152,6 +1152,11 @@ class _Borrowed(Ring):
         self.w_taken_px = wp.from_torch(self.taken_px)
         self._ring_key = None
 
+    @staticmethod
+    def size(w, h):
+        """The bytes it takes, about."""
+        return 100 * w * h
+
     def __getattr__(self, name):
         if "host" not in self.__dict__:
             raise AttributeError(name)
@@ -1174,7 +1179,8 @@ class _Borrowed(Ring):
                           self.lw, self.w_height],
                   device=self.device, stream=self.stream)  # fmt: skip
         self.resolve(cam)
-        ages = [host.time - host.taken[r[0]][0] for r in host.ring]
+        # (its samples as old as they were in its own frame of this step, that `time` counts)
+        ages = [host.time - 1 - host.taken[r[0]][0] for r in host.ring]
         age = sum(ages) / max(len(ages), 1) if host.rate is not None else 0.0
         rate = self.no_rate if host.rate is None else host.rate[0].contiguous()
         wp.launch(_borrow, dim=self.n,
@@ -1616,6 +1622,8 @@ class WorldReuse:
                 continue
             b = self.lent.get(id(o.ring))
             if b is None or b.host is not o.ring:
+                if not r._fits(_Borrowed.size(w, h)):
+                    continue
                 b = _Borrowed(self.ring, o.ring)
             rings[id(o.ring)] = b
             out.append(b.look(cam, o.last))

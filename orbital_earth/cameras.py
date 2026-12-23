@@ -72,10 +72,6 @@ class CameraRenderer(EarthRenderer):
         else:
             self.holder.patch = patch
 
-    @property
-    def quality(self):
-        return self.base.quality
-
     # --- whose patch -----------------------------------------------------------------------------
 
     def _hold(self, holder):
@@ -85,9 +81,10 @@ class CameraRenderer(EarthRenderer):
         if self.holder is self:
             if self.tiled_pending is not None:
                 self._handed_over(self.tiled_pending[1].result())
+                self.tiled_pending = None
+            self._give_up_patch()
             for name in HELD:
                 self.__dict__.pop(name, None)
-            self._held = None
         self.holder = holder
         self._own, self._seen, self._auto_next = (None, None), [], None
         if self._fast is not None:
@@ -102,21 +99,37 @@ class CameraRenderer(EarthRenderer):
             return
         root = self.base
         holders = {id(v.holder): v.holder for v in root.cameras.values()}
+        if any(v.holder is self and v is not self for v in root.cameras.values()):
+            return  # (others draw this camera's: it keeps it)
         holders = [self.holder, *(h for h in (root, *holders.values()) if h is not self.holder)]
+        for h in holders:  # (one that holds it already, before any is assembled)
+            if h._covers(h.tiled_box, need):
+                return self._hold(h)
         for h in holders:
             others = [n for n in h._others(of=h) if n is not need] if h is not self else []
-            both = need
-            for other in others:
-                both = hull(both, other)
-            if h._covers(h.tiled_box, need) or h._covers(h._box_about(both), both):
-                if h is not self:
-                    mine = [v for v in root.cameras.values() if v.holder is self and v is not self]
-                    if mine:  # (others draw this camera's: it keeps it)
-                        continue
-                self._hold(h)
-                return
+            if self._joint(h, need, others):
+                return self._hold(h)
         if self.holder is not self and self._room(need):
             self._hold(self)
+
+    @staticmethod
+    def _joint(holder, need, others):
+        """Whether one box of `holder` can hold `need` and the `others`."""
+        for other in others:
+            need = hull(need, other)
+        return holder._covers(holder._box_about(need), need)
+
+    def _prefetch_box(self, need, later=()):
+        """The next patch ahead: that of all the cameras that draw this one's where it can hold
+        them too; else one of its own, this one drawn meanwhile."""
+        if self.holder is not self and not self._joint(self.holder, need, self._others()):
+            if not self._room(need):
+                return
+            held, box = self.patch, self.tiled_box
+            self.holder = self
+            self.__dict__.update(HELD)
+            self.patch, self.tiled_box = held, box
+        super()._prefetch_box(need, later)
 
     def _box_about(self, need):
         """The box around `need` in whole blocks: a camera's own patch no larger than it takes."""
@@ -125,7 +138,10 @@ class CameraRenderer(EarthRenderer):
         return super()._box_about(need, tight=True)
 
     def _room(self, need):
-        """Whether the GPU has the memory for another patch, of `need`, and its assembly."""
+        """Whether the GPU has the memory for another patch, of `need`, and its assembly (never
+        with a single one: `handover`)."""
+        if self._single():
+            return False
         if self.device.type != "cuda":
             return True
         some = [h for h in (self.base, *self.base.cameras.values())
@@ -139,17 +155,6 @@ class CameraRenderer(EarthRenderer):
         side = [(b - a) / self.tiled.block_deg + 2 for a, b in (box[:2], box[2:])]
         wanted = texel * side[0] * side[1] * self.tiled.block_px**2 * (1.0 + ASSEMBLY)
         return self._fits(wanted)
-
-    def _fits(self, wanted):
-        """Whether the GPU has `wanted` bytes left (within the renderer's `memory_limit`)."""
-        if self.device.type != "cuda":
-            return True
-        free = torch.cuda.mem_get_info(self.device)[0]
-        used = torch.cuda.memory_allocated(self.device)
-        free += torch.cuda.memory_reserved(self.device) - used
-        total = torch.cuda.get_device_properties(self.device).total_memory
-        limit = getattr(self.base, "memory_limit", None) or 1.0
-        return wanted < min(free, limit * total - used)
 
 
 def _tensors(x):

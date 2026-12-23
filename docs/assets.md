@@ -864,8 +864,10 @@ servicer's arms, a stereo pair, several sensors) is drawn by one server, or by o
                      out=f"{name}/{step}.png")
   ```
 
-  The exposure follows each sequence apart, as before. A sequence whose requests stop leaves its
-  camera to the next new one.
+  The exposure follows each sequence apart, as before. Sequences are a camera each while their
+  requests come in turn (8 cameras at most); a new sequence that follows another (clip after clip)
+  takes on its camera, so that clips one after another hold the memory of one. A camera not asked
+  for in 600 requests is let go.
 - *In a Python with PyTorch*, `renderer.for_camera(name)`: an `EarthRenderer` that shares the
   scene's globe, clouds and patches with `renderer` and keeps the rest to itself; the same one for
   the same name, `renderer.drop_camera(name)` to let go of it.
@@ -883,8 +885,9 @@ What is shared (`orbital_earth/cameras.py`):
 - *The patch.* One box is assembled for the ground of all the cameras it can hold, and it moves
   on for all of them. A camera that looks elsewhere (the exterior one towards the limb, the wrist's
   straight down) holds a patch of its own, no wider than its ground, where the GPU's memory has room
-  for it; without the room the patch goes from one to the other, assembled again at each change, as
-  it did in every step before.
+  for it (1 GiB is left free for whoever shares the GPU); without the room, or with `handover`
+  "single", the patch goes from one to the other, assembled again at each change, as it did in
+  every step before.
 - *The rays* (with the reuse). A camera first takes, from the samples the cameras before it drew for
   the same step, the ground it sees too, and traces its own only for the rest: its rays grow with
   the ground seen, not with the number of cameras. Cameras within 5 km of each other share

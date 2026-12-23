@@ -118,10 +118,11 @@ PROTOCOL = 2
 # compose (measured at 1080p under a full synthetic load, a target moving 3 px a step: the
 # step's median 29.4 ms at 0, 30.3 at 2, 33.5 at 8)
 HIDE_MARGIN = 2
-# a sequence is another camera of the scene (EarthRenderer.for_camera) while its requests come in
-# turn with the others': idle after IDLE_ROUNDS rounds of theirs its camera serves a new sequence,
-# and after IDLE_REQUESTS its memory is let go
-IDLE_ROUNDS = 8
+# a sequence is another camera of the scene (EarthRenderer.for_camera), CAMERAS_MAX at most, once
+# its requests come in turn with the others' (it is back within TURN_ROUNDS rounds of theirs);
+# idle for IDLE_REQUESTS of theirs, its memory is let go
+CAMERAS_MAX = 8
+TURN_ROUNDS = 8
 IDLE_REQUESTS = 600
 # "supersample_where": "grazing": the pixels supersampled, those whose ray meets the Earth at an
 # incidence whose cosine is under GRAZING_COS or passes it lower than GRAZING_MISS_M (m)
@@ -390,6 +391,8 @@ class Session:
         self.views = OrderedDict()  # sequence -> [its camera's renderer, its last request]
         self.asked = 0  # (the requests that drew the Earth)
         self.names = 0  # (the cameras made)
+        self.lost = OrderedDict()  # sequence whose camera another took -> its last request
+        self.drawn = renderer  # the camera of the last request
 
     # --- the channel ---------------------------------------------------------------------------
 
@@ -534,9 +537,9 @@ class Session:
         return True
 
     def view_of(self, req):
-        """The renderer that draws a request's Earth: the server's for the first sequence, and one
-        of its cameras (`EarthRenderer.for_camera`) for each other whose requests come in turn with
-        it: each keeps its own history, and they share the scene's patch and samples."""
+        """The renderer that draws a request's Earth: the server's, or one of its cameras
+        (`EarthRenderer.for_camera`) for each other sequence whose requests come in turn with the
+        others': each keeps its own history, and they share the scene's patch and samples."""
         r = self.renderer
         if getattr(r, "_fast", None) is None:
             return r
@@ -544,24 +547,37 @@ class Session:
         name = str(req.get("sequence", ""))
         mine = self.views.get(name)
         if mine is None:
-            for other, (_, last) in self.views.items():  # (the one longest idle first)
-                if self.asked - last > IDLE_ROUNDS * (1 + len(self.views)):
-                    view = self.views.pop(other)[0]
-                    break
-            else:
-                if any(v is r for v, _ in self.views.values()):
-                    self.names += 1
-                    view = r.for_camera(f"sequence {self.names}")
-                else:
-                    view = r
-            mine = self.views[name] = [view, self.asked]
+            mine = self.views[name] = [self._camera_for(name), self.asked]
         mine[1] = self.asked
         self.views.move_to_end(name)
-        first = next(iter(self.views))
-        view, last = self.views[first]
-        if self.asked - last > IDLE_REQUESTS and view is not r and r.drop_camera(view.name):
-            del self.views[first]
+        for other, (view, last) in list(self.views.items()):  # (the one longest idle first)
+            if self.asked - last <= IDLE_REQUESTS:
+                break
+            if view is not r and r.drop_camera(view.name):
+                del self.views[other]
+        self.drawn = mine[0]
         return mine[0]
+
+    def _camera_for(self, name):
+        """The camera of a sequence that has none: that of the one longest idle, as one clip
+        follows another, unless both are in turn (that one's Earth waits for its compose, or
+        `name` lost its own to another a few requests ago): then one more."""
+        if not self.views:
+            return self.renderer
+        other, (view, last) = next(iter(self.views.items()))
+        back = self.lost.pop(name, None)
+        turn = back is not None and self.asked - back <= TURN_ROUNDS * (1 + len(self.views))
+        waiting = any(kept[4] == other for kept in self.earths.values())
+        if (turn or waiting) and len(self.views) < CAMERAS_MAX:
+            if all(v is not self.renderer for v, _ in self.views.values()):
+                return self.renderer
+            self.names += 1
+            return self.renderer.for_camera(f"sequence {self.names}")
+        del self.views[other]
+        self.lost[other] = last
+        while len(self.lost) > 4 * CAMERAS_MAX:
+            self.lost.popitem(last=False)
+        return view
 
     # --- the requests --------------------------------------------------------------------------
 
@@ -572,9 +588,9 @@ class Session:
             raise ValueError(f"unknown reply {mode!r} for an environment (raw or none)")
         if mode == "none" and not req.get("out"):
             raise ValueError("an environment needs an 'out' or reply 'raw'")
-        env = self.renderer.environment(np.asarray(req["position_ecef"], np.float64), req["utc"],
-                                        axes=np.asarray(req["axes"], np.float64),
-                                        width=int(req.get("width", 512)))  # fmt: skip
+        env = self.drawn.environment(np.asarray(req["position_ecef"], np.float64), req["utc"],
+                                     axes=np.asarray(req["axes"], np.float64),
+                                     width=int(req.get("width", 512)))  # fmt: skip
         env = np.ascontiguousarray(env, np.float32)
         answer = {"out": req.get("out"), "k_rgb": self.k_default.tolist()}
         if req.get("out"):
@@ -730,7 +746,8 @@ class Session:
             earth, fill = self.render(camera, req), None
         marks.end()
         on_host = self.hidden_host.get(req.get("sequence", "")) if hidden is not None else None
-        self.earths[name] = (self.earth_key(req), earth, marks, (hidden, fill, merge, on_host))
+        self.earths[name] = (self.earth_key(req), earth, marks, (hidden, fill, merge, on_host),
+                             str(req.get("sequence", "")))  # fmt: skip
         while len(self.earths) > max(self.keep_earths, 2 * len(self.views)):
             self.earths.popitem(last=False)
         stages("render")
@@ -749,7 +766,7 @@ class Session:
         earth, reused, marks, (hidden, fill, merge) = None, False, None, (None, None, None)
         hidden_host = None
         if req.get("earth") is not None:  # rendered ahead for this very view
-            key, kept, marks, left_out = self.earths.pop(str(req["earth"]), (None,) * 4)
+            key, kept, marks, left_out, _ = self.earths.pop(str(req["earth"]), (None,) * 5)
             if key == self.earth_key(req):
                 earth, reused, (hidden, fill, merge, hidden_host) = kept, True, left_out
                 if stages.on:

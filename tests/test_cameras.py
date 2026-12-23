@@ -3,15 +3,19 @@ own camera draws the same frames as alone, to the bit, and so do cameras that se
 camera that sees the same ground takes the others' samples and traces a fraction of its rays, its
 error by production's still under it; the samples of the step before are never lent while the hour
 stands still; a fill holds while other cameras are drawn; the patch chosen, its box around all the
-cameras it serves; the server's sequences, a camera each."""
+cameras it serves, assembled once by a prefetch too; what a camera let go held goes back; the
+server's sequences, a camera each while they come in turn and one for all as they follow."""
 
 import types
+import weakref
+from datetime import timedelta
 
 import numpy as np
 import pytest
 import torch
 
 from orbital_earth import Camera, EarthRenderer
+from orbital_earth.frames import as_utc
 from test_reuse import HAS_WARP, WARP_DEVICES, WHEN, H, W, _cameras, _renderer, _sequence
 
 pytestmark = pytest.mark.skipif(not HAS_WARP, reason="needs warp-lang")
@@ -123,6 +127,46 @@ def test_a_camera_let_go_leaves_the_others_as_they_were(device):
             assert r.drop_camera("other") and not r.cameras and not r.drop_camera("other")
 
 
+@pytest.mark.parametrize("device", WARP_DEVICES)
+def test_borrowed_samples_follow_the_light_as_their_owners_do(device, monkeypatch):
+    """The hour moving 0.4 s a frame under a low Sun: what a camera takes from another at its very
+    place is what that one draws (its samples as old)."""
+    from orbital_earth.fast import reuse
+
+    masks = []
+    finish = reuse._View.finish
+
+    def kept(view):
+        finish(view)
+        masks.append(None if view.theirs is None else view.theirs.clone())
+
+    monkeypatch.setattr(reuse._View, "finish", kept)
+    r = _renderer("world", device=device)
+    other, off = r.for_camera("other"), []
+    for i, c in enumerate(_cameras(n=N)):
+        when = as_utc("2026-09-22T15:00:00Z") + timedelta(seconds=0.4 * i)
+        masks[:] = [None]  # (no view while production serves the first frames)
+        a = r.render(c, when, 2, as_tensor=True).clone()
+        b = other.render(c, when, 2, as_tensor=True)
+        if masks[-1] is not None:
+            taken = masks[-1].bool().view(H, W)
+            assert taken.float().mean() > 0.3
+            off.append(float((a - b).abs()[taken].mean() / a[taken].mean()))
+    assert len(off) > 20 and max(off[-10:]) < 1e-4, off
+
+
+@pytest.mark.parametrize("device", WARP_DEVICES)
+def test_a_camera_let_go_is_freed_and_the_quality_is_every_cameras(device):
+    r = _renderer("world", device=device)
+    r.for_camera("other").render(_cameras(n=1)[0], WHEN, 2, as_tensor=True)
+    r.quality = "exact"
+    assert r.for_camera("other").quality == "exact" == r.for_camera("other")._fast.quality
+    r.for_camera("other").quality = "realtime"
+    assert r.quality == "realtime" == r._fast.quality
+    held = weakref.ref(r.for_camera("other"))
+    assert r.drop_camera("other") and held() is None and not r.rings
+
+
 # --- the patch --------------------------------------------------------------------------------
 
 
@@ -162,6 +206,46 @@ def test_the_patch_is_shared_where_one_box_holds_all_the_cameras_ground():
     assert not r.drop_camera("b") and r.drop_camera("c") and r.drop_camera("b")
 
 
+def _tiles(monkeypatch, handover="prefetch"):
+    """_scene with patches of nothing, `made` their boxes; a camera is the need of its view."""
+    r = _scene([])
+    r.handover, r.made, r.patch_hooks = handover, [], []
+
+    def patch_for(*box, background=False):
+        r.made.append(box)
+        return types.SimpleNamespace(focus=None)
+
+    r.tiled.patch_for = lambda a, b, c, d, background=False: patch_for(a, b, c, d)
+    monkeypatch.setattr(EarthRenderer, "_tiled_need", lambda self, view, camera: camera)
+    monkeypatch.setattr(EarthRenderer, "view", lambda self, camera, *_, **__: {})
+    return r
+
+
+NEAR, FAR = (0.0, 18.0, 0.0, 30.0), (-40.0, -26.0, 10.0, 34.0)
+
+
+def test_a_prefetch_for_a_camera_that_looks_elsewhere_is_the_patch_it_draws(monkeypatch):
+    r = _tiles(monkeypatch)
+    r._tiled_patch(None, NEAR)
+    far = r.for_camera("far")
+    far.prefetch(FAR, WHEN)
+    assert r.tiled_pending is None and far.tiled_pending is not None and far.holder is far
+    far._tiled_patch(None, FAR)
+    r._tiled_patch(None, NEAR)
+    assert len(r.made) == 2 and far.tiled_pending is None
+    assert far._covers(far.tiled_box, FAR) and r._covers(r.tiled_box, NEAR)
+
+
+def test_a_single_patch_is_one_with_several_cameras_too(monkeypatch):
+    r = _tiles(monkeypatch, "single")
+    far = r.for_camera("far")
+    for _ in range(2):
+        r._tiled_patch(None, NEAR)
+        far._tiled_patch(None, FAR)
+        assert far.holder is r and far.patch is r.patch
+    assert len(r.made) == 4
+
+
 # --- the server -------------------------------------------------------------------------------
 
 
@@ -169,7 +253,7 @@ def test_the_patch_is_shared_where_one_box_holds_all_the_cameras_ground():
 def test_the_servers_sequences_are_a_camera_each(device):
     """Two sequences in turn, their Earths sent ahead together: the first's frames are its own
     alone, to the bit; the second's borrow; a sequence that ends leaves its camera to a new one."""
-    from orbital_earth.server import IDLE_ROUNDS, Session
+    from orbital_earth.server import TURN_ROUNDS, Session
 
     first = _cameras(n=24)
     looks = {"a": first, "b": [_beside(c) for c in first]}
@@ -203,7 +287,52 @@ def test_the_servers_sequences_are_a_camera_each(device):
     assert base is s.renderer and view.base is base and view.reuse.borrowed == len(first) - 15
     assert base.reuse.cuts == view.reuse.cuts == 0
     looks["c"] = looks["b"]
-    for i in range(IDLE_ROUNDS * 3 + 1):  # ("b" ends)
+    for i in range(TURN_ROUNDS * 3 + 1):  # ("b" ends)
         s.earth(request("a", i % len(first)))
     s.earth(request("c", 0))
     assert s.views["c"][0] is view and "b" not in s.views and len(base.cameras) == 1
+
+
+def _asked(names):
+    """A session's cameras for requests of these sequences: (the most at once, the last's)."""
+    from orbital_earth.server import Session
+
+    class Renderer:
+        device, camera_model = "cpu", types.SimpleNamespace(k=(1.0, 1.0, 1.0))
+        _fast = object()
+
+        def __init__(self):
+            self.cameras = {}
+
+        def for_camera(self, name):
+            return self.cameras.setdefault(name, types.SimpleNamespace(name=name))
+
+        def drop_camera(self, name):
+            return self.cameras.pop(name, None) is not None
+
+    session, most, got = Session(Renderer()), 0, []
+    for name in names:
+        got.append(session.view_of({"sequence": name}))
+        most = max(most, 1 + len(session.renderer.cameras))
+    return most, got, session
+
+
+@pytest.mark.parametrize("length", [1, 4, 8, 12, 60])
+def test_clips_that_follow_one_another_are_one_camera(length):
+    most, got, session = _asked([f"clip{i // length}" for i in range(1500)])
+    assert most == 1 and all(v is session.renderer for v in got)
+    assert len(session.views) == 1 and len(session.lost) <= 32
+
+
+def test_sequences_in_turn_are_a_camera_each_up_to_a_limit():
+    from orbital_earth.server import CAMERAS_MAX, IDLE_REQUESTS
+
+    for n in (2, 3, CAMERAS_MAX):
+        most, got, _ = _asked([f"{i % n}" for i in range(20 * n)])
+        assert most == n and len({id(v) for v in got[-n:]}) == n
+        assert all(a is b for a, b in zip(got[2 * n : -n], got[3 * n :], strict=True))
+    assert _asked([f"{i % 30}" for i in range(600)])[0] <= CAMERAS_MAX
+    # clips of three cameras under new names: the same three; once one is left, the others go
+    clips = [f"{k}/{i % 3}" for k in range(20) for i in range(60)]
+    most, _, session = _asked([*clips, *["last"] * (IDLE_REQUESTS + 5)])
+    assert most == 3 and len(session.views) <= 2 and len(session.renderer.cameras) <= 1

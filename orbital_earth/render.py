@@ -1,10 +1,12 @@
 """The renderer: the Earth seen by a camera at a UTC instant, and its composition."""
 
+import concurrent.futures
 import contextlib
 import functools
 import gc
 import math
 import time
+import types
 from datetime import timedelta
 from pathlib import Path
 
@@ -110,6 +112,7 @@ def _turned(p1, p2, k):
     return _axis_rotation(axis / norm, angle * k) @ p2 * (radius / r2)
 
 
+GPU_SPARE = 2**30  # bytes left free where a camera more takes memory (an engine shares the GPU)
 RECENT_ROUNDS = 2  # the needs of the cameras drawn in the last rounds count for the patch's box
 
 
@@ -203,6 +206,8 @@ class EarthRenderer:
     replaces their supersampling. `reanchor`: how its samples start afresh after a cut,
     "spread" (default: 2 of their 32 classes a frame, production's render meanwhile) or "whole"
     (the 32 in the frame that needs them)."""
+
+    cameras, drawn = types.MappingProxyType({}), 0  # (see _set_backend)
 
     def __init__(self, globe, patch=None, *, device=None, atmosphere=None, clouds=None,
                  camera_model=None, memory_fraction=None, shape="wgs84", vram_gb=None,
@@ -357,7 +362,9 @@ class EarthRenderer:
             if value != "exact":
                 raise ValueError('quality "realtime" needs the warp backend')
             return
-        self._fast.quality = value
+        root = self._root()
+        for r in (root, *root.cameras.values()):  # (the scene's: every camera's)
+            r._fast.quality = value
 
     @staticmethod
     def _covers(box, need):
@@ -474,13 +481,28 @@ class EarthRenderer:
         if view is None or any(v is not view and v.holder is view for v in root.cameras.values()):
             return False
         view._hold(root)
-        del root.cameras[name]
-        if root.reuse is not None:
-            root.reuse.lent = {}
-        for v in root.cameras.values():
+        del root.cameras[name], view
+        for v in (root, *root.cameras.values()):
             if v.reuse is not None:
                 v.reuse.lent = {}  # (their views of its samples)
+        if not root.cameras:
+            root.rings.clear()
+        gc.collect()  # (the camera, its backend and its reuse name each other)
+        if root.device.type == "cuda":
+            torch.cuda.empty_cache()
         return True
+
+    def _fits(self, wanted):
+        """Whether the GPU has `wanted` bytes left, and GPU_SPARE for whoever shares it (within
+        the renderer's `memory_limit`)."""
+        if self.device.type != "cuda":
+            return True
+        free = torch.cuda.mem_get_info(self.device)[0]
+        used = torch.cuda.memory_allocated(self.device)
+        free += torch.cuda.memory_reserved(self.device) - used
+        total = torch.cuda.get_device_properties(self.device).total_memory
+        limit = getattr(self, "memory_limit", None) or 1.0
+        return wanted < min(free - GPU_SPARE, limit * total - used)
 
     def _drawing(self, of=None):
         """The scene's cameras (`for_camera`) that draw this one's patch (or `of`'s), itself
@@ -558,6 +580,10 @@ class EarthRenderer:
             del pending
             if self.device.type == "cuda":
                 torch.cuda.empty_cache()
+        for v in (root, *root.cameras.values()):  # (not beside another camera's: their memory)
+            other = getattr(v, "tiled_pending", None)
+            if other is not None:
+                concurrent.futures.wait([other[1]])
         self.patch, self.tiled_box = self._assemble(box), box
         if self.device.type == "cuda":
             torch.cuda.synchronize(self.device)  # the assembly's temporaries back (~3.5 GB at
