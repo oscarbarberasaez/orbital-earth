@@ -979,7 +979,8 @@ class FastRenderer:
         return stream
 
     def _launch(self, geo, sun_light, moon_light, moon, out, n_out, n_rays, calls, sizes,
-                whole=None, moon_grid=None, kind="view", hidden=None, adaptive=False):  # fmt: skip
+                whole=None, moon_grid=None, kind="view", hidden=None, adaptive=False,
+                trace=True):  # fmt: skip
         """The kernels: whether the Moon's pass is drawn (`moon`; if `moon_grid` = (the
         camera's inverse intrinsics, columns, rows), where EarthRenderer.needs_moon would, on
         the device), the night lights' gate (per call of the reference, or over `whole` = (its
@@ -1034,8 +1035,9 @@ class FastRenderer:
         if adaptive:
             return self._adaptive(inputs, out, n_out, hidden, geo.width, geo.rows, stream, march)
         none = [self._list_stub, self._vec_stub, self._vec_stub]
-        self.launch(k.radiance, dim=n_out, inputs=[*inputs, pick, mode, 0, *none, flat],
-                    device=self.device, stream=stream)  # fmt: skip
+        if trace:
+            self.launch(k.radiance, dim=n_out, inputs=[*inputs, pick, mode, 0, *none, flat],
+                        device=self.device, stream=stream)  # fmt: skip
 
         def fill(need, dst=None, idx=None):
             self._march(march)
@@ -1214,11 +1216,12 @@ class FastRenderer:
     # --- the renderer's methods ----------------------------------------------------------------
 
     def render(self, camera, when, supersample=1, rows=None, chunk=None, sun=None, night=True,
-               as_tensor=False, scale=1.0, hidden=None):  # fmt: skip
+               as_tensor=False, scale=1.0, hidden=None, trace=True):  # fmt: skip
         """As EarthRenderer.render: the linear radiance (H, W, 3, float32) of the Earth seen by
         `camera` at `when` (the rows' range, `supersample` rays per pixel side, `scale` with
         the bicubic resampling; `chunk` sets the calls of the reference: with the "exact"
-        jitter, their draws; `hidden`: see render_behind)."""
+        jitter, their draws; `hidden`: see render_behind; without `trace`, the setup alone, for
+        the fill)."""
         from ..frames import as_utc
         from ..render import scaled_camera
 
@@ -1294,7 +1297,8 @@ class FastRenderer:
                     and rows is None)  # fmt: skip
         self._fill = self._launch(geo, sun_light, moon_light, moon, out,
                                   (last - first) * camera.width, n_sub * width, len(sizes), sizes,
-                                  whole, grid, hidden=hidden, adaptive=adaptive)  # fmt: skip
+                                  whole, grid, hidden=hidden, adaptive=adaptive,
+                                  trace=trace)  # fmt: skip
         return out if as_tensor else out.cpu().numpy()
 
     def render_behind(self, camera, when, hidden, supersample=1, scale=1.0, sun=None,

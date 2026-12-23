@@ -82,6 +82,165 @@ def test_cameras_that_see_the_same_ground_share_its_samples(device, monkeypatch)
 
 
 @pytest.mark.parametrize("device", WARP_DEVICES)
+def test_a_guest_has_no_samples_of_its_own_and_leaves_without_a_slow_frame(device, monkeypatch):
+    """A camera whose ground another sees keeps no ring; as it turns away it draws on from what
+    the other holds while its own is built, two classes a frame, and is as good as production's
+    all the way; back on the ground it left, a guest again."""
+    from orbital_earth.fast import reuse
+
+    classes, sample = [0], reuse._View.sample
+
+    def counted(view):
+        classes[0] += 1
+        sample(view)
+
+    monkeypatch.setattr(reuse._View, "sample", counted)
+    turns = [0.0] * 4 + [4.0 * i for i in range(12)] + [44.0] * 12 + [0.0] * 3
+    first = _cameras(n=len(turns))
+    second = [_beside(c, roll_deg=a) for c, a in zip(first, turns, strict=True)]
+    r, exact, production = (_renderer(k, "whole", device=device) for k in ("world", "none", "none"))
+    other, third = r.for_camera("other"), r.for_camera("third")
+    guest, error = [], []
+    for i, (a, b) in enumerate(zip(first, second, strict=True)):
+        r.render(a, WHEN, 2, as_tensor=True)
+        classes[0] = 0
+        image = other.render(b, WHEN, 2, as_tensor=True)
+        assert classes[0] <= reuse.SPREAD, (i, classes)
+        guest.append(other.reuse.guest)
+        assert guest[-1] == (other.reuse.ring is None)
+        third.render(_beside(a, -1.0), WHEN, 2, as_tensor=True)
+        assert third.reuse.guest and len(third.reuse.lent) == 1  # (one holds it all)
+        if i in (3, 14, 20, 27, 30):
+            ref = exact.render(b, WHEN, 8, as_tensor=True)
+            made = production.render(b, WHEN, 2, as_tensor=True)
+            error.append(float((image - ref).abs().mean() / (made - ref).abs().mean()))
+    assert guest[0] and guest[3] and not guest[26] and guest[-1], guest
+    assert max(error) < 1.0, error
+
+
+def _drawn(monkeypatch):
+    """draw(renderer, camera, when): how the frame was made, "guest", "ring" or "production", and
+    the classes rendered for it."""
+    from orbital_earth.fast import reuse
+
+    classes, sample = [0], reuse._View.sample
+
+    def counted(view):
+        classes[0] += 1
+        sample(view)
+
+    monkeypatch.setattr(reuse._View, "sample", counted)
+
+    def draw(r, camera, when=WHEN):
+        classes[0], before = 0, r.reuse.frames
+        r.render(camera, when, 2, as_tensor=True)
+        kind = "guest" if r.reuse.guest or r.reuse.ring is None else "ring"
+        return ("production" if r.reuse.frames == before else kind), classes[0]
+
+    return draw
+
+
+@pytest.mark.parametrize("device", WARP_DEVICES)
+@pytest.mark.parametrize("reanchor", ["spread", "whole"])
+def test_a_camera_drawn_more_often_than_its_host_keeps_its_own_samples(device, reanchor,
+                                                                       monkeypatch):  # fmt: skip
+    draw = _drawn(monkeypatch)
+    r = _renderer("world", reanchor, device=device)
+    other, made = r.for_camera("other"), []
+    for i, c in enumerate(_cameras(n=40)):
+        when = as_utc(WHEN) + timedelta(seconds=0.1 * i)
+        if i % 2 == 0:
+            draw(r, c, when)
+        made.append(draw(other, _beside(c), when))
+    assert set(made[16:]) == {("ring", 1)}, made
+
+
+@pytest.mark.parametrize("device", WARP_DEVICES)
+def test_a_guest_at_the_edge_of_what_its_host_can_hold_settles(device, monkeypatch):
+    """A longer lens that turns to and fro, its pixels on the host's about as fine as shared at
+    most: once it has left, it does so for good, with no slow frame."""
+    draw = _drawn(monkeypatch)
+    r = _renderer("world", "whole", device=device)
+    other, made = r.for_camera("other"), []
+    for i, c in enumerate(_cameras(n=48)):
+        draw(r, c)
+        a = np.radians(4.0 * np.sin(i * 2 * np.pi / 24))
+        turn = np.array([[np.cos(a), 0.0, np.sin(a)], [0.0, 1.0, 0.0],
+                         [-np.sin(a), 0.0, np.cos(a)]])  # fmt: skip
+        k = np.array([[1.335 * c.K[0][0], 0.0, 48.0], [0.0, 1.335 * c.K[1][1], 24.0],
+                      [0.0, 0.0, 1.0]])  # fmt: skip
+        made.append(draw(other, Camera(c.position, np.asarray(c.rotation) @ turn, k, 96, 48,
+                                       c.frame)))  # fmt: skip
+    assert made[0] == ("guest", 0) and max(n for _, n in made) == 2, made
+    assert set(made[-24:]) == {("ring", 1)}, made
+
+
+@pytest.mark.parametrize("device", WARP_DEVICES)
+def test_a_guest_is_left_by_its_host(device, monkeypatch):
+    """Its host let go: production's render for a frame, then a ring of its own."""
+    draw = _drawn(monkeypatch)
+    r = _renderer("world", "whole", device=device)
+    host, other, made = r.for_camera("host"), r.for_camera("other"), []
+    for i, c in enumerate(_cameras(n=8)):
+        if i < 4:
+            draw(host, c)
+        elif i == 4:
+            assert r.drop_camera("host")
+        made.append(draw(other, _beside(c)))
+    assert made == [("guest", 0)] * 4 + [("production", 0), ("ring", 32)] + [("ring", 1)] * 2
+
+
+@pytest.mark.parametrize("device", WARP_DEVICES)
+def test_a_guests_fill_is_the_frame_drawn_at_once(device):
+    hidden = torch.zeros((H, W), dtype=torch.bool, device=device)
+    hidden[10:70, 60:130] = True  # (across the limb)
+    need = hidden.clone()
+    need[:, 100:] = False
+    out = []
+    for parts in ([hidden], [need, hidden & ~need], None):
+        r = _renderer("world", "whole", device=device)
+        other = r.for_camera("other")
+        for c in _cameras(n=3):
+            r.render(c, WHEN, 2, as_tensor=True)
+            b = _beside(c, roll_deg=3.0)
+            if parts is None:
+                image = other.render(b, WHEN, 2, as_tensor=True)
+                continue
+            image, later = other.render_behind(b, WHEN, hidden, 2)
+            assert other.reuse.guest and not image[hidden].any()
+            assert all(later(p) for p in parts)
+        out.append(image)
+    assert torch.equal(out[0], out[2]) and torch.equal(out[1], out[2])
+
+
+@pytest.mark.parametrize("device", WARP_DEVICES)
+def test_a_guest_leaves_a_host_whose_target_hides_its_ground(device):
+    """What a vehicle hides from the host has no samples: too much of it, and the camera keeps
+    its own."""
+    r = _renderer("world", "whole", device=device)
+    other = r.for_camera("other")
+    hidden = torch.zeros((H, W), dtype=torch.bool, device=device)
+    hidden[50:] = True
+    guest = []
+    for c in _cameras(n=30):
+        r.render_behind(c, WHEN, hidden, 2)
+        other.render(_beside(c), WHEN, 2, as_tensor=True)
+        guest.append(other.reuse.guest)
+    assert guest[0] and guest[4] and not any(guest[22:]), guest
+
+
+@pytest.mark.parametrize("device", WARP_DEVICES)
+def test_a_guest_stays_one_through_a_cut_of_its_host(device):
+    r = _renderer("world", "whole", device=device)
+    other = r.for_camera("other")
+    for i, c in enumerate(_cameras(n=8, jump_at=4)):
+        r.render(c, WHEN, 2, as_tensor=True)
+        made = other.render(_beside(c), WHEN, 2, as_tensor=True)
+        assert made.isfinite().all() and other.reuse.guest and other.reuse.ring is None, i
+    assert r.reuse.cuts == 1 and other.reuse.borrowed == 7
+
+
+@pytest.mark.parametrize("device", WARP_DEVICES)
 @pytest.mark.parametrize("reanchor", ["spread", "whole"])
 def test_cameras_that_see_other_ground_draw_what_they_draw_alone(device, reanchor):
     first = _cameras(n=24)

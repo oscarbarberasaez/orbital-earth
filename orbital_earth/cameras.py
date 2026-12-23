@@ -10,7 +10,7 @@ one to the other, assembled again at each change, as it does without `for_camera
 
 With the reuse, a camera also takes from the samples the others drew for the same step the ground
 it sees too (`fast.reuse`): the rays traced grow with the ground seen, not with the number of
-cameras."""
+cameras. One whose ground the others see nearly whole keeps no samples: it is drawn from theirs."""
 
 import copy
 

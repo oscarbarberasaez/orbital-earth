@@ -900,6 +900,11 @@ What is shared (`orbital_earth/cameras.py`):
   the ground seen, not with the number of cameras. Cameras within 5 km of each other share
   where their pixels on the ground are alike (within a factor of ~1.35). The first camera of
   a step is the same to the bit as alone, and so is one that shares no ground.
+- *The history.* A camera whose ground the others see nearly whole (95 %) is their guest: it keeps
+  no samples of its own (~570 MiB less at 1920 x 1080 than a camera alone) and is drawn from
+  theirs, with 2 x 2 rays a pixel where they miss some. As it turns away from them its own history
+  is built two classes a frame, with no slow frame; if they go at once (let go, or a view that
+  jumps) it starts as after a cut.
 
 The ground's radiance is that of the first camera's point of view (a metre away from 400 km up).
 Draw first the camera that sees most. What a camera does not share is its edge: the limb, the halo
