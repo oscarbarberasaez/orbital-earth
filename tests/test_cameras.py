@@ -23,6 +23,15 @@ N = 44  # (the ring built in 16 frames, then renewed by most of its 32 classes)
 LAST = range(N - 6, N)
 
 
+@pytest.fixture(autouse=True)
+def samples_alone(monkeypatch):
+    """What the cameras share through their samples: none drawn from another's image, which would
+    come first (tests/test_turn.py)."""
+    from orbital_earth.fast.turn import Turns
+
+    monkeypatch.setattr(Turns, "serves", lambda self: False)
+
+
 def _beside(camera, metres=1.0, roll_deg=0.0, zoom=1.0):
     """The same camera moved along its rows, rolled, with another focal length."""
     r = np.radians(roll_deg)

@@ -16,6 +16,9 @@ All notable changes to orbital-earth. The format follows
     0.08 with `--reuse world`).
   - With the reuse, a camera takes from the others' samples the ground they see in the same step: the
     second of two cameras a metre apart takes 3.9 ms of the GPU, not 6.7.
+  - A camera that sees what another has drawn in the step has its image turned, with rays of its own
+    only where that has none: stereo pairs, sensors side by side, and in `iterate` cameras turned to
+    each other too.
   - One camera draws the same images as before, to the bit.
 - `EarthLightLoop(delay=)` and MuJoCo's `--environment-delay STEPS`: the steps from a map's
   request to its use, the same on every machine.

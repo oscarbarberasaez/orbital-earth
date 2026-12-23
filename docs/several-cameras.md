@@ -42,8 +42,8 @@ for `reply="none"` with an `out`, collects each step's answers after sending the
 Earths, and calls `server.flush()` at the end.
 
 `iterate` (developing, closed loops where the time matters more than the last detail) is the same
-loop without `reuse` and `reanchor` and with `supersample=1`: its cameras share the patch, not the
-rays.
+loop without `reuse` and `reanchor` and with `supersample=1`: its cameras share the patch and, where
+one sees what another has drawn, its image.
 
 In a Python with PyTorch, without a server, `renderer.for_camera(name)` is an `EarthRenderer` that
 shares the scene's globe, clouds and patches with `renderer` and keeps the rest to itself; the same
@@ -76,13 +76,17 @@ for utc, cameras in steps:
 5. **Send each frame with `compose_async` and collect at the end.** `compose` waits for the image
    before the engine starts the next camera.
 6. **First the camera that sees the most ground**, in the same order every step. The others take
-   from it. The first camera pays for its ground; one that sees the same is drawn from it.
+   from it. The first camera pays for its ground; one whose view lies in the first one's has its
+   image turned, with no rays of its own. Where the cameras are a little turned to each other and
+   the application lets you, give the first a view 5-10 % wider: what falls out of its border is
+   what the others still have to trace. Those that look the same way, the same `K` and size.
 7. **The same `utc` for all the cameras of a step.** An instant of its own for each camera leaves
    nothing to share (a rolling trigger of milliseconds: give them the step's instant if the
    application can take it).
 8. **Similar pixels on the ground, where you can choose.** Cameras within 5 km of each other share
    where their pixels on the ground are alike, within a factor of ~1.35. A wide view and a
-   telephoto of the same place share the patch, not the rays.
+   telephoto of the same place share the patch, not the rays. An image is turned for another camera
+   if its pixels are no more than 1.1 times larger, nor 1.35 times smaller.
 9. **Each camera at the size you use.** A wrist's camera that feeds a network at 640 x 360 is
    asked for at 640 x 360, not drawn larger and reduced.
 10. **`dt` is the time since that camera's last frame** (0 at its first). Its automatic exposure
@@ -111,10 +115,10 @@ for utc, cameras in steps:
 
 ## Memory
 
-At `tiled_px=7168` a patch is ~3 GB, two for a moment as it changes, and a camera that looks at other
-ground holds one of its own if the card has room. The reuse's samples are ~570 MiB for a camera of
-1920 x 1080 with `whole`, in proportion to its pixels, and nothing for a camera drawn from the
-others'. If the engine needs the card: first `tiled_px` 4096, then `reuse="none"`, then
+At `tiled_px=7168` a patch is ~3 GB, two for a moment as it changes, and a camera that looks at
+other ground holds one of its own if the card has room. The reuse's samples are ~570 MiB for a
+camera of 1920 x 1080 with `whole`, in proportion to its pixels, and nothing for a camera drawn from
+the others'. If the engine needs the card: first `tiled_px` 4096, then `reuse="none"`, then
 `handover="single"`.
 
 ## Is it working?
@@ -135,8 +139,25 @@ others'. If the engine needs the card: first `tiled_px` 4096, then `reuse="none"
 
 ## What is shared
 
-(`orbital_earth/cameras.py`, `orbital_earth/fast/reuse.py`)
+(`orbital_earth/cameras.py`, `orbital_earth/fast/turn.py`, `orbital_earth/fast/reuse.py`)
 
+- *The image*, where the background is nearly the same. Metres apart and hundreds of km up, what
+  arrives along a direction is the same light at both cameras: the second one's Earth is the first
+  one's, turned, with the step between them corrected for on the ground
+  (`orbital_earth/fast/turn.py`). What the first did not draw (its border, what its vehicle hides)
+  has the second one's own rays; from the next step on the first draws what its vehicle hides too.
+  - *Cameras that look the same way* (a stereo pair, sensors side by side): the image alone, with
+    any settings. Nothing is lost: the pixels fall on the other's.
+  - *Turned to each other, one ray a pixel* (`iterate`): the image alone, where it holds half of the
+    view or more. Its error is that of the camera's own rays.
+  - *Turned to each other, with the reuse*: a lookup between pixels would blur the finest detail, so
+    the ground comes from the samples they share (below) and the limb, the halo and the space
+    from the image.
+  - *Turned to each other, more rays a pixel without the reuse*: its own rays, as alone.
+  - It holds only between cameras of the same instant and settings, and as far apart as the clouds
+    stay in place within 0.1 pixels: from 420 km up and at 1920 px, some hundreds of metres with a
+    view 50° wide, ~100 m with one of 10° at the limb. Farther apart they share the samples.
+  - `renderer.turns.on = False` turns it off, to compare.
 - *The patch.* One box is assembled for the ground of all the cameras it can hold, and it moves
   on for all of them. A camera that looks elsewhere (the exterior one towards the limb, the wrist's
   straight down) holds a patch of its own, no wider than its ground, where the GPU's memory has room
@@ -148,13 +169,13 @@ others'. If the engine needs the card: first `tiled_px` 4096, then `reuse="none"
   the ground seen, not with the number of cameras. The first camera of a step is the same to the bit
   as alone, and so is one that shares no ground.
 - *The history.* A camera whose ground the others see nearly whole (95 %) is their guest: it keeps
-  no samples of its own and is drawn from theirs, with 2 x 2 rays a pixel where they miss some. As
-  it turns away from them its own history is built two classes a frame, with no slow frame; if they
-  go at once (let go, or a view that jumps) it starts as after a cut.
+  no samples of its own and is drawn from theirs, with the image turned, or 2 x 2 rays a pixel,
+  where they miss some. As it turns away from them its own history is built two classes a frame,
+  with no slow frame; if they go at once (let go, or a view that jumps) it starts as after a cut.
 
-What a camera does not share is its edge: the limb, the halo of space around it and what a vehicle
-uncovers, whose rays are its own. The ground's radiance is that of the first camera's point of view
-(a metre away from 400 km up).
+A camera that looks elsewhere does not share its edge: the limb, the halo of space around it and
+what a vehicle uncovers, whose rays are its own. The ground's radiance is that of the first camera's
+point of view (a metre away from 400 km up).
 
 ## Measured
 

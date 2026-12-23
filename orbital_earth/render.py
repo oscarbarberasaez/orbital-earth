@@ -303,6 +303,7 @@ class EarthRenderer:
         self._fast = None
         self.cameras, self.drawn = {}, 0  # (for_camera's; the views drawn, theirs included)
         self.rings = {}  # (the reuse's given up, by size, for the next camera that needs one)
+        self.turns = None  # (the step's images, for the cameras that see the same: fast.turn)
         self.round = (0, None, set())  # the reuse's step: (its number, its light, who drew)
         self._need = None  # (the box this view needed last, `drawn` then)
         self.patch_hooks = []  # called with each tiled patch assembled (in its thread)
@@ -314,9 +315,11 @@ class EarthRenderer:
             if reason is None:
                 try:
                     from .fast import FastRenderer
+                    from .fast.turn import Turns
 
                     self._fast = FastRenderer(self, jitter=jitter or "hash", quality=quality,
                                               realtime=realtime)  # fmt: skip
+                    self.turns = Turns(self)
                 except NotImplementedError as e:
                     reason = str(e)
             if reason is not None and backend == "warp":
@@ -481,6 +484,8 @@ class EarthRenderer:
         if view is None or any(v is not view and v.holder is view for v in root.cameras.values()):
             return False
         view._hold(root)
+        if getattr(root, "turns", None) is not None:
+            root.turns.drop()
         del root.cameras[name], view
         for v in (root, *root.cameras.values()):
             if v.reuse is not None:
@@ -894,7 +899,25 @@ class EarthRenderer:
         look then runs there too). `scale` (< 1): the rays at that fraction of the resolution
         (the same view, scale^2 of the rays and of the time), resampled to the camera's size
         (bicubic): the sources are no finer than ~500 m (the tiled product's texel), so a
-        1080p camera whose pixels see ~150 m keeps nearly all of them at 0.5."""
+        1080p camera whose pixels see ~150 m keeps nearly all of them at 0.5. With several cameras
+        (`for_camera`), one that sees what another drew for the same instant is drawn from that
+        image (fast.turn)."""
+        turns = getattr(self, "turns", None)
+        if turns is None or not turns.serves() or not (
+                as_tensor and rows is None and chunk is None and scale == 1.0 and sun is None):
+            return self._render(camera, when, supersample, rows, chunk, sun, night, as_tensor,
+                                scale)  # fmt: skip
+        turns.begin(self, when, night)
+        made = turns.take(self, camera, when, supersample, night)
+        if made is not None:
+            return made[0]
+        out = self._render(camera, when, supersample, night=night, as_tensor=True)
+        turns.keep(self, camera, when, supersample, out)
+        return out
+
+    def _render(self, camera, when, supersample=1, rows=None, chunk=None, sun=None,
+                night=True, as_tensor=False, scale=1.0):  # fmt: skip
+        """`render`, with this camera's own rays."""
         if (getattr(self, "reuse", None) is not None and as_tensor and rows is None
                 and scale == 1.0 and sun is None):  # fmt: skip
             made = self.reuse.frame(camera, when, chunk, night)
@@ -955,6 +978,26 @@ class EarthRenderer:
         False, having done nothing, once the renderer has rendered another view (render again
         then). The fill is None when nothing was left out (the warp backend at scale 1 leaves
         pixels out; the others render everything)."""
+        turns = getattr(self, "turns", None)
+        if turns is None or not turns.serves() or scale != 1.0 or sun is not None:
+            return self._render_behind(camera, when, hidden, supersample, scale, sun, night)
+        if hidden is not None and tuple(hidden.shape) != (camera.height, camera.width):
+            raise ValueError(f"hidden {tuple(hidden.shape)} is not the camera's "
+                             f"{(camera.height, camera.width)}")  # fmt: skip
+        turns.begin(self, when, night)
+        made = turns.take(self, camera, when, supersample, night, hidden)
+        if made is not None:
+            return made
+        if turns.lends(self):  # (what its vehicle hides, others see)
+            out, later = self._render(camera, when, supersample, night=night, as_tensor=True), None
+        else:
+            out, later = self._render_behind(camera, when, hidden, supersample, night=night)
+        turns.keep(self, camera, when, supersample, out, None if later is None else hidden)
+        return out, later
+
+    def _render_behind(self, camera, when, hidden, supersample=1, scale=1.0, sun=None,
+                       night=True):  # fmt: skip
+        """`render_behind`, with this camera's own rays."""
         if (getattr(self, "reuse", None) is not None and hidden is not None and scale == 1.0
                 and sun is None):  # fmt: skip
             if tuple(hidden.shape) != (camera.height, camera.width):
@@ -965,8 +1008,8 @@ class EarthRenderer:
                 return made
         if self._fast is not None:
             return self._fast.render_behind(camera, when, hidden, supersample, scale, sun, night)
-        return self.render(camera, when, supersample, sun=sun, night=night, as_tensor=True,
-                           scale=scale), None  # fmt: skip
+        return self._render(camera, when, supersample, sun=sun, night=night, as_tensor=True,
+                            scale=scale), None  # fmt: skip
 
     def _passes(self, camera, when, view, night, moon, sun_disc):
         """The lighting passes: (view, k_rgb, solar disc, lights, airglow) lit by the Sun with

@@ -1294,7 +1294,7 @@ class FastRenderer:
         self._views += 1
         # (a whole frame: the white it chooses by is the frame's)
         adaptive = (self._quality == "realtime" and self.options.adaptive and ss > 1
-                    and rows is None)  # fmt: skip
+                    and rows is None and trace)  # fmt: skip
         self._fill = self._launch(geo, sun_light, moon_light, moon, out,
                                   (last - first) * camera.width, n_sub * width, len(sizes), sizes,
                                   whole, grid, hidden=hidden, adaptive=adaptive,

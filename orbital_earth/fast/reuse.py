@@ -896,6 +896,24 @@ def _assemble_pixel(i: int, earth: wp.array(dtype=wp.int32), cov: wp.array(dtype
 
 
 @wp.kernel
+def _over(earth: wp.array(dtype=wp.int32), mu: wp.array(dtype=float), cov: wp.array(dtype=float),
+          res: wp.array(dtype=wp.vec3), image: wp.array(dtype=wp.vec3),
+          got: wp.array(dtype=wp.uint8)):  # fmt: skip
+    """The ground resolved (`res`) over other cameras' images turned (`image`, in place, the
+    pixels `got`): these alone in the space, the last ground (blended, as the limb's band) and
+    where the history holds less than TRAIL_COVERAGE."""
+    i = wp.tid()
+    if earth[i] == 0 or cov[i] < TRAIL_COVERAGE:
+        return
+    w = wp.clamp((mu[i] - LIMB_MU) * (1.0 / LIMB_BLEND), 0.0, 1.0)
+    if got[i] != wp.uint8(0):
+        image[i] = w * res[i] + (1.0 - w) * image[i]
+    elif w == 1.0:
+        image[i] = res[i]
+        got[i] = wp.uint8(1)
+
+
+@wp.kernel
 def _assemble_kernel(earth: wp.array(dtype=wp.int32), cov: wp.array(dtype=float),
                      res: wp.array(dtype=wp.vec3), width: int, lw: int, span: int,
                      out: wp.array(dtype=wp.vec3), edge: wp.array(dtype=wp.vec3),
@@ -1532,6 +1550,26 @@ class _View:
                              device=self.ring.device, stream=self.ring.stream)  # fmt: skip
 
 
+def settings(view):
+    """What the light of a camera's image depends on besides the camera and the instant, which each
+    camera may have of its own (cameras.py): only those alike share theirs."""
+    fast = view._fast
+    return (tuple(view.camera_model.k), id(view.globe), id(view.atmosphere), fast._quality,
+            fast.jitter_mode, fast.options)  # fmt: skip
+
+
+def _counted(*masks):
+    """How many pixels each has, on their way to the host: (counts, event)."""
+    count = torch.stack([m.sum() for m in masks])
+    if not count.is_cuda:
+        return count, None
+    kept = torch.empty(len(masks), dtype=count.dtype, pin_memory=True)
+    kept.copy_(count, non_blocking=True)
+    event = torch.cuda.Event()
+    event.record()
+    return kept, event
+
+
 class _Guest(_View):
     """A frame of a camera whose ground others see at the same step (`lent`: their _Borrowed,
     looked at): resolved from their samples, without a ring of its own; what they do not hold
@@ -1581,14 +1619,7 @@ class _Guest(_View):
     def missed(self):
         """How many pixels had to be drawn as a trail, and how many the ground has, on their way
         to the host: (counts, event)."""
-        count = torch.stack([self.trail_mask.sum(), self.earth.sum()])
-        if not count.is_cuda:
-            return count, None
-        kept = torch.empty(2, dtype=count.dtype, pin_memory=True)
-        kept.copy_(count, non_blocking=True)
-        event = torch.cuda.Event()
-        event.record()
-        return kept, event
+        return _counted(self.trail_mask, self.earth)
 
     def _edged(self):
         return self.edged
@@ -1801,9 +1832,10 @@ class WorldReuse:
         root = r._root()
         ground, found = None, []
         far = GUEST_FAR if self.guest else 1.0
+        mine = settings(r)
         for v in (root, *root.cameras.values()):
             o = getattr(v, "reuse", None)
-            if o is None or o is self or o.step is None or o.step != step:
+            if o is None or o is self or o.step is None or o.step != step or settings(v) != mine:
                 continue
             away = np.linalg.norm(np.asarray(o.last[0]) - np.asarray(cam[0]))
             if away > far * SHARE_M:
@@ -1843,6 +1875,7 @@ class WorldReuse:
         draws on from what they hold, with a ring built beside it, `_grow`, that serves it once
         whole."""
         w, h = camera.width, camera.height
+        turns = self.renderer._root().turns
         self.steady = self.steady + 1 if near and share >= GUEST_IN else 0
         if len(self.missed) >= GUEST_LAG:
             counts, event = self.missed.pop(0)
@@ -1881,6 +1914,27 @@ class WorldReuse:
                 if self.ring is not None:
                     self.ring.time += 1
                     self._leave()
+        behind = turns.behind(self.renderer, camera, cam, when, night) if stays else None
+        if behind is not None:  # (rays of its own only where neither has a pixel)
+            image, got, whole = behind
+            ring = lent[0]
+            for other in lent[1:]:
+                ring.mix((other.out, other.cov), torch.zeros_like(ring.taken_px))
+            ring.launch(_over, dim=ring.n,
+                        inputs=[ring.w_at_ok, ring.w_mu, ring.w_cov, ring.w_out,
+                                wp.from_torch(image.view(-1, 3), dtype=wp.vec3),
+                                wp.from_torch(got)],
+                        device=ring.device, stream=ring.stream)  # fmt: skip
+            self.last, self.force = cam, False
+            self.frames += 1
+            if whole:
+                return image, None
+            earth = ring.at_ok != 0
+            lacks = (got == 0) & earth
+            if hidden is not None:
+                lacks &= ~hidden.reshape(-1).bool()
+            self.missed.append(_counted(lacks, earth))
+            return turns.rest(self.renderer, camera, when, EDGE_SS, night, hidden, image, got)
         view = _Guest(self, camera, when, chunk, night, hidden, cam, lent)
         view.finish()
         view.views = self.renderer._fast._views
@@ -1913,6 +1967,26 @@ class WorldReuse:
             while self.build is not None:
                 self._grow(camera, when, chunk, night, hidden, cam)
         return False
+
+    def free(self):
+        """Whether the camera may be taken from another's image (turn.py): not while it has
+        samples of its own (or makes them), nor soon after it had (`_as_guest`)."""
+        if self.ring is not None or self.build is not None:
+            return False
+        return self.wait < GUEST_AWAY if self.guest else self.steady >= self.wait
+
+    def turned(self, camera, when, night):
+        """The frame was taken from another camera's image (turn.py): a guest's, without its
+        samples being looked at."""
+        self._round(when, night)
+        self._size_check(camera)
+        self._light(when, night)
+        self.anchor = self.step = None
+        self.guest, self.hard, self.force, self.wait = True, False, False, 0
+        self.cut_before, self.cut, self.missed, self.lent = self.cut, False, [], {}
+        self.last = camera_of(camera, self.stretch, when)
+        self.steady += 1
+        self.frames += 1
 
     def frame(self, camera, when, chunk=None, night=True, hidden=None):
         """The reuse's frame of `camera` at `when` (`hidden`: (H, W) of the pixels left out,

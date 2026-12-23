@@ -8,9 +8,11 @@ of all of them. A camera that looks elsewhere holds a patch of its own (`CameraR
 no larger than its need, where the GPU's memory has room for it (`_room`); else the patch goes from
 one to the other, assembled again at each change, as it does without `for_camera`.
 
-With the reuse, a camera also takes from the samples the others drew for the same step the ground
-it sees too (`fast.reuse`): the rays traced grow with the ground seen, not with the number of
-cameras. One whose ground the others see nearly whole keeps no samples: it is drawn from theirs."""
+A camera whose view lies in that of another already drawn in the step has its image turned, and no
+rays (`fast.turn`). With the reuse, a camera also takes from the samples the others drew for the
+same step the ground it sees too (`fast.reuse`): the rays traced grow with the ground seen, not with
+the number of cameras. One whose ground the others see nearly whole keeps no samples: it is drawn
+from theirs."""
 
 import copy
 
