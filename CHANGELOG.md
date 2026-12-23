@@ -44,6 +44,9 @@ All notable changes to orbital-earth. The format follows
     the queue, before it launches them.
   - An engine's pixels go up through three buffers in turn: a frame does not wait for the copy of
     the one before.
+- The reuse's geometry costs half on the GPU (the pixels' places on the lattice without a unit ray in
+  double precision, the grown masks in short passes): 0.5-0.9 ms a frame of `production` at 1080p,
+  the images the same but for the last digits (under 1e-3 of a pixel's radiance).
 - **`production`'s reuse of the Earth's rays is cheaper, and serves near the limb too**
   ([Reuse](docs/assets.md#reuse)): the images of `production` change.
   - One ray for two pixels a frame, over 32 frames (before: one a pixel over 16): as many samples

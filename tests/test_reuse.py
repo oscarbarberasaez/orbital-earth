@@ -933,3 +933,16 @@ def test_a_camera_given_in_eci_has_the_frames_of_the_same_camera_in_ecef(device)
     b = _sequence(_renderer("world", "whole", device=device), eci)
     worst = max(float((x.float() - y.float()).abs().max()) for x, y in zip(a, b, strict=True))
     assert worst <= 1e-3, worst
+
+
+@pytest.mark.parametrize("r", [2, 4, 12, 40])  # (a pass an axis; two for 25 = 5^2 and 81 = 9^2)
+def test_a_mask_grows_by_its_square(r):
+    from orbital_earth.fast.reuse import _dilate
+
+    g = torch.Generator().manual_seed(r)
+    mask = torch.rand((120, 170), generator=g) > 0.999
+    mask[0, 0] = mask[-1, -1] = True
+    grown = torch.zeros_like(mask)
+    for y, x in mask.nonzero().tolist():
+        grown[max(0, y - r) : y + r + 1, max(0, x - r) : x + r + 1] = True
+    assert torch.equal(_dilate(mask, r), grown)

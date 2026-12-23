@@ -74,6 +74,7 @@ ring holds 32 frames' samples, each at its lattice point: ~570 MiB at 1920 x 108
 """
 
 import functools
+import math
 
 import numpy as np
 import torch
@@ -238,9 +239,20 @@ def surface(cam, w, h):
 
 
 def _dilate(mask, r):
+    """The mask grown by r pixels in the square around each: a max filter of 2 r + 1 along each
+    axis, in two passes of k where 2 r + 1 = k^2 (k in a row, then k of them k apart): the same
+    pixels, at half the cost for r = 40."""
+    pool = torch.nn.functional.max_pool2d
     m = mask.float()[None, None]
-    m = torch.nn.functional.max_pool2d(m, (1, 2 * r + 1), 1, (0, r))
-    m = torch.nn.functional.max_pool2d(m, (2 * r + 1, 1), 1, (r, 0))
+    size = 2 * r + 1
+    k = math.isqrt(size)
+    if k * k == size and k > 3:
+        m = torch.nn.functional.pad(m, (r, r, r, r))
+        m = pool(pool(m, (1, k), 1), (1, k), 1, 0, (1, k))
+        m = pool(pool(m, (k, 1), 1), (k, 1), 1, 0, (k, 1))
+    else:
+        m = pool(m, (1, size), 1, (0, r))
+        m = pool(m, (size, 1), 1, (r, 0))
     return m[0, 0] > 0
 
 
@@ -250,12 +262,14 @@ Sample = wp.types.vector(3, wp.bfloat16)  # a lattice point's (NaN: none)
 
 
 @wp.kernel
-def _coords(o: wp.vec3d, mki: wp.mat33d, ao: wp.vec3d, aa: wp.mat33d, width: int,
-            rad: wp.float64, u: wp.array(dtype=wp.vec2d), ok: wp.array(dtype=wp.int32),
+def _coords(mki: wp.mat33d, q: wp.mat33d, p: wp.vec3d, down: wp.vec3d, c: wp.float64, rad: float,
+            width: int, u: wp.array(dtype=wp.vec2d), ok: wp.array(dtype=wp.int32),
             mu: wp.array(dtype=float)):  # fmt: skip
-    """Per pixel of a camera (origin `o`, rays mki (x, 1)): the anchor's image position u of
+    """Per pixel of a camera (origin o, rays d = mki (x, 1)): the anchor's image position u of
     the ground point its centre's ray meets, whether it meets the sphere (in front of the
-    anchor) and the cosine of the incidence there."""
+    anchor) and the cosine of the incidence there. The anchor (origin ao, aa into its image):
+    q = aa mki, p = aa (o - ao); down = mki^T o, c = o . o - rad^2. The ray is not made unit:
+    double precision's square roots and divisions are most of the kernel's cost."""
     i = wp.tid()
     row = i // width
     col = i - row * width
@@ -263,20 +277,21 @@ def _coords(o: wp.vec3d, mki: wp.mat33d, ao: wp.vec3d, aa: wp.mat33d, width: int
     zero = wp.float64(0.0)
     uv = wp.vec3d(wp.float64(col) + half, wp.float64(row) + half, wp.float64(1.0))
     d = mki @ uv
-    d = d / wp.length(d)
-    b = wp.dot(d, o)
-    disc = b * b - (wp.dot(o, o) - rad * rad)
+    a = wp.dot(d, d)
+    b = wp.dot(down, uv)
+    disc = b * b - a * c
     good = int(0)
     uu = wp.vec2d(zero, zero)
     m = float(0.0)
     if disc > zero:
-        t = -b - wp.sqrt(disc)
-        if t > zero:
-            x = o + t * d
-            m = float(-wp.dot(d, x) / wp.length(x))
-            v = aa @ (x - ao)
+        root = wp.sqrt(disc)
+        near = -b - root  # (the ground at o + near / a d)
+        if near > zero:
+            m = float(root) / (wp.sqrt(float(a)) * rad)
+            v = p * a + (q @ uv) * near  # (times a: the image position is the same)
             if v[2] > zero:
-                uu = wp.vec2d(v[0] / v[2], v[1] / v[2])
+                w = wp.float64(1.0) / v[2]
+                uu = wp.vec2d(v[0] * w, v[1] * w)
                 good = 1
     u[i] = uu
     ok[i] = good
@@ -796,10 +811,13 @@ class Ring:
 
         def launch(view, n, width, camera, u, ok, mu):
             o, m, k = camera
+            o, mki = np.asarray(o, np.float64), m @ np.linalg.inv(k)
+            aa = np.array(view[2], np.float64).reshape(3, 3)
             wp.launch(_coords, dim=n,
-                      inputs=[wp.vec3d(*np.asarray(o, np.float64)),
-                              wp.mat33d(*(m @ np.linalg.inv(k)).ravel()), view[0], view[2], width,
-                              wp.float64(EARTH_RADIUS), u, ok,
+                      inputs=[wp.mat33d(*mki.ravel()), wp.mat33d(*(aa @ mki).ravel()),
+                              wp.vec3d(*(aa @ (o - np.array(view[0], np.float64)))),
+                              wp.vec3d(*(mki.T @ o)),
+                              wp.float64(float(o @ o) - EARTH_RADIUS**2), RADIUS, width, u, ok,
                               mu],
                       device=self.device, stream=self.stream)  # fmt: skip
 
