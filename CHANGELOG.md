@@ -8,6 +8,15 @@ All notable changes to orbital-earth. The format follows
 
 ### Added
 
+- **Several cameras of one scene** in each step ([Several cameras](docs/assets.md#several-cameras)):
+  the server draws each `sequence` with a camera of its own, and in Python there is
+  `EarthRenderer.for_camera(name)`.
+  - They share the globe, the clouds and the tiled patches: three views of a grasp that look at two
+    places went from two patches assembled in every step (8.4 s) to two in 60 steps (0.18 s a step,
+    0.08 with `--reuse world`).
+  - With the reuse, a camera takes from the others' samples the ground they see in the same step: the
+    second of two cameras a metre apart takes 3.9 ms of the GPU, not 6.7.
+  - One camera draws the same images as before, to the bit.
 - `EarthLightLoop(delay=)` and MuJoCo's `--environment-delay STEPS`: the steps from a map's
   request to its use, the same on every machine.
 

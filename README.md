@@ -429,8 +429,9 @@ videos:
 [docs/assets.md, Choosing a preset](docs/assets.md#choosing-a-preset).
 
 [docs/assets.md](docs/assets.md) explains the steps and the closed loop, the stage, the
-cameras, the light's units and the earthshine per engine, how to bring in assets, the run
-contract for your own engine, composing in the loop or afterwards, and the pitfalls.
+cameras (one or [several of a scene](docs/assets.md#several-cameras) in each step), the light's
+units and the earthshine per engine, how to bring in assets, the run contract for your own
+engine, composing in the loop or afterwards, and the pitfalls.
 
 With a 5772 K light (`colorTemperature`), Isaac's channels match the default camera model to
 0.4 %.

@@ -1,0 +1,209 @@
+"""Several cameras of one scene drawn by one renderer (EarthRenderer.for_camera): the renderer's
+own camera draws the same frames as alone, to the bit, and so do cameras that see other ground; a
+camera that sees the same ground takes the others' samples and traces a fraction of its rays, its
+error by production's still under it; the samples of the step before are never lent while the hour
+stands still; a fill holds while other cameras are drawn; the patch chosen, its box around all the
+cameras it serves; the server's sequences, a camera each."""
+
+import types
+
+import numpy as np
+import pytest
+import torch
+
+from orbital_earth import Camera, EarthRenderer
+from test_reuse import HAS_WARP, WARP_DEVICES, WHEN, H, W, _cameras, _renderer, _sequence
+
+pytestmark = pytest.mark.skipif(not HAS_WARP, reason="needs warp-lang")
+N = 44  # (the ring built in 16 frames, then renewed by most of its 32 classes)
+LAST = range(N - 6, N)
+
+
+def _beside(camera, metres=1.0, roll_deg=0.0, zoom=1.0):
+    """The same camera moved along its rows, rolled, with another focal length."""
+    r = np.radians(roll_deg)
+    roll = np.array([[np.cos(r), -np.sin(r), 0.0], [np.sin(r), np.cos(r), 0.0], [0.0, 0.0, 1.0]])
+    rotation = np.asarray(camera.rotation)
+    k = np.array(camera.K, float)
+    k[[0, 1], [0, 1]] *= zoom
+    return Camera(np.asarray(camera.position) + metres * rotation[:, 0], rotation @ roll, k,
+                  camera.width, camera.height, camera.frame)  # fmt: skip
+
+
+def _in_turn(first, second, device, reanchor="spread"):
+    """Both courses drawn in turn by one renderer: their frames and the second's renderer."""
+    r = _renderer("world", reanchor, device=device)
+    other = r.for_camera("other")
+    assert r.for_camera("other") is other and other.for_camera("other") is other
+    out = [[], []]
+    for a, b in zip(first, second, strict=True):
+        out[0].append(r.render(a, WHEN, 2, as_tensor=True).clone())
+        out[1].append(other.render(b, WHEN, 2, as_tensor=True).clone())
+    return out, other
+
+
+@pytest.mark.parametrize("device", WARP_DEVICES)
+def test_cameras_that_see_the_same_ground_share_its_samples(device, monkeypatch):
+    from orbital_earth.fast import reuse
+
+    first = _cameras(n=N)
+    alone = _sequence(_renderer("world", device=device), first)
+    production, exact = _renderer(device=device), _renderer(device=device)
+    traced = []
+    finish = reuse._View.finish
+
+    def counted(view):
+        finish(view)
+        ground = view.earth & (view.ring.mu.view(view.earth.shape) >= 0.04)
+        if view.theirs is not None:
+            traced.append(1.0 - float((view.theirs & ground).sum() / ground.sum()))
+
+    monkeypatch.setattr(reuse._View, "finish", counted)
+    for look, most in (({}, 0.2), ({"roll_deg": 40.0}, 0.45), ({"zoom": 0.85}, 0.5)):
+        second = [_beside(c, **look) for c in first]
+        traced.clear()
+        (a, b), other = _in_turn(first, second, device)
+        assert all(torch.equal(x, y) for x, y in zip(a, alone, strict=True))
+        assert other.reuse.borrowed == N - 15  # (every frame both serve from their rings)
+        assert max(traced[-6:]) < most, traced
+        error = {"shared": [], "production": []}
+        for i in LAST:
+            ref = exact.render(second[i], WHEN, 8, as_tensor=True)
+            got = {"shared": b[i], "production": production.render(second[i], WHEN, 2,
+                                                                   as_tensor=True)}  # fmt: skip
+            for k, x in got.items():
+                error[k].append(float((x - ref).abs().mean() / ref.mean()))
+        shared, prod = (np.mean(error[k]) for k in ("shared", "production"))
+        assert shared < 0.75 * prod, (look, shared, prod)
+
+
+@pytest.mark.parametrize("device", WARP_DEVICES)
+@pytest.mark.parametrize("reanchor", ["spread", "whole"])
+def test_cameras_that_see_other_ground_draw_what_they_draw_alone(device, reanchor):
+    first = _cameras(n=24)
+    second = [_beside(c, roll_deg=180.0) for c in _cameras(n=24, jump_at=0, jump_deg=-90.0)]
+    alone = [_sequence(_renderer("world", reanchor, device=device), c) for c in (first, second)]
+    got, other = _in_turn(first, second, device, reanchor)
+    for mine, theirs in zip(alone, got, strict=True):
+        assert all(torch.equal(a, b) for a, b in zip(mine, theirs, strict=True))
+    assert other.reuse.borrowed == 0 and other.reuse.cuts == 0 and other.base.reuse.cuts == 0
+
+
+@pytest.mark.parametrize("device", WARP_DEVICES)
+def test_a_fill_holds_while_other_cameras_are_drawn(device):
+    """The pixels a target hid drawn after another camera's frame: as if drawn at once."""
+    cams = _cameras(n=20)
+    hidden = torch.zeros((H, W), dtype=torch.bool, device=device)
+    hidden[40:70, 80:120] = True
+
+    def run(between):
+        r = _renderer("world", device=device)
+        other = r.for_camera("other")
+        for c in cams[:-1]:
+            r.render(c, WHEN, 2, as_tensor=True)
+        image, later = r.render_behind(cams[-1], WHEN, hidden, 2)
+        if between:
+            other.render(_beside(cams[-1], roll_deg=90.0), WHEN, 2, as_tensor=True)
+        assert later(hidden.clone()) is True
+        return image
+
+    assert torch.equal(run(False), run(True))
+
+
+@pytest.mark.parametrize("device", WARP_DEVICES)
+def test_a_camera_let_go_leaves_the_others_as_they_were(device):
+    cams = _cameras(n=30)
+    alone = _sequence(_renderer("world", device=device), cams)
+    r = _renderer("world", device=device)
+    for i, c in enumerate(cams):
+        assert torch.equal(r.render(c, WHEN, 2, as_tensor=True), alone[i])
+        if i < 25:
+            r.for_camera("other").render(_beside(c), WHEN, 2, as_tensor=True)
+        elif i == 25:
+            assert r.drop_camera("other") and not r.cameras and not r.drop_camera("other")
+
+
+# --- the patch --------------------------------------------------------------------------------
+
+
+def _scene(events, memory=True):
+    """A renderer of tiles without its loading: 31.5 deg boxes in blocks of 4.5 deg."""
+    r = EarthRenderer.__new__(EarthRenderer)
+    r.tiled = types.SimpleNamespace(block_deg=4.5, rows=40, block_px=1024, margin_deg=0.0)
+    r.tiled_deg, r.device, r.handover = 31.5, torch.device("cpu"), None
+    r.patch = r.tiled_box = r.tiled_pending = r.tiled_worker = r._fast = r.reuse = None
+    r.cameras, r.drawn, r._need, r.rings, r.round = {}, 0, None, {}, (0, None, set())
+    r._seen, r._auto_next, r.focus_rad = [], None, None
+    return r
+
+
+def test_the_patch_is_shared_where_one_box_holds_all_the_cameras_ground():
+    r = _scene([])
+    a, b, c = (r.for_camera(k) for k in "abc")
+    wide, near, far = (0.0, 18.0, 0.0, 30.0), (6.0, 20.0, 3.0, 27.0), (-40.0, -26.0, 10.0, 34.0)
+
+    def drawn(view, need):  # (what _tiled_patch does before it assembles)
+        r.drawn += 1
+        view._need = (need, r.drawn)
+        view._choose_patch(need)
+        if not view._covers(view.tiled_box, need):
+            view.tiled_box = view._tiled_box_for(need)
+
+    for _ in range(3):
+        for view, need in ((r, wide), (a, near), (b, far), (c, far)):
+            drawn(view, need)
+            assert view._covers(view.tiled_box, need)
+    assert a.holder is r and b.holder is b and c.holder is b  # (two patches for four cameras)
+    boxes = r.tiled_box, b.tiled_box
+    for view, need in ((r, wide), (a, near), (b, far), (c, far)):
+        drawn(view, need)
+    assert (r.tiled_box, b.tiled_box) == boxes  # (none assembled again)
+    assert b.tiled_box[1] - b.tiled_box[0] < 31.5  # (a camera's own: no larger than it takes)
+    assert not r.drop_camera("b") and r.drop_camera("c") and r.drop_camera("b")
+
+
+# --- the server -------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("device", WARP_DEVICES)
+def test_the_servers_sequences_are_a_camera_each(device):
+    """Two sequences in turn, their Earths sent ahead together: the first's frames are its own
+    alone, to the bit; the second's borrow; a sequence that ends leaves its camera to a new one."""
+    from orbital_earth.server import IDLE_ROUNDS, Session
+
+    first = _cameras(n=24)
+    looks = {"a": first, "b": [_beside(c) for c in first]}
+
+    def request(name, i):
+        c = looks[name][i]
+        m = np.eye(4)
+        m[:3, :3] = np.asarray(c.rotation) @ np.diag([1.0, -1.0, -1.0])
+        m[:3, 3] = c.position
+        return {"camera": {"world_from_camera": m.tolist(), "K": np.asarray(c.K).tolist(),
+                           "width": W, "height": H, "world_to_ecef": np.eye(4).tolist()},
+                "utc": WHEN, "scale": 1.0, "supersample": 2, "sequence": name,
+                "dt": 0.1 if i else 0.0, "id": f"{name}{i}"}  # fmt: skip
+
+    def run(names):
+        s, out = Session(_renderer("world", device=device)), {k: [] for k in names}
+        for i in range(len(first)):
+            for k in names:
+                s.earth(request(k, i))
+            for k in names:
+                answer, rgb = s.compose({**request(k, i), "earth": f"{k}{i}", "bbox": [0, 0, 0, 0],
+                                         "reply": "raw"}, None)  # fmt: skip
+                assert answer["earth_reused"]
+                out[k].append(np.array(rgb))
+        return s, out
+
+    _, alone = run("a")
+    s, both = run("ab")
+    assert all(np.array_equal(x, y) for x, y in zip(alone["a"], both["a"], strict=True))
+    base, view = s.views["a"][0], s.views["b"][0]
+    assert base is s.renderer and view.base is base and view.reuse.borrowed == len(first) - 15
+    assert base.reuse.cuts == view.reuse.cuts == 0
+    looks["c"] = looks["b"]
+    for i in range(IDLE_ROUNDS * 3 + 1):  # ("b" ends)
+        s.earth(request("a", i % len(first)))
+    s.earth(request("c", 0))
+    assert s.views["c"][0] is view and "b" not in s.views and len(base.cameras) == 1

@@ -285,6 +285,12 @@ class FastRenderer:
         if hooks is not None:
             hooks.append(self._prepare)
 
+    def for_view(self, renderer):
+        """This backend for another view of its scene (a cameras.CameraRenderer)."""
+        from ..cameras import for_view
+
+        return for_view(self, renderer)
+
     @property
     def quality(self):
         """"exact" (the reference's estimator) or "realtime" (see the class)."""

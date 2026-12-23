@@ -115,6 +115,11 @@ PAD = 256  # the lattice tables' margin around the image (lattice points off the
 LAG_TILE = 32  # the lag's correction: the change of the samples averaged over tiles (px)
 LAG_STEP = 2  # of one row of samples in LAG_STEP
 LAG_KEEP = 0.8  # and over frames (the part of the last frames' rate kept)
+SHARE_M = 5e3  # a camera takes the samples of others (`_Borrowed`) this far from it at most (m)
+SHARE_DEFORM = 0.3  # whose lattice is as far from its pixels as this (see deformation)
+SHARE_MIN = 0.05  # and that see this much of the ground it sees
+SHARE_COVERAGE = 0.5  # a pixel is another's where its history covers this much
+SHARE_EDGE = 2  # and it lies this far inside its image (pixels of its lattice)
 SCALED = True  # the resolve's tent in this frame's pixels (False: in the anchor's)
 
 
@@ -228,6 +233,29 @@ def off_lattice(anchor, cam, w, h):
     p, front = _seen_from(anchor, cam[0], d, t)
     on = front & (np.abs(p[0] - w / 2) < w / 2 + PAD) & (np.abs(p[1] - h / 2) < h / 2 + PAD)
     return 1.0 - float(np.mean(on[hit]))
+
+
+def overlap(host, cam, w, h, wh, hh):
+    """(The fraction of the ground with mu >= LIMB_MU + LIMB_BLEND this camera sees that lies in
+    the image, wh x hh, of `host`; `deformation` of that ground's pixels on `host`'s)."""
+    k = cam[2].tobytes()
+    d, t, mu, hit = _to_sphere(cam, _axes(k, w, h, 32, 18))
+    g = hit & (mu >= LIMB_MU + LIMB_BLEND)
+    if not g.any():
+        return 0.0, 0.0
+    p, front = _seen_from(host, cam[0], d, t)
+    on = g & front & (p[0] > 0) & (p[0] < wh) & (p[1] > 0) & (p[1] < hh)
+    if not on.any():
+        return 0.0, 0.0
+
+    def at(dx, dy):
+        d, t, _, _ = _to_sphere(cam, _axes(k, w, h, 32, 18, dx, dy)[:, on])
+        return _seen_from(host, cam[0], d, t)[0]
+
+    (a, c), (b, d) = at(0.5, 0.0) - at(-0.5, 0.0), at(0.0, 0.5) - at(0.0, -0.5)
+    q, r = np.hypot(a + d, c - b) / 2, np.hypot(a - d, c + b) / 2
+    sv = np.maximum(np.stack([q + r, np.abs(q - r)]), 1e-9)
+    return float(on.sum() / g.sum()), float(np.percentile(np.abs(np.log(sv)).max(0), 95))
 
 
 def surface(cam, w, h):
@@ -391,6 +419,91 @@ def _lag_list(idx: wp.array(dtype=wp.int32), count: wp.array(dtype=wp.int32), wi
     if wp.tid() >= count[0]:
         return
     _lag_pixel(idx[wp.tid()], width, span, lw, tw, th, tile, age, rate, height, res)
+
+
+@wp.kernel
+def _borrow(at: wp.array(dtype=wp.vec2d), ok: wp.array(dtype=wp.int32), mu: wp.array(dtype=float),
+            cov: wp.array(dtype=float), hw: int, hh: int, edge: int, least_mu: float,
+            least: float, tile: float, tw: int, th: int, age: float, span: int,
+            rate: wp.array3d(dtype=float), heights: wp.array(dtype=float),
+            res: wp.array(dtype=wp.vec3), taken: wp.array(dtype=wp.uint8)):  # fmt: skip
+    """Per pixel, what another camera's ring gave it (`res`, `cov`): `taken`, whether that camera
+    draws its ground too, at `at` on its lattice image (hw x hh), its history whole enough: no ray
+    of this camera's then; the change its samples miss (_lag_pixel's, that camera's tiles)
+    added; no coverage where the ground is off its image (nothing of it is new)."""
+    i = wp.tid()
+    taken[i] = wp.uint8(0)
+    if ok[i] == 0:
+        cov[i] = 0.0
+        return
+    x = float(at[i][0])
+    y = float(at[i][1])
+    e = float(edge)
+    if x >= e and x < float(hw) - e and y >= e and y < float(hh) - e:
+        if cov[i] >= least and mu[i] >= least_mu:
+            taken[i] = wp.uint8(1)
+    if age <= 0.0 or cov[i] <= 0.0:
+        return
+    k = 0
+    cx = wp.clamp(int(x), 0, hw - 1)
+    cy = wp.clamp(int(y), 0, hh - 1)
+    if heights[cy * hw + cx] > 0.0:
+        k = 4
+    ty = y / tile - 0.5
+    tx = x * float(span) / tile - 0.5
+    y0 = int(wp.floor(ty))
+    x0 = int(wp.floor(tx))
+    total = wp.vec4(0.0, 0.0, 0.0, 0.0)
+    for oy in range(2):
+        qy = wp.clamp(y0 + oy, 0, th - 1)
+        wy = 1.0 - wp.abs(ty - float(y0 + oy))
+        for ox in range(2):
+            qx = wp.clamp(x0 + ox, 0, tw - 1)
+            w = wy * (1.0 - wp.abs(tx - float(x0 + ox)))
+            total = total + w * wp.vec4(rate[k, qy, qx], rate[k + 1, qy, qx], rate[k + 2, qy, qx],
+                                        rate[k + 3, qy, qx])  # fmt: skip
+    f = age / wp.max(total[3], 1.0e-3)
+    v = res[i]
+    res[i] = wp.vec3(wp.max(v[0] + f * total[0], 0.0), wp.max(v[1] + f * total[1], 0.0),
+                     wp.max(v[2] + f * total[2], 0.0))  # fmt: skip
+
+
+@wp.kernel
+def _borrow_heights(at: wp.array(dtype=wp.vec2d), ok: wp.array(dtype=wp.int32), hw: int, hh: int,
+                    heights: wp.array(dtype=float), width: int, span: int, lw: int,
+                    out: wp.array(dtype=float)):  # fmt: skip
+    """What another camera saw (`heights`, its lattice image's) at this one's lattice pixels."""
+    i = wp.tid()
+    row = i // lw
+    col = wp.min((i - row * lw) * span + span // 2, width - 1)
+    j = row * width + col
+    out[i] = 0.0
+    if ok[j] == 0:
+        return
+    x = int(wp.floor(float(at[j][0])))
+    y = int(wp.floor(float(at[j][1])))
+    if x >= 0 and x < hw and y >= 0 and y < hh:
+        out[i] = heights[y * hw + x]
+
+
+@wp.kernel
+def _mix(a: wp.array(dtype=wp.vec3), ca: wp.array(dtype=float), skip: wp.array(dtype=wp.uint8),
+         b: wp.array(dtype=wp.vec3), cb: wp.array(dtype=float), which: wp.array(dtype=wp.uint8),
+         listed: int):  # fmt: skip
+    """The pixels of `a`, with `b`'s mixed in by their coverages, in place (`skip`: those `a` has
+    nothing for; `listed`: only the pixels `which` marks): both sample the same ground."""
+    i = wp.tid()
+    if listed == 1 and which[i] == wp.uint8(0):
+        return
+    x = ca[i]
+    if skip[i] != wp.uint8(0):
+        x = 0.0
+    y = cb[i]
+    if y <= 0.0:
+        ca[i] = x
+        return
+    a[i] = (x * a[i] + y * b[i]) / (x + y)
+    ca[i] = x + y
 
 
 @wp.func
@@ -772,6 +885,12 @@ class Ring:
         self._ring_key = None
         self.set_anchor(anchor)
 
+    @staticmethod
+    def size(width, height):
+        """The bytes a ring takes on the device, its buffers a pixel included."""
+        table = (-(-width // SPAN) + 2 * (PAD // SPAN)) * (height + 2 * PAD)
+        return CLASSES * table * 6 + 160 * width * height
+
     def set_anchor(self, anchor):
         """A new anchor camera (origin, axes, intrinsics): the ring emptied."""
         self.views = [None, None]  # the anchors' geometry: their lattices' samples in the ring
@@ -784,11 +903,16 @@ class Ring:
         self.taken = {}  # slot -> (the frame its samples were taken in, their anchor)
         self.rate = None  # the samples' change a frame, by tiles (LAG_TILE)
 
-    def _place(self, anchor):
-        o, m, k = lattice_of(anchor)
+    @staticmethod
+    def _view_of(camera):
+        """A camera's lattice image: (its origin, its rays' axes, their inverse)."""
+        o, m, k = lattice_of(camera)
         mki = m @ np.linalg.inv(k)
-        self.views[self.now] = (wp.vec3d(*np.asarray(o, np.float64)), wp.mat33d(*mki.ravel()),
-                                wp.mat33d(*np.linalg.inv(mki).ravel()))  # fmt: skip
+        return (wp.vec3d(*np.asarray(o, np.float64)), wp.mat33d(*mki.ravel()),
+                wp.mat33d(*np.linalg.inv(mki).ravel()))  # fmt: skip
+
+    def _place(self, anchor):
+        self.views[self.now] = self._view_of(anchor)
         self.ao, self.amki, _ = self.views[self.now]
         self._key = None
 
@@ -808,25 +932,25 @@ class Ring:
         key = tuple(np.asarray(v).tobytes() for v in cam)
         if key == self._key:
             return
-
-        def launch(view, n, width, camera, u, ok, mu):
-            o, m, k = camera
-            o, mki = np.asarray(o, np.float64), m @ np.linalg.inv(k)
-            aa = np.array(view[2], np.float64).reshape(3, 3)
-            wp.launch(_coords, dim=n,
-                      inputs=[wp.mat33d(*mki.ravel()), wp.mat33d(*(aa @ mki).ravel()),
-                              wp.vec3d(*(aa @ (o - np.array(view[0], np.float64)))),
-                              wp.vec3d(*(mki.T @ o)),
-                              wp.float64(float(o @ o) - EARTH_RADIUS**2), RADIUS, width, u, ok,
-                              mu],
-                      device=self.device, stream=self.stream)  # fmt: skip
-
         for a in ((1 - self.now, self.now) if self.both() else (self.now,)):
-            launch(self.views[a], self.n, self.w, cam, self.w_us[a], self.w_oks[a], self.w_mu)
-        launch(self.views[self.now], self.ln, self.lw, lattice_of(cam), self.w_lu, self.w_lok,
-               self.w_lmu)  # fmt: skip
+            self._seen_on(self.views[a], self.n, self.w, cam, self.w_us[a], self.w_oks[a],
+                          self.w_mu)  # fmt: skip
+        self._seen_on(self.views[self.now], self.ln, self.lw, lattice_of(cam), self.w_lu,
+                      self.w_lok, self.w_lmu)  # fmt: skip
         self.ok = self.oks[self.now]
         self._key = key
+
+    def _seen_on(self, view, n, width, camera, u, ok, mu):
+        """_coords of the n pixels of `camera` on the image of `view` (`_view_of`'s)."""
+        o, m, k = camera
+        o, mki = np.asarray(o, np.float64), m @ np.linalg.inv(k)
+        aa = np.array(view[2], np.float64).reshape(3, 3)
+        wp.launch(_coords, dim=n,
+                  inputs=[wp.mat33d(*mki.ravel()), wp.mat33d(*(aa @ mki).ravel()),
+                          wp.vec3d(*(aa @ (o - np.array(view[0], np.float64)))),
+                          wp.vec3d(*(mki.T @ o)),
+                          wp.float64(float(o @ o) - EARTH_RADIUS**2), RADIUS, width, u, ok, mu],
+                  device=self.device, stream=self.stream)  # fmt: skip
 
     def push(self, frame, cam, c, mask=None):
         """A frame of class offset c (`mask`: (H, W) bool, the pixels it rendered; None: all)
@@ -911,6 +1035,14 @@ class Ring:
                           self.w_cells, self.w_owner, self.w_samples],
                   device=self.device, stream=self.stream)  # fmt: skip
 
+    def mix(self, other, skip, which=None):
+        """`other`'s pixels (res, cov) mixed into this ring's, by their coverages."""
+        wp.launch(_mix, dim=self.n,
+                  inputs=[self.w_out, self.w_cov, wp.from_torch(skip),
+                          wp.from_torch(other[0], dtype=wp.vec3), wp.from_torch(other[1]),
+                          wp.from_torch(skip if which is None else which), int(which is not None)],
+                  device=self.device, stream=self.stream)  # fmt: skip
+
     def _lattices(self):
         """The resolve's first inputs: the anchors' positions of the pixels (the one the ring's
         entries call 0 first) and whether both are in use."""
@@ -989,6 +1121,71 @@ class Ring:
                   device=self.device, stream=self.stream)  # fmt: skip
 
 
+class _Borrowed(Ring):
+    """The ring of another camera of the scene (`host`; cameras.CameraRenderer) resolved for the
+    pixels of this one (`own`'s size), for the same step: buffers of its own and the host's
+    samples (every attribute it has not is the host's as it is now)."""
+
+    def __init__(self, own, host):
+        self.host = host
+        self.w, self.h, self.n, self.lw, self.ln = own.w, own.h, own.n, own.lw, own.ln
+        n, dev = self.n, own.out.device
+        self.us = [torch.zeros((n, 2), dtype=torch.float64, device=dev) for _ in range(2)]
+        self.oks = [torch.zeros(n, dtype=torch.int32, device=dev) for _ in range(2)]
+        self.at = torch.zeros((n, 2), dtype=torch.float64, device=dev)  # on the host's image now
+        self.at_ok = torch.zeros(n, dtype=torch.int32, device=dev)
+        self.mu = torch.zeros(n, dtype=torch.float32, device=dev)
+        self.out = torch.zeros((n, 3), dtype=torch.float32, device=dev)
+        self.cov = torch.zeros(n, dtype=torch.float32, device=dev)
+        self.pars = [torch.zeros((n, 2), dtype=torch.float32, device=dev) for _ in range(2)]
+        self.back = torch.zeros(CLASSES, dtype=torch.float32, device=dev)
+        self.height = torch.zeros(self.ln, dtype=torch.float32, device=dev)
+        self.taken_px = torch.zeros(n, dtype=torch.uint8, device=dev)
+        self.no_rate = torch.zeros((8, 1, 1), dtype=torch.float32, device=dev)
+        self.w_us = [wp.from_torch(u, dtype=wp.vec2d) for u in self.us]
+        self.w_oks = [wp.from_torch(ok) for ok in self.oks]
+        self.w_at, self.w_at_ok = wp.from_torch(self.at, dtype=wp.vec2d), wp.from_torch(self.at_ok)
+        self.w_mu, self.w_cov = wp.from_torch(self.mu), wp.from_torch(self.cov)
+        self.w_out = wp.from_torch(self.out, dtype=wp.vec3)
+        self.w_pars = [wp.from_torch(p, dtype=wp.vec2) for p in self.pars]
+        self.w_back, self.w_height = wp.from_torch(self.back), wp.from_torch(self.height)
+        self.w_taken_px = wp.from_torch(self.taken_px)
+        self._ring_key = None
+
+    def __getattr__(self, name):
+        if "host" not in self.__dict__:
+            raise AttributeError(name)
+        return getattr(self.host, name)
+
+    def coords(self, cam):
+        for a in ((1 - self.now, self.now) if self.both() else (self.now,)):
+            self._seen_on(self.views[a], self.n, self.w, cam, self.w_us[a], self.w_oks[a],
+                          self.w_mu)  # fmt: skip
+
+    def look(self, cam, host_cam):
+        """What the host's ring holds of the ground `cam` sees, `host_cam` the host's camera now:
+        `out` and `cov`, the pixels `taken_px` it draws itself and the heights it saw."""
+        host = self.host
+        self._ring_key = None
+        self._seen_on(self._view_of(host_cam), self.n, self.w, cam, self.w_at, self.w_at_ok,
+                      self.w_mu)  # fmt: skip
+        wp.launch(_borrow_heights, dim=self.ln,
+                  inputs=[self.w_at, self.w_at_ok, host.lw, host.h, host.w_height, self.w, SPAN,
+                          self.lw, self.w_height],
+                  device=self.device, stream=self.stream)  # fmt: skip
+        self.resolve(cam)
+        ages = [host.time - host.taken[r[0]][0] for r in host.ring]
+        age = sum(ages) / max(len(ages), 1) if host.rate is not None else 0.0
+        rate = self.no_rate if host.rate is None else host.rate[0].contiguous()
+        wp.launch(_borrow, dim=self.n,
+                  inputs=[self.w_at, self.w_at_ok, self.w_mu, self.w_cov, host.lw, host.h,
+                          SHARE_EDGE, LIMB_MU + LIMB_BLEND, SHARE_COVERAGE, float(LAG_TILE),
+                          rate.shape[2], rate.shape[1], float(age), SPAN, wp.from_torch(rate),
+                          host.w_height, self.w_out, self.w_taken_px],
+                  device=self.device, stream=self.stream)  # fmt: skip
+        return self
+
+
 # --- a frame ----------------------------------------------------------------------------------
 
 
@@ -997,7 +1194,7 @@ class _View:
     resolved from the ring, the edge's own rays drawn, the image assembled (`image`); later(need)
     renders the pixels hidden then seen (EarthRenderer.render_behind's fill)."""
 
-    def __init__(self, reuse, camera, when, chunk, night, hidden, ring, cam):
+    def __init__(self, reuse, camera, when, chunk, night, hidden, ring, cam, lent=()):
         self.reuse, self.camera, self.when, self.chunk, self.night = (reuse, camera, when, chunk,
                                                                      night)  # fmt: skip
         self.fast = reuse.renderer._fast
@@ -1009,8 +1206,11 @@ class _View:
         self.low = Camera(camera.position, camera.rotation,
                           np.diag([1.0 / SPAN, 1.0, 1.0]) @ np.asarray(camera.K, np.float64),
                           ring.lw, h, camera.frame)  # fmt: skip
-        if hidden is not None:
-            self.lhid = ~self._narrow(self.vis)
+        self.lhid = None if hidden is None else ~self._narrow(self.vis)
+        self.lent = self.theirs = None
+        if lent:
+            self._take(lent)
+        if self.lhid is not None:
             self.hid_u8 = self.lhid.to(torch.uint8).contiguous()
         self.fill = None
         self.out = None
@@ -1019,6 +1219,22 @@ class _View:
         self.trail_mask = None
         self._halo_full = self._limb_full = self._rim_full = None
         self.halo_mask = self.limb_mask = self.rim_mask = self.limb_w = None
+
+    def _take(self, lent):
+        """The pixels other cameras draw for this step (`lent`: their _Borrowed, looked at): no
+        ray of this one's there."""
+        first = lent[0]
+        for other in lent[1:]:
+            skip = torch.zeros_like(first.taken_px)
+            first.mix((other.out, other.cov), skip)
+            seen = other.taken_px & ~first.taken_px
+            wide = self._narrow(seen.view(self.camera.height, self.camera.width).bool())
+            first.height.copy_(torch.where(wide.reshape(-1), other.height, first.height))
+            first.taken_px |= other.taken_px
+        self.lent = first
+        self.theirs = first.taken_px.view(self.camera.height, self.camera.width).bool()
+        self.ltheirs = ~self._narrow(~self.theirs)
+        self.lhid = self.ltheirs if self.lhid is None else self.lhid | self.ltheirs
 
     def _narrow(self, mask):
         """(H, W) bool -> the lattice camera's (H, lw): where any of its SPAN pixels is."""
@@ -1052,18 +1268,30 @@ class _View:
             finally:
                 self.fast.lattice = None
             self.fill = self.fast._fill
-        if self.vis is not None:  # (the heights the ring keeps under a vehicle: another frame's)
+        if self.lhid is not None:  # (the heights the ring keeps under a vehicle: another frame's)
             self.ring.height.masked_fill_(self.lhid.reshape(-1), 0.0)
+        if self.lent is not None:
+            torch.where(self.ltheirs.reshape(-1), self.lent.height, self.ring.height,
+                        out=self.ring.height)  # fmt: skip
         self.slot = self.ring.push(out, self.cam, cls,
-                                   mask=None if self.vis is None else ~self.lhid)
+                                   mask=None if self.lhid is None else ~self.lhid)
         self.cls, self.out = cls, out
 
     def finish(self):
         """After the frame's sample: the resolve, the edge's rays and the image."""
+        self.ring.coords(self.cam)
         self.earth = self.ring.ok.view(self.camera.height, self.camera.width).bool()
         self.geo = self.fill.geo
-        self.res, self.cov = self.ring.resolve(self.cam)
-        self.ring.lag(self.res)
+        if self.lent is None:
+            self.res, self.cov = self.ring.resolve(self.cam)
+            self.ring.lag(self.res)
+        else:  # (its own ring where no other camera draws the ground, with what theirs held)
+            ring = self.ring
+            self.res, self.cov = ring.out.view(ring.h, ring.w, 3), ring.cov.view(ring.h, ring.w)
+            mine = self.fast.compact(~self.theirs)
+            ring.resolve_list(self.cam, mine, self.res, self.cov)
+            ring.lag(self.res, mine)
+            ring.mix((self.lent.out, self.lent.cov), self.lent.taken_px)
         self._halo_full = ~self.earth & _dilate(self.earth, HALO_PX)
         mu = self.ring.mu.view(self.earth.shape)
         self._limb_full = self.earth & (mu < LIMB_MU + LIMB_BLEND)
@@ -1143,7 +1371,8 @@ class _View:
         if listed is not None and listed.numel() == 0:
             return True
         need = need.reshape(self.hidden.shape).to(self.hidden.device).bool() & self.hidden
-        lneed = self._narrow(need) & self.lhid  # (the lattice's pixels not rendered yet)
+        mine = need if self.theirs is None else need & ~self.theirs  # (theirs: resolved)
+        lneed = self._narrow(mine) & self.lhid  # (the lattice's pixels not rendered yet)
         l_idx = self.fast.compact(lneed)
         self.fill(lneed, idx=l_idx)
         self.ring.push_pixels(self.slot, self.out, l_idx, self.cam, self.cls)  # (the ground's)
@@ -1152,10 +1381,16 @@ class _View:
         self.vis = self.vis | need
         self.hidden = self.hidden & ~need
         # Re-resolve only `need` and its 2-pixel border (whose 2x2 tent could touch new samples)
-        patch = _dilate(need, 2) & self.vis
+        patch = _dilate(mine, 2) & self.vis
+        if self.theirs is not None:
+            patch &= ~self.theirs
         patch_idx = self.fast.compact(patch)
         self.ring.resolve_list(self.cam, patch_idx, self.res, self.cov)
         self.ring.lag(self.res, patch_idx)
+        if self.lent is not None:
+            self.ring.mix((self.lent.out, self.lent.cov), self.lent.taken_px,
+                          patch.to(torch.uint8).reshape(-1).contiguous())  # fmt: skip
+            patch_idx = self.fast.compact(patch | need)
         # Update masks and draw own rays only for newly uncovered / newly low-coverage pixels
         halo_n = self._halo_full & need
         limb_n = self._limb_full & need
@@ -1228,6 +1463,9 @@ class WorldReuse:
         self.spare = None  # "spread": the ring given up, built into next
         self.anchors = self.cuts = self.guarded = 0  # (counts, for tests and profiles)
         self.surface = None
+        self.step = None  # the scene's step served from the ring (_round), else None
+        self.lent = {}  # another camera's ring -> this one's view of it (_Borrowed)
+        self.borrowed = 0  # (a count, for tests and profiles: the frames others' rings helped)
         self.sun = None  # the last frame's Sun (ECEF) and night
         self.night = None
         self.cut = False  # this frame a cut (the view's move, the light's change)
@@ -1301,11 +1539,11 @@ class WorldReuse:
             if b is not None:
                 ring = b["ring"]
             else:
-                ring, self.spare = self.spare, None
-            if ring is None:
-                ring = Ring(w, h, cam, self.renderer.device)
-            else:
-                ring.set_anchor(cam)
+                ring = self._another(w, h, cam)
+            if ring is None:  # (no memory for this camera's: production's render serves it)
+                self.hard, self.last = True, cam
+                return True
+            ring.set_anchor(cam)
             b = self.build = {"ring": ring, "anchor": cam, "k": 0}
             self.hard = True
         if b is not None:
@@ -1321,7 +1559,7 @@ class WorldReuse:
                 b["k"] = self.k
                 self.k, self.anchor = keep
             if b["k"] >= CLASSES:  # the new ring whole: it serves
-                self.spare = self.ring
+                self._give_up(self.ring)
                 self.ring, self.anchor, self.k = b["ring"], b["anchor"], b["k"]
                 self.build, self.hard = None, False
                 self.anchors += 1
@@ -1332,10 +1570,65 @@ class WorldReuse:
             return True
         return False
 
+    def _another(self, w, h, cam):
+        """A ring to build: the one given up, by another of the scene's cameras too, or a new
+        one; None without the memory for it (a camera of `for_camera`: the renderer's own goes
+        ahead)."""
+        r = self.renderer
+        ring, self.spare = self.spare, None
+        ring = ring or r._root().rings.pop((w, h), None)
+        if ring is None and (r is r._root() or r._fits(Ring.size(w, h))):
+            ring = Ring(w, h, cam, r.device)
+        return ring
+
+    def _give_up(self, ring):
+        """A ring kept for the next one built: this camera's, or the scene's with several."""
+        root = self.renderer._root()
+        if ring is not None and root.cameras:
+            root.rings[ring.w, ring.h] = ring
+        else:
+            self.spare = ring
+
+    def _round(self, when, night):
+        """The scene's step this frame belongs to: a new one when the hour (or the night) changes
+        or a camera already drawn in it comes round again (the hour may stand still)."""
+        root = self.renderer._root()
+        n, light, seen = root.round
+        if light != (as_utc(when), bool(night)) or id(self) in seen:
+            n, seen = n + 1, set()
+        root.round = (n, (as_utc(when), bool(night)), seen | {id(self)})
+        return n
+
+    def _lent(self, cam, step, w, h):
+        """The other cameras' rings that hold the ground this one sees at the same step, looked at
+        for its pixels."""
+        r = self.renderer
+        root = r._root()
+        out, rings = [], {}
+        for v in (root, *root.cameras.values()):
+            o = getattr(v, "reuse", None)
+            if o is None or o is self or o.step is None or o.step != step:
+                continue
+            if np.linalg.norm(np.asarray(o.last[0]) - np.asarray(cam[0])) > SHARE_M:
+                continue
+            share, deform = overlap(o.last, cam, w, h, o.size[0], o.size[1])
+            if share < SHARE_MIN or deform > SHARE_DEFORM:
+                continue
+            b = self.lent.get(id(o.ring))
+            if b is None or b.host is not o.ring:
+                b = _Borrowed(self.ring, o.ring)
+            rings[id(o.ring)] = b
+            out.append(b.look(cam, o.last))
+        self.lent = rings  # (those not asked for let go)
+        self.borrowed += bool(out)
+        return out
+
     def frame(self, camera, when, chunk=None, night=True, hidden=None):
         """The reuse's frame of `camera` at `when` (`hidden`: (H, W) of the pixels left out,
         render_behind's): None where production's render serves it, else (image, later)."""
+        step = self._round(when, night)
         resized = self._size_check(camera)
+        self.step = None
         cam = camera_of(camera, self.stretch, when)
         w, h = camera.width, camera.height
         move = 0.0 if self.last is None else jump_px(self.last, cam, w, h)
@@ -1353,7 +1646,10 @@ class WorldReuse:
             fresh = self.last is None or self.force
             self.force = False
         if self.ring is None:
-            self.ring = Ring(w, h, cam, self.renderer.device)
+            self.ring = self._another(w, h, cam)
+            if self.ring is None:
+                self.last, self.force = cam, True
+                return None
         # (of the anchor that serves now: "spread" may just have taken another)
         self.deform = 0.0 if self.anchor is None else deformation(self.anchor, cam, w, h)
         self.off = 0.0 if self.anchor is None else off_lattice(self.anchor, cam, w, h)
@@ -1367,7 +1663,8 @@ class WorldReuse:
             self.anchor = cam
             self.anchors += 1
             self.deform_anchors += int(self.deform > REANCHOR_DEFORM)
-        view = _View(self, camera, when, chunk, night, hidden, self.ring, cam)
+        lent = () if fresh else self._lent(cam, step, w, h)
+        view = _View(self, camera, when, chunk, night, hidden, self.ring, cam, lent)
         if fresh:
             for _ in range(REANCHOR_WARM - 1):
                 view.sample()
@@ -1376,5 +1673,6 @@ class WorldReuse:
         self.ring.time += 1
         view.views = self.renderer._fast._views  # (later: none rendered since)
         self.last = cam
+        self.step = step
         self.frames += 1
         return view.image, (None if hidden is None else view.later)

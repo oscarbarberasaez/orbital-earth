@@ -18,7 +18,9 @@ Requests ("op"):
   engine's frame (its bytes after the request: linear RGBA of `shape` and `dtype`, float16 or
   float32, straight colour, in the engine's units k_rgb, raised by its gain), with the camera
   look and an automatic exposure that follows the sequence (sequence: a name, dt: s since its
-  last frame). Each frame is metered with `look.sequence_white` (`EarthRenderer.sequence_white`:
+  last frame; several cameras of one scene: a name each, their requests in turn, and they share
+  what they see of it: `EarthRenderer.for_camera`).
+  Each frame is metered with `look.sequence_white` (`EarthRenderer.sequence_white`:
   the ground's light, from the night's floor to the sunlit Earth's exposure and a band around
   it, the arc of the air lit beyond the limb kept unburnt through the twilight, the target
   counted by its share of the Earth seen), continuous through the terminator and one way
@@ -116,6 +118,11 @@ PROTOCOL = 2
 # compose (measured at 1080p under a full synthetic load, a target moving 3 px a step: the
 # step's median 29.4 ms at 0, 30.3 at 2, 33.5 at 8)
 HIDE_MARGIN = 2
+# a sequence is another camera of the scene (EarthRenderer.for_camera) while its requests come in
+# turn with the others': idle after IDLE_ROUNDS rounds of theirs its camera serves a new sequence,
+# and after IDLE_REQUESTS its memory is let go
+IDLE_ROUNDS = 8
+IDLE_REQUESTS = 600
 # "supersample_where": "grazing": the pixels supersampled, those whose ray meets the Earth at an
 # incidence whose cosine is under GRAZING_COS or passes it lower than GRAZING_MISS_M (m)
 GRAZING_COS = 0.3
@@ -380,6 +387,9 @@ class Session:
         self.rx = self.tx = None
         self.read_ms = 0.0  # the last request's bytes read (ms)
         self._pixels = None  # (the camera's size and K, its pixels' rays): _grazing's
+        self.views = OrderedDict()  # sequence -> [its camera's renderer, its last request]
+        self.asked = 0  # (the requests that drew the Earth)
+        self.names = 0  # (the cameras made)
 
     # --- the channel ---------------------------------------------------------------------------
 
@@ -523,6 +533,36 @@ class Session:
             self.reply({"error": repr(e)})
         return True
 
+    def view_of(self, req):
+        """The renderer that draws a request's Earth: the server's for the first sequence, and one
+        of its cameras (`EarthRenderer.for_camera`) for each other whose requests come in turn with
+        it: each keeps its own history, and they share the scene's patch and samples."""
+        r = self.renderer
+        if getattr(r, "_fast", None) is None:
+            return r
+        self.asked += 1
+        name = str(req.get("sequence", ""))
+        mine = self.views.get(name)
+        if mine is None:
+            for other, (_, last) in self.views.items():  # (the one longest idle first)
+                if self.asked - last > IDLE_ROUNDS * (1 + len(self.views)):
+                    view = self.views.pop(other)[0]
+                    break
+            else:
+                if any(v is r for v, _ in self.views.values()):
+                    self.names += 1
+                    view = r.for_camera(f"sequence {self.names}")
+                else:
+                    view = r
+            mine = self.views[name] = [view, self.asked]
+        mine[1] = self.asked
+        self.views.move_to_end(name)
+        first = next(iter(self.views))
+        view, last = self.views[first]
+        if self.asked - last > IDLE_REQUESTS and view is not r and r.drop_camera(view.name):
+            del self.views[first]
+        return mine[0]
+
     # --- the requests --------------------------------------------------------------------------
 
     def environment(self, req):
@@ -570,7 +610,7 @@ class Session:
         if self._where(req) != "all":
             one, _, merge = self._render_where(camera, req, None)
             return merge(one)
-        return self.renderer.render(camera, req["utc"], scale=float(req.get("scale", 1.0)),
+        return self.view_of(req).render(camera, req["utc"], scale=float(req.get("scale", 1.0)),
                                     supersample=int(req.get("supersample", 1)),
                                     as_tensor=True)  # fmt: skip
 
@@ -596,6 +636,7 @@ class Session:
         of the view is grazing."""
         import torch
 
+        r = self.view_of(req)
         fine_mask = self._grazing(camera)
         if fine_mask is None:  # (from above: the one ray everywhere)
 
@@ -603,20 +644,19 @@ class Session:
                 return image
 
             merge.mask = None
-            one = self.renderer.render(camera, req["utc"], supersample=1, as_tensor=True)
+            one = r.render(camera, req["utc"], supersample=1, as_tensor=True)
             return one, None, merge
         # the one ray where the rays to come are not (0 there), then those
-        one, _ = self.renderer.render_behind(camera, req["utc"], fine_mask, supersample=1)
+        one, _ = r.render_behind(camera, req["utc"], fine_mask, supersample=1)
         skip = ~fine_mask if hidden is None else ~fine_mask | hidden
         ss = int(req.get("supersample", 1))
-        fine, later = self.renderer.render_behind(camera, req["utc"], skip, supersample=ss)
+        fine, later = r.render_behind(camera, req["utc"], skip, supersample=ss)
         parts = {"fine": fine}
 
         def fill(need, listed=None):  # (its pixels listed: not all of them are drawn here)
             if later is None or later(need & fine_mask):
                 return True
-            parts["fine"], _ = self.renderer.render_behind(camera, req["utc"], ~fine_mask,
-                                                           supersample=ss)  # fmt: skip
+            parts["fine"], _ = r.render_behind(camera, req["utc"], ~fine_mask, supersample=ss)
             return True
 
         def merge(image):
@@ -684,14 +724,14 @@ class Session:
         if self._where(req) != "all":
             earth, fill, merge = self._render_where(camera, req, hidden)
         elif hidden is not None:
-            earth, fill = self.renderer.render_behind(
+            earth, fill = self.view_of(req).render_behind(
                 camera, req["utc"], hidden, supersample=int(req.get("supersample", 1)))
         else:
             earth, fill = self.render(camera, req), None
         marks.end()
         on_host = self.hidden_host.get(req.get("sequence", "")) if hidden is not None else None
         self.earths[name] = (self.earth_key(req), earth, marks, (hidden, fill, merge, on_host))
-        while len(self.earths) > self.keep_earths:
+        while len(self.earths) > max(self.keep_earths, 2 * len(self.views)):
             self.earths.popitem(last=False)
         stages("render")
         answer = {"id": name}
