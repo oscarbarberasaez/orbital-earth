@@ -161,10 +161,20 @@ uncovers, whose rays are its own. The ground's radiance is that of the first cam
 Through the server, a servicer's grasp at 1342 km in 60 steps 0.27 s apart: an exterior view 50° off
 the vertical (2560 x 1440, 2 x 2 rays) and the two wrists' cameras, 1 m apart, that look straight
 down (1280 x 720, 1 ray); the mean of the last 30 steps, the Earth alone, 2026-12-23, an RTX 5080,
-one run of each, the CPU shared with other work:
+one run of each. The first and the last with the CPU shared with other work, the second with it
+quiet. Each camera waits for the one before:
 
 | | ms a step |
 |---|---|
 | under one name | 8430 |
-| a `sequence` each | 137 |
-| the same with `reuse="world"`, `reanchor="whole"` | 59 |
+| a `sequence` each | 126 |
+| the same with `reuse="world"`, `reanchor="whole"` | 64 |
+
+And what not waiting gives: `examples/several_cameras.py` as it comes (one camera of
+1920 x 1080 and two of 1280 x 720, 2 x 2 rays, that reuse, a stand-in engine that takes 10 ms a
+frame) in 100 steps, the CPU quiet:
+
+| | ms a step | without the engine's 30 |
+|---|---|---|
+| `in-turn`: each camera waits for the one before | 67.6 | 37.6 |
+| `together`: the loop above | 44.5 | 14.5 |
