@@ -417,6 +417,16 @@ class EarthServer:
         return self._noted(message)
 
     def _collect(self, ticket):
+        self._read_to(ticket)
+        return self._done.pop(ticket)
+
+    def _read_out(self, ticket):
+        """Read the answers up to `ticket`'s, if it is still owed, each kept for whoever waits for
+        it: what its request had in the shared memory has been read by the server then."""
+        if ticket in self._pending:
+            self._read_to(ticket)
+
+    def _read_to(self, ticket):
         self._broken()  # (a send cut short: given up)
         while ticket not in self._done:
             if not self._pending:  # (nothing taken: the session serves on, unless given up)
@@ -435,7 +445,6 @@ class EarthServer:
             arrived = self._arrived.pop(t, None)
             if arrived is not None:
                 arrived(message)
-        return self._done.pop(ticket)
 
     def on_answer(self, ticket, fn):
         """Call `fn(answer)` (in this thread) as soon as the answer to `ticket` is read, while
@@ -538,7 +547,7 @@ class EarthServer:
         # Drain any in-flight tickets that still reference the old ring before replacing it
         for owner in list(self._shm_owners):
             if owner is not None:
-                self._collect(owner)
+                self._read_out(owner)
         self._shm_owners = [None] * _SHM_SLOTS
         slot_bytes = max(int(nbytes), _SHM_MIN_SLOT)
         # Align each slot to 64 bytes
@@ -620,7 +629,7 @@ class EarthServer:
                 self._shm_slot = (slot + 1) % _SHM_SLOTS
                 owner = self._shm_owners[slot]
                 if owner is not None:
-                    self._collect(owner)
+                    self._read_out(owner)
                     self._shm_owners[slot] = None
                 offset = slot * self._shm_slot_bytes
                 dst = np.frombuffer(self._shm.buf, dtype=np.float16, count=rgba.size,

@@ -858,72 +858,13 @@ The colour is *not* premultiplied by the alpha; pixels where the Earth shows hav
 
 A scene seen by several cameras in each step (an exterior view and the ones on the wrists of a
 servicer's arms, a stereo pair, several sensors) is drawn by one server, or by one
-`EarthRenderer`, that holds the scene once and a history for each camera:
-
-- *Through the server*, a `sequence` for each camera, their requests in turn:
-
-  ```python
-  asked = {name: server.earth(poses[name], K[name], w, h, stage, utc, scale=1.0, supersample=2,
-                              sequence=name) for name in cameras}
-  for name in cameras:  # (the engine's frames of the step)
-      server.compose(poses[name], K[name], w, h, stage, utc, rgba[name], k_rgb, scale=1.0,
-                     supersample=2, sequence=name, dt=dt, earth=asked[name],
-                     out=f"{name}/{step}.png")
-  ```
-
-  The exposure follows each sequence apart, as before. Sequences are a camera each while their
-  requests come in turn (8 cameras at most); a new sequence that follows another (clip after clip)
-  takes on its camera, so that clips one after another hold the memory of one. A camera not asked
-  for in 600 requests is let go.
-- *In a Python with PyTorch*, `renderer.for_camera(name)`: an `EarthRenderer` that shares the
-  scene's globe, clouds and patches with `renderer` and keeps the rest to itself; the same one for
-  the same name, `renderer.drop_camera(name)` to let go of it.
-
-  ```python
-  renderer = EarthRenderer(globe, tiles=tiles, backend="warp", quality="realtime",
-                           reuse="world", reanchor="whole")
-  for utc, cameras in steps:
-      for name, camera in cameras.items():
-          image = renderer.for_camera(name).render(camera, utc, supersample=2, as_tensor=True)
-  ```
-
-What is shared (`orbital_earth/cameras.py`):
-
-- *The patch.* One box is assembled for the ground of all the cameras it can hold, and it moves
-  on for all of them. A camera that looks elsewhere (the exterior one towards the limb, the wrist's
-  straight down) holds a patch of its own, no wider than its ground, where the GPU's memory has room
-  for it (1 GiB is left free for whoever shares the GPU); without the room, or with `handover`
-  "single", the patch goes from one to the other, assembled again at each change, as it did in
-  every step before.
-- *The rays* (with the reuse). A camera first takes, from the samples the cameras before it drew for
-  the same step, the ground it sees too, and traces its own only for the rest: its rays grow with
-  the ground seen, not with the number of cameras. Cameras within 5 km of each other share
-  where their pixels on the ground are alike (within a factor of ~1.35). The first camera of
-  a step is the same to the bit as alone, and so is one that shares no ground.
-- *The history.* A camera whose ground the others see nearly whole (95 %) is their guest: it keeps
-  no samples of its own (~570 MiB less at 1920 x 1080 than a camera alone) and is drawn from
-  theirs, with 2 x 2 rays a pixel where they miss some. As it turns away from them its own history
-  is built two classes a frame, with no slow frame; if they go at once (let go, or a view that
-  jumps) it starts as after a cut.
-
-The ground's radiance is that of the first camera's point of view (a metre away from 400 km up).
-Draw first the camera that sees most. What a camera does not share is its edge: the limb, the halo
-of space around it and what a vehicle uncovers, whose rays are its own.
-
-**Measured** through the server, a servicer's grasp at 1342 km in 60 steps 0.27 s apart: an exterior
-view 50° off the vertical (2560 x 1440, 2 x 2 rays) and the two wrists' cameras, 1 m apart, that look
-straight down (1280 x 720, 1 ray); the mean of the last 30 steps, 2026-12-23, an RTX 5080, the CPU
-shared with other work:
-
-| | ms a step | patches assembled |
-|---|---|---|
-| before, the three in turn | 8430 | 2 in every step |
-| a sequence each | 179 | 2 in the 60 steps |
-| the same with `--reuse world --reanchor whole` | 81 | 2 in the 60 steps |
-
-Without the reuse the exterior view's 2 x 2 rays are 151 ms of the 179. In a run of the same three
-with production's rays in all (1920 x 1080 the exterior), the GPU's work was 11.9 ms for the exterior
-view, 6.7 for a wrist's and 3.9 for the other wrist's, which sees the same ground.
+`EarthRenderer`, that holds the scene once and a history for each camera (its `sequence`, or
+`renderer.for_camera(name)`). They share the patch of the tiles and, with the reuse, the rays of the
+ground they see in common, so that a camera more costs a fraction of the first, if they are asked
+for in the right way: all the Earths of a step at once with `server.earth`, before the engine
+draws, and each frame composed as the engine has it. The loop to copy, its rules, how to tell that
+it works and what it is worth: [docs/several-cameras.md](several-cameras.md);
+`examples/several_cameras.py` runs it, without an engine.
 
 ## 5. Composing
 
