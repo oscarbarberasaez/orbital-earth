@@ -118,7 +118,7 @@ class TiledLayer:
             f = np.load(self.folder / "advection.npz")
             self.field = {k: f[k] for k in ("lat", "lon", "src_lat", "src_lon")}
         self.cache = OrderedDict()
-        self.cache_blocks = int(cache_blocks)
+        self.cache_blocks = self.room = int(cache_blocks)  # (room: at least the last patch's)
         self.veil_cache = OrderedDict()  # (row, col) -> the block's coarse veil sheet (host)
         self.veil_cache_blocks = 4096  # 64 kB each: the whole product's would fit
         self.lock = threading.Lock()
@@ -145,20 +145,22 @@ class TiledLayer:
         arrays = load_npz(path) if path.exists() else self._from_globe(row, col)
         with self.lock:
             self.cache[key] = arrays
-            while len(self.cache) > self.cache_blocks:
+            while len(self.cache) > self.room:
                 self.cache.popitem(last=False)
         return arrays
 
     def _blocks(self, keys, background):
-        """The blocks `keys`, read by the pool's threads. The cache holds at least them all, and
-        those it has are the last it gives up: the next patch, that shares over half of its
-        blocks with this one, reads only the others (with room for fewer, each new block pushed
-        out one that the same patch had still to ask for, and none was ever found)."""
+        """The blocks `keys`, read by the pool's threads. The cache holds them all until the next
+        patch, even past `cache_blocks`, and those it has are the last it gives up: the next
+        patch, that shares over half of its blocks with this one, reads only the others (with
+        room for fewer, a new block pushed out one that the same patch had still to ask for)."""
         with self.lock:
-            self.cache_blocks = max(self.cache_blocks, len(set(keys)))
+            self.room = max(self.cache_blocks, len(set(keys)))
             for key in keys:
                 if key in self.cache:
                     self.cache.move_to_end(key)
+            while len(self.cache) > self.room:
+                self.cache.popitem(last=False)
         return dict(zip(keys, self._readers(background).map(self._read, keys), strict=True))
 
     def _globe_maps(self):

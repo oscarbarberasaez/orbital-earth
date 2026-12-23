@@ -717,6 +717,8 @@ def test_a_patch_reads_again_only_the_blocks_its_neighbour_did_not_have(tmp_path
     own = np.asarray(take(0, 1, 1, 3, *how)["own"])
     assert sorted(read) == ["b000_003.npz", "b001_003.npz"] and len(layer.cache) == 6
     assert own.shape == (32, 48, 3) and own[0, 40, 0] == 40 + 10 * 3 + 5 - 5 * (40 % 16 >= 8)
+    take(0, 0, 0, 0, *how)  # and what a wide patch took goes back with a small one
+    assert len(layer.cache) == 2
 
 
 def test_tiled_clouds_move_by_whole_texels_unless_bilinear(tmp_path):

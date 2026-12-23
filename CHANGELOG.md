@@ -69,7 +69,8 @@ All notable changes to orbital-earth. The format follows
   - The resolve does not look at the lattice points that can weigh nothing: 1.9 → 1.5 ms a frame of
     ground alone at 1080p.
   - The cache of the tiled maps' blocks holds at least the patch being assembled and keeps the ones
-    its neighbour shares: the next patch reads 74 blocks from disk instead of 164.
+    its neighbour shares: the next patch reads 74 blocks from disk instead of 164, for ~0.5 GB more
+    of the host's memory (2 to 2.5 GB with `production`'s patch).
 - The reuse's geometry costs half on the GPU (the pixels' places on the lattice without a unit ray in
   double precision, the grown masks in short passes): 0.5-0.9 ms a frame of `production` at 1080p,
   the images the same but for the last digits (under 1e-3 of a pixel's radiance).

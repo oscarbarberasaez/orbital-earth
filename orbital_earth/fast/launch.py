@@ -33,7 +33,7 @@ class Launcher:
                 kept[1] = dim
             for i, v in enumerate(inputs):
                 note = notes[i]
-                if (note() is v) if type(note) is weakref.ref else (note == v):
+                if (v is not None and note() is v) if type(note) is weakref.ref else note == v:
                     continue
                 launch.set_param_at_index(i, v)
                 notes[i] = _note(v)
@@ -44,7 +44,7 @@ def _note(value):
     """What tells an argument from the next call's: a number itself; an array or a struct by its
     identity (a struct changed in place is read as it is at each launch, as wp.launch does);
     anything else (a vector, a matrix) is packed every time."""
-    if type(value) in (int, float):
+    if type(value) in (int, float) and value != 0:  # (0.0 == -0.0)
         return value
     if isinstance(value, wp.array) or hasattr(value, "_ctype"):
         return weakref.ref(value)
