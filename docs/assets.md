@@ -354,7 +354,8 @@ the pixels past that many rays, in a second pass), so that the server does not w
 queue to know how many there are.
 
 Production's render (2 × 2 rays in every pixel) serves a frame that cuts: its view moved more than
-8 pixels since the last, its light changed (the Sun moved more than 0.0021° in the Earth's frame
+8 pixels since the last (at 1920 x 1080 or less; in a larger image as many times more: 16 at 4K, the
+same move of the camera), its light changed (the Sun moved more than 0.0021° in the Earth's frame
 since the last frame, the hour about 0.5 s further, or the night side's emissions switched; the
 camera's exposure is applied after the Earth's radiance and needs no cut), or the image's size or
 its intrinsics did (another camera's, a zoom). After it the samples start afresh: with
@@ -408,6 +409,11 @@ cut each frame: production's render serves them, the same images as without the 
 Give each its own name ([Several cameras](#several-cameras)). A cut costs more than production's frame: with `whole`, the frame after it
 renders the 32 classes, ~240 ms at 1920 x 1080 in the 50° view; with `spread`, the 15 frames from
 it take production's rays and 2 classes, 64-99 ms (one of them 144).
+
+**Larger images.** At 3840 x 2160, the 40° lens turning about a target at 0.1 s a frame (13 and
+11 pixels a frame), against 6 × 6 rays a pixel, `production` without the reuse first, then with it:
+15° down, error 0.13 / 0.15, flicker 1.15 / 0.93, 57 / 26 ms; 50° down, 0.18 / 0.26, 0.68 / 0.78,
+73 / 28 ms; the terminator (slower), 0.32 / 0.34, 0.98 / 0.71, 158 / 41 ms (2026-12-23).
 
 **Memory.** The samples take ~570 MiB at 1920 x 1080: one ring with `whole`, production's, two
 with `spread`. Beside Isaac Sim, 1120 steps at 1080p with the tiles and the server's handover

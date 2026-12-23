@@ -47,7 +47,8 @@ lattice and the ring's own stay until they leave it, 32 frames later: the resolv
 lattices meanwhile (Ring.move_anchor), and no frame renders more than its own class.
 
 The ring starts afresh (its 32 classes rendered anew) after a cut and at the start. A cut: a move
-of more than 8 px a frame (on a 16 x 9 grid of the image's points on the sphere), or a change of
+of more than 8 px a frame (on a 16 x 9 grid of the image's points on the sphere; as many times
+more, as PAD, in an image over 1920 x 1080: 16 px at 4K), or a change of
 the light the ring's samples would keep (a fade of the old light over 32 frames): the Sun moved
 in the Earth's frame more than SUN_SPAN_DEG / 32 since the last frame (0.0021 deg: the hour 0.5 s
 further; a jump of the hour of 4 s at the terminator left the error under production's, 12 s did
@@ -96,7 +97,7 @@ for _r in range(4):
 OFFSETS = [((_k + _x + 0.5) / SPAN - 0.5, _y) for _x, _y in _PLACES for _k in range(SPAN)]
 
 REANCHOR_OFF = 0.01  # the ground off the lattice's tables that anchors again (see off_lattice)
-JUMP_PX = 8.0  # a move larger than this a frame: production's render, then a new anchor
+JUMP_PX = 8.0  # a move larger than this a frame: production's render, then a new anchor (_size_of)
 TRAIL_COVERAGE = 0.5  # uncovered ground with less history than this: its own rays
 HALO_PX = 40  # the space around the Earth drawn with its own rays
 LIMB_MU = 0.02  # the last ground: own rays below LIMB_MU, blended up to LIMB_MU + LIMB_BLEND
@@ -112,7 +113,7 @@ SURFACE_HYSTERESIS = 1.25
 SPREAD = 2  # "spread": the new lattice's classes rendered a frame
 INTMAX = 2147483647
 RADIUS = float(EARTH_RADIUS)  # (in the single precision kernels)
-PAD = 256  # the lattice tables' margin around the image (lattice points off the image)
+PAD = 256  # the lattice tables' margin around the image (lattice points off the image; _size_of)
 LAG_TILE = 32  # the lag's correction: the change of the samples averaged over tiles (px)
 LAG_STEP = 2  # of one row of samples in LAG_STEP
 LAG_KEEP = 0.8  # and over frames (the part of the last frames' rate kept)
@@ -121,6 +122,7 @@ SHARE_DEFORM = 0.3  # whose lattice is as far from its pixels as this (see defor
 SHARE_MIN = 0.05  # and that see this much of the ground it sees
 SHARE_COVERAGE = 0.5  # a pixel is another's where its history covers this much
 SHARE_EDGE = 2  # and it lies this far inside its image (pixels of its lattice)
+WIDTH = 1920  # the image's width of JUMP_PX and PAD
 SCALED = True  # the resolve's tent in this frame's pixels (False: in the anchor's)
 
 
@@ -247,6 +249,17 @@ def all_ground(cam, w, h):
     return bool((hit & (mu > LIMB_MU + LIMB_BLEND + 1e-4)).all())
 
 
+def _size_of(px, w, h):
+    """The pixels of an image w x h that see what `px` of WIDTH x 9/16 WIDTH see, no fewer than
+    `px`: a move of the view is as many times more pixels as the image has."""
+    return px * max(1.0, w / WIDTH, h / (WIDTH * 9 / 16))
+
+
+def _pad(w, h):
+    """PAD in an image w x h, in whole steps of the lattice."""
+    return SPAN * math.ceil(_size_of(PAD, w, h) / SPAN)
+
+
 def off_lattice(anchor, cam, w, h):
     """The fraction of the ground this camera sees (a 64 x 36 grid of its rays) that lies off the
     anchor's lattice: outside its image and PAD around it, or behind it. No sample of it is kept:
@@ -255,7 +268,8 @@ def off_lattice(anchor, cam, w, h):
     if not hit.any():
         return 0.0
     p, front = _seen_from(anchor, cam[0], d, t)
-    on = front & (np.abs(p[0] - w / 2) < w / 2 + PAD) & (np.abs(p[1] - h / 2) < h / 2 + PAD)
+    pad = _pad(w, h)
+    on = front & (np.abs(p[0] - w / 2) < w / 2 + pad) & (np.abs(p[1] - h / 2) < h / 2 + pad)
     return 1.0 - float(np.mean(on[hit]))
 
 
@@ -906,8 +920,9 @@ class Ring:
         self.n = width * height
         self.lw = -(-width // SPAN)  # the lattice camera's image: SPAN pixels wide each
         self.ln = self.lw * height
-        self.pad = wp.vec2i(PAD // SPAN, PAD)
-        self.tw, self.th = self.lw + 2 * (PAD // SPAN), height + 2 * PAD
+        pad = _pad(width, height)
+        self.pad = wp.vec2i(pad // SPAN, pad)
+        self.tw, self.th = self.lw + 2 * (pad // SPAN), height + 2 * pad
         dev = torch.device(device)
         if dev.type == "cuda" and dev.index is None:
             dev = torch.device("cuda", torch.cuda.current_device())
@@ -967,7 +982,8 @@ class Ring:
     @staticmethod
     def size(width, height):
         """The bytes a ring takes on the device, its buffers a pixel included."""
-        table = (-(-width // SPAN) + 2 * (PAD // SPAN)) * (height + 2 * PAD)
+        pad = _pad(width, height)
+        table = (-(-width // SPAN) + 2 * (pad // SPAN)) * (height + 2 * pad)
         return CLASSES * table * 6 + 170 * width * height
 
     def set_anchor(self, anchor):
@@ -1678,7 +1694,7 @@ class WorldReuse:
         w, h = camera.width, camera.height
         move = 0.0 if self.last is None else jump_px(self.last, cam, w, h)
         lit = self._light(when, night)
-        self.cut_before, self.cut = self.cut, move > JUMP_PX or lit or resized
+        self.cut_before, self.cut = self.cut, move > _size_of(JUMP_PX, w, h) or lit or resized
         if lit:
             self.lit_cuts += 1
         if self.reanchor == "spread":

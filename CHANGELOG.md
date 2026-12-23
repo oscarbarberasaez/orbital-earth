@@ -71,6 +71,10 @@ All notable changes to orbital-earth. The format follows
   - The cache of the tiled maps' blocks holds at least the patch being assembled and keeps the ones
     its neighbour shares: the next patch reads 74 blocks from disk instead of 164, for ~0.5 GB more
     of the host's memory (2 to 2.5 GB with `production`'s patch).
+- **`production`'s reuse serves in images over 1920 x 1080 as it does there**: the move of the view
+  that cuts it grows with the image. It was 8 pixels a frame in all of them, and at 4K a camera at
+  0.1 s a frame moved further: every frame was a cut, drawn whole. At 3840 x 2160: 73 → 28 ms a frame
+  50° down and 57 → 26 ms 15° down, for ~0.4 GB more of the GPU's memory. Those images change.
 - The reuse's geometry costs half on the GPU (the pixels' places on the lattice without a unit ray in
   double precision, the grown masks in short passes): 0.5-0.9 ms a frame of `production` at 1080p,
   the images the same but for the last digits (under 1e-3 of a pixel's radiance).

@@ -1083,3 +1083,28 @@ def test_the_column_left_out_weighs_nothing(r1):
         reach = np.abs(m[:, :1, :1] * dx + m[:, :1, 1:] * (oy - fy)).min((1, 2))
         assert (reach[said] >= r1 - 1e-6).all()
     assert said[:2].all() and 40 < said.sum() < 400
+
+
+@pytest.mark.skipif(not HAS_WARP, reason="needs warp-lang")
+def test_the_same_move_is_no_cut_in_a_larger_image():
+    # the move that cuts and the lattice's margin are the image's, not a number of pixels: the
+    # same camera at 4K moves twice the pixels of 1080p (each frame of a tenth of a second was a
+    # cut there, production's render whole). Up to 1920 x 1080 they are the constants
+    from orbital_earth.fast import reuse
+
+    def seen(w, h, step):
+        a, b = (reuse.camera_of(Camera.over(20.0, 10.0 + s, 420e3, 20.1, 13.0 + s, w, h, 40.0),
+                                1.00336) for s in (0.0, step))  # fmt: skip
+        return (reuse.jump_px(a, b, w, h) / reuse._size_of(reuse.JUMP_PX, w, h),
+                reuse.off_lattice(a, b, w, h))  # fmt: skip
+
+    for step in (0.005, 0.02, 0.5, 2.0):
+        move, off = seen(1920, 1080, step)
+        for w, h in ((2560, 1440), (3840, 2160)):
+            got = seen(w, h, step)
+            assert got[0] == pytest.approx(move, rel=0.02) and abs(got[1] - off) < 0.01
+    for w, h in ((192, 108), (1280, 720), (1920, 1080)):
+        assert reuse._size_of(reuse.JUMP_PX, w, h) == reuse.JUMP_PX
+        assert reuse._pad(w, h) == reuse.PAD
+    assert reuse._pad(3840, 2160) == 2 * reuse.PAD
+    assert reuse._pad(1080, 1920) % reuse.SPAN == 0 and reuse._pad(1080, 1920) > reuse.PAD
