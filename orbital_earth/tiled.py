@@ -149,6 +149,18 @@ class TiledLayer:
                 self.cache.popitem(last=False)
         return arrays
 
+    def _blocks(self, keys, background):
+        """The blocks `keys`, read by the pool's threads. The cache holds at least them all, and
+        those it has are the last it gives up: the next patch, that shares over half of its
+        blocks with this one, reads only the others (with room for fewer, each new block pushed
+        out one that the same patch had still to ask for, and none was ever found)."""
+        with self.lock:
+            self.cache_blocks = max(self.cache_blocks, len(set(keys)))
+            for key in keys:
+                if key in self.cache:
+                    self.cache.move_to_end(key)
+        return dict(zip(keys, self._readers(background).map(self._read, keys), strict=True))
+
     def _globe_maps(self):
         """The global layer's images and cloud maps (host memory, read once)."""
         with self.globe_lock:
@@ -193,8 +205,7 @@ class TiledLayer:
         """The maps of block rows r0..r1 and columns c0..c1 (inclusive, columns wrapping)
         joined into one image each."""
         keys = [(r, c % self.cols) for r in range(r0, r1 + 1) for c in range(c0, c1 + 1)]
-        pool = self._readers(background)
-        blocks = dict(zip(keys, pool.map(self._read, keys), strict=True))
+        blocks = self._blocks(keys, background)
         names = set.intersection(*(set(b) for b in blocks.values()))
         out = {}
         for name in names:
@@ -216,8 +227,7 @@ class TiledLayer:
         """The blocks of rows r0..r1 and columns c0..c1 (as `assemble`), read now, as a map
         whose maps are joined on `device` when asked for, one at a time (`_Joined`)."""
         keys = [(r, c % self.cols) for r in range(r0, r1 + 1) for c in range(c0, c1 + 1)]
-        pool = self._readers(background)
-        blocks = dict(zip(keys, pool.map(self._read, keys), strict=True))
+        blocks = self._blocks(keys, background)
         names = set.intersection(*(set(b) for b in blocks.values()))
         grid = [[blocks[(r, c % self.cols)] for c in range(c0, c1 + 1)] for r in range(r0, r1 + 1)]
         return _Joined(grid, names, self.block_px, device)
@@ -535,32 +545,29 @@ def needed_box(view, camera_k, width, height, globe_texel_m, max_deg, samples=48
             np.asarray(x, np.float64))  # fmt: skip
 
     k = host(camera_k)
-    # (columns apart: a frame waits for this, and sums over axis 1 of (N, 3) are slow)
-    def norm(x, y, z):
-        return np.sqrt(x * x + y * y + z * z)
-
     rays = _sample_rays(tuple(map(tuple, k)), int(width), int(height), int(samples))
-    rays = rays @ host(view["frame_from_optical"]).T
-    rays /= norm(*rays.T)[:, None]
+    axes = host(view["frame_from_optical"])
     origin = host(view["origin"]).reshape(3)
-    b = rays @ origin
+    # (`axes` is no rotation: it holds the stretch of the Earth's shape, unit rays do not stay so)
+    dx, dy, dz = axes @ rays.T
+    norm = np.sqrt(dx * dx + dy * dy + dz * dz)
+    # (a frame waits for this: the distances from the rays' components along the origin alone, and
+    # the points of the fine ones only)
+    b = (rays @ (origin @ axes)) / norm
     disc = b * b - (origin @ origin - EARTH_RADIUS**2)
-    d = -b - np.sqrt(np.maximum(disc, 0.0))
+    root = np.sqrt(np.maximum(disc, 0.0))
+    d = -b - root
     hit = (disc > 0) & (d > 0)
     if not hit.any():
         return None
-    p = origin + d[:, None] * rays
-    px, py, pz = p.T
-    r = norm(px, py, pz)
-    dx, dy, dz = rays.T
-    cosine = np.maximum(-(dx * (px / r) + dy * (py / r) + dz * (pz / r)), 0.05)
+    cosine = np.maximum(root / EARTH_RADIUS, 0.05)  # (of the incidence)
     footprint = d / float(k[0, 0]) / np.sqrt(cosine)  # m per pixel on the ground
-    fine = hit & (footprint < globe_texel_m)
-    if not fine.any():
+    fine = np.flatnonzero(hit & (footprint < globe_texel_m))
+    if not len(fine):
         return None
-    fixed = p[fine] @ host(view["turn"]).T
-    x, y, z = fixed.T
-    z = np.clip(z / norm(x, y, z), -1, 1)
+    turn = host(view["turn"])
+    x, y, z = (turn @ axes @ rays[fine].T) * (d / norm)[fine] + (turn @ origin)[:, None]
+    z = np.clip(z / EARTH_RADIUS, -1, 1)
     first = int(np.argmin(footprint[fine]))  # the finest point
     stretch = SHAPE["stretch"]
 

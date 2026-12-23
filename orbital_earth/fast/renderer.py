@@ -13,6 +13,7 @@ import numpy as np
 import torch
 
 from ..constants import EARTH_RADIUS
+from .launch import Launcher
 
 MOON_GRID = 64  # EarthRenderer.needs_moon's step (pixels)
 AIR_ENDS = 4  # the ends of the air tables' marches (kernels.air_read)
@@ -318,6 +319,7 @@ class FastRenderer:
         self._views = 0  # the views rendered (a fill is made before the next one)
         self.lattice = None  # see _geo
         self._streams = {}
+        self.launch = Launcher()
         self._no_limit = self._array(torch.full((1,), 2**31 - 1, dtype=torch.int32, device=dev))
         self._sub_buf = None  # scratch (M * n_sub, 3) for compacted sub-ray fill
         self._vec_stub = self._array(torch.zeros((AIR_PARTS * 4, 3), dtype=torch.float32,
@@ -728,8 +730,9 @@ class FastRenderer:
                 lt.glow1, lt.glow_h1, lt.glow_w1 = layers[1]
         return lt
 
-    def _lights_of(self, when, sun, night, moon, disc):
-        """The Sun's Light and the Moon's (EarthRenderer._passes)."""
+    def _lights_of(self, when, sun, night, moon, disc, position=None):
+        """The Sun's Light, the Moon's (EarthRenderer._passes; the Sun's own where it is not
+        needed) and whether all the ground seen from `position` is in daylight (_all_day)."""
         from ..frames import moon_position, moonlight, sun_direction
         from ..render import MOON_COLOUR, sun_k
 
@@ -739,14 +742,15 @@ class FastRenderer:
         sun_light = self._light(self._space(np.zeros(3), None, sun)[2], k_sun, disc,
                                 night)  # fmt: skip
         moon_light = sun_light
-        if moon:
+        day = position is not None and _all_day(position, sun_light.sun)
+        if moon and not day:
             direction, _ = moon_position(when)
             ratio = moonlight(when)
             k_moon = tuple(k * ratio * c for k, c in zip(k_sun, MOON_COLOUR,
                                                           strict=True))  # fmt: skip
             moon_light = self._light(self._space(np.zeros(3), None, direction)[2], k_moon, False,
                                      False)  # fmt: skip
-        return sun_light, moon_light
+        return sun_light, moon_light, day
 
     def _geo(self, position, rotation, k, mode):
         wp = self.wp
@@ -902,9 +906,9 @@ class FastRenderer:
                 nodes = AIR_ENDS * o.air_u * o.air_phi
                 table = self._table((slot, "air"), nodes * AIR_PARTS)
                 lt.tab = wp.from_torch(table, dtype=wp.vec3)
-                wp.launch(k.air_table, dim=nodes,
-                          inputs=[origin, lt, self.air, top_r, lt.tab],
-                          device=self.device, stream=stream)  # fmt: skip
+                self.launch(k.air_table, dim=nodes,
+                            inputs=[origin, lt, self.air, top_r, lt.tab],
+                            device=self.device, stream=stream)  # fmt: skip
                 self._air_cache[slot] = (rho, cos_s, top_r, k_rgb, lt.axis, lt.phi_lo, lt.phi_hi,
                                          lt.n_phi, lt.tab)  # fmt: skip
             lt.has_tab = 1
@@ -936,8 +940,8 @@ class FastRenderer:
                 nodes = 2 * 2 * o.glow_u
                 table = self._table((slot, "glow"), nodes)
                 lt.glow_tab = wp.from_torch(table, dtype=wp.vec3)
-                wp.launch(k.glow_table, dim=nodes, inputs=[origin, lt, self.air, lt.glow_tab],
-                          device=self.device, stream=stream)  # fmt: skip
+                self.launch(k.glow_table, dim=nodes, inputs=[origin, lt, self.air, lt.glow_tab],
+                            device=self.device, stream=stream)  # fmt: skip
                 self._glow_cache[slot] = (rho, lt.glow_away, lt.n_glow, g_lum, lt.glow_axis,
                                           lt.glow_tab)  # fmt: skip
             lt.has_glow_tab = 1
@@ -956,10 +960,10 @@ class FastRenderer:
         idx = torch.empty(n, dtype=torch.int32, device=marks.device)
         over = None if fit is None or fit >= n else torch.empty_like(marks)
         w_over = self._pick_stub if over is None else wp.from_torch(over)
-        wp.launch(self.k.compact_list, dim=n,
-                  inputs=[wp.from_torch(marks), wp.from_torch(ends), -1 if over is None else fit,
-                          wp.from_torch(idx), w_over],
-                  device=self.device, stream=self._stream())  # fmt: skip
+        self.launch(self.k.compact_list, dim=n,
+                    inputs=[wp.from_torch(marks), wp.from_torch(ends), -1 if over is None else fit,
+                            wp.from_torch(idx), w_over],
+                    device=self.device, stream=self._stream())  # fmt: skip
         most = n if over is None else fit
         if marks.device.type == "cpu":  # (nothing to wait for)
             most = min(most, int(ends[-1]))
@@ -998,9 +1002,10 @@ class FastRenderer:
             self._moon[kind].fill_(1)
         elif moon:
             inv_k, cols, rows = moon_grid
-            wp.launch(k.moon_flag, dim=cols * rows,
-                      inputs=[geo, inv_k, MOON_GRID, cols, sun_light.sun, moon_light.sun,
-                              self._moon_wp[kind]], device=self.device, stream=stream)  # fmt: skip
+            self.launch(k.moon_flag, dim=cols * rows,
+                        inputs=[geo, inv_k, MOON_GRID, cols, sun_light.sun, moon_light.sun,
+                                self._moon_wp[kind]],
+                        device=self.device, stream=stream)  # fmt: skip
         if sun_light.has_lights:
             if self._flags[kind].numel() < calls:
                 self._flags[kind] = torch.zeros(calls, dtype=torch.int32,
@@ -1008,8 +1013,8 @@ class FastRenderer:
             self._flags[kind].zero_()
             flags = wp.from_torch(self._flags[kind])
             if not _all_day(geo.origin, sun_light.sun):
-                wp.launch(k.dark_flags, dim=flag_rays, inputs=[flag_geo, sun_light.sun, flags],
-                          device=self.device, stream=stream)  # fmt: skip
+                self.launch(k.dark_flags, dim=flag_rays, inputs=[flag_geo, sun_light.sun, flags],
+                            device=self.device, stream=stream)  # fmt: skip
         else:
             flags = wp.from_torch(self._flags[kind])
         table = None
@@ -1029,8 +1034,8 @@ class FastRenderer:
         if adaptive:
             return self._adaptive(inputs, out, n_out, hidden, geo.width, geo.rows, stream, march)
         none = [self._list_stub, self._vec_stub, self._vec_stub]
-        wp.launch(k.radiance, dim=n_out, inputs=[*inputs, pick, mode, 0, *none, flat],
-                  device=self.device, stream=stream)  # fmt: skip
+        self.launch(k.radiance, dim=n_out, inputs=[*inputs, pick, mode, 0, *none, flat],
+                    device=self.device, stream=stream)  # fmt: skip
 
         def fill(need, dst=None, idx=None):
             self._march(march)
@@ -1047,9 +1052,9 @@ class FastRenderer:
             if m == 0:
                 return
             if n_sub == 1:
-                wp.launch(k.radiance_subrays, dim=m,
-                          inputs=[*inputs, w_idx, w_count, 1, self._vec_stub, target],
-                          device=self.device, stream=st)  # fmt: skip
+                self.launch(k.radiance_subrays, dim=m,
+                            inputs=[*inputs, w_idx, w_count, 1, self._vec_stub, target],
+                            device=self.device, stream=st)  # fmt: skip
                 return
             total_rays = m * n_sub
             buf = self._sub_buf
@@ -1057,24 +1062,24 @@ class FastRenderer:
                 buf = self._sub_buf = torch.empty((total_rays, 3), dtype=torch.float32,
                                                   device=out.device)  # fmt: skip
             w_sub = wp.from_torch(buf[:total_rays], dtype=wp.vec3)
-            wp.launch(k.radiance_subrays, dim=total_rays,
-                      inputs=[*inputs, w_idx, w_count, n_sub, w_sub, target],
-                      device=self.device, stream=st)  # fmt: skip
-            wp.launch(k.reduce_subrays, dim=m, inputs=[w_idx, w_count, w_sub, n_sub, target],
-                      device=self.device, stream=st)  # fmt: skip
+            self.launch(k.radiance_subrays, dim=total_rays,
+                        inputs=[*inputs, w_idx, w_count, n_sub, w_sub, target],
+                        device=self.device, stream=st)  # fmt: skip
+            self.launch(k.reduce_subrays, dim=m, inputs=[w_idx, w_count, w_sub, n_sub, target],
+                        device=self.device, stream=st)  # fmt: skip
             if over is not None:  # the pixels past the buffer: all their sub-rays in a thread
                 n_whole = need.numel()
                 if geo.tiled:
                     n_whole = -(-geo.width // 32) * -(-geo.rows // 8) * 256
-                wp.launch(k.radiance, dim=n_whole,
-                          inputs=[*inputs, wp.from_torch(over), 2, 0, *none, target],
-                          device=self.device, stream=st)  # fmt: skip
+                self.launch(k.radiance, dim=n_whole,
+                            inputs=[*inputs, wp.from_torch(over), 2, 0, *none, target],
+                            device=self.device, stream=st)  # fmt: skip
 
         def rerun(dst=None):
             self._march(march)
             target = flat if dst is None else wp.from_torch(dst.view(-1, 3), dtype=wp.vec3)
-            wp.launch(k.radiance, dim=n_out, inputs=[*inputs, pick, mode, 0, *none, target],
-                      device=self.device, stream=self._stream())  # fmt: skip
+            self.launch(k.radiance, dim=n_out, inputs=[*inputs, pick, mode, 0, *none, target],
+                        device=self.device, stream=self._stream())  # fmt: skip
 
         fill.rerun = rerun
         fill.keep = (out, table)  # the memory its inputs point to
@@ -1109,18 +1114,18 @@ class FastRenderer:
             drawn = ~hid | near | grid
             skip = (~drawn).to(torch.uint8).contiguous()
             pick, mode = wp.from_torch(skip.view(-1), dtype=wp.uint8), 1
-        wp.launch(k.radiance, dim=n_out,
-                  inputs=[*inputs, pick, mode, 1, self._list_stub, *pair, flat],
-                  device=self.device, stream=stream)  # fmt: skip
+        self.launch(k.radiance, dim=n_out,
+                    inputs=[*inputs, pick, mode, 1, self._list_stub, *pair, flat],
+                    device=self.device, stream=stream)  # fmt: skip
         white = self._adaptive_white(first, grid)
         chosen = self._chosen(first, last, white)
         torch.add(first, last, alpha=1.0, out=out).mul_(0.5)
         if hid is not None:
             chosen = chosen & ~hid
         listed = self._listed(chosen, width, rows)
-        wp.launch(k.radiance, dim=n_out, inputs=[*inputs, self._pick_stub, 0, 2,
-                                                 wp.from_torch(listed), *pair, flat],
-                  device=self.device, stream=stream)  # fmt: skip
+        self.launch(k.radiance, dim=n_out, inputs=[*inputs, self._pick_stub, 0, 2,
+                                                   wp.from_torch(listed), *pair, flat],
+                    device=self.device, stream=stream)  # fmt: skip
         if hid is not None:
             out.masked_fill_(hid[..., None], 0.0)
         state = {"drawn": drawn}
@@ -1131,16 +1136,16 @@ class FastRenderer:
             stream = self._stream()
             ring = (pool(need.float()[None, None], 5, 1, 2)[0, 0] > 0) & ~state["drawn"]
             ring_u8 = ring.to(torch.uint8).contiguous()
-            wp.launch(k.radiance, dim=n_out,
-                      inputs=[*inputs, wp.from_torch(ring_u8.view(-1), dtype=wp.uint8), 2, 1,
-                              self._list_stub, *pair, flat],
-                      device=self.device, stream=stream)  # fmt: skip
+            self.launch(k.radiance, dim=n_out,
+                        inputs=[*inputs, wp.from_torch(ring_u8.view(-1), dtype=wp.uint8), 2, 1,
+                                self._list_stub, *pair, flat],
+                        device=self.device, stream=stream)  # fmt: skip
             state["drawn"] = state["drawn"] | ring
             out.copy_(torch.where(need[..., None], (first + last) * 0.5, out))
             refine = self._listed(self._chosen(first, last, white) & need, width, rows)
-            wp.launch(k.radiance, dim=n_out, inputs=[*inputs, self._pick_stub, 0, 2,
-                                                     wp.from_torch(refine), *pair, flat],
-                      device=self.device, stream=stream)  # fmt: skip
+            self.launch(k.radiance, dim=n_out, inputs=[*inputs, self._pick_stub, 0, 2,
+                                                       wp.from_torch(refine), *pair, flat],
+                        device=self.device, stream=stream)  # fmt: skip
 
         fill.keep = (out, first, last, white)  # the memory its inputs point to
         return fill
@@ -1259,16 +1264,17 @@ class FastRenderer:
             width, step
         geo.tiled, geo.rows = 1, last - first
         sizes = [min(step, n_sub - r0) * width for r0 in range(0, n_sub, step)]
-        sun_light, moon_light = self._lights_of(when, sun_vec, night, moon, True)
-        if moon and _all_day(position, sun_light.sun):
-            moon = False  # (no ground at night in view: needs_moon's answer, on the host)
+        sun_light, moon_light, day = self._lights_of(when, sun_vec, night, moon, True, position)
+        moon = moon and not day  # (no ground at night in view: needs_moon's answer, on the host)
         out = torch.empty((last - first, camera.width, 3), dtype=torch.float32, device=r.device)
         whole = None
         if self.jitter_mode == "hash":  # the lights' gate of the whole frame (see the class)
             geo.step = 1 << 30
-            whole = self._geo(position, rotation, k, 0)
-            whole.width, whole.ss, whole.sub_width, whole.step = camera.width, ss, width, 1 << 30
-            whole = (whole, camera.height * ss * width)
+            if sun_light.has_lights and not day:
+                whole = self._geo(position, rotation, k, 0)
+                whole.width, whole.ss, whole.sub_width = camera.width, ss, width
+                whole.step = 1 << 30
+                whole = (whole, camera.height * ss * width)
         grid = (self.wp.mat33d(*np.linalg.inv(np.asarray(camera.K, np.float64)).ravel()),
                 -(-camera.width // MOON_GRID), -(-camera.height // MOON_GRID))
         if self._quality == "realtime":
@@ -1349,7 +1355,7 @@ class FastRenderer:
         sizes = [min(geo.chunk, n - r0) for r0 in range(0, n, geo.chunk)]
         sun_vec = None if sun is None else np.asarray(sun, np.float64)
         moon = night and sun is None
-        sun_light, moon_light = self._lights_of(when, sun_vec, night, moon, False)
+        sun_light, moon_light, _ = self._lights_of(when, sun_vec, night, moon, False)
         out = torch.empty((height, width, 3), dtype=torch.float32, device=r.device)
         if self._quality == "realtime":  # the tables of a view that holds every direction
             ranges = self._sphere_ranges(position)

@@ -62,6 +62,14 @@ All notable changes to orbital-earth. The format follows
   - At 1080p with one ray a pixel the radiance's kernel takes 33 to 64 % less, and its mean error
     against the converged march falls by 48 to 73 % (0.32-0.46 levels of 255 to 0.12-0.18).
   - `RealtimeOptions(cloud_stride=0.0)` takes the exact march back; `quality="exact"` keeps it.
+- **Less work a frame of `production`, on the CPU and on the GPU, and less to read for a patch**, the
+  Earth's images the same to the bit:
+  - The masks of the Earth's edge are one kernel, not ~20 small operations, and are not made when the
+    whole view is ground; Warp's launches are recorded once and sent again.
+  - The resolve does not look at the lattice points that can weigh nothing: 1.9 → 1.5 ms a frame of
+    ground alone at 1080p.
+  - The cache of the tiled maps' blocks holds at least the patch being assembled and keeps the ones
+    its neighbour shares: the next patch reads 74 blocks from disk instead of 164.
 - The reuse's geometry costs half on the GPU (the pixels' places on the lattice without a unit ray in
   double precision, the grown masks in short passes): 0.5-0.9 ms a frame of `production` at 1080p,
   the images the same but for the last digits (under 1e-3 of a pixel's radiance).

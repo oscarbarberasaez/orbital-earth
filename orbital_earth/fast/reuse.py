@@ -82,6 +82,7 @@ import warp as wp
 
 from ..constants import EARTH_RADIUS
 from ..frames import Camera, as_utc, sun_direction
+from .launch import Launcher
 
 SPAN = 2  # the lattice's step in x (px): one ray for SPAN pixels a frame
 CLASSES = 16 * SPAN  # the ring's frames: 16 samples a pixel
@@ -166,6 +167,13 @@ def _axes(k, w, h, nx, ny, dx=0.0, dy=0.0):
     return out
 
 
+@functools.lru_cache(maxsize=64)
+def _corners(k, w, h):
+    """K^-1 (x, 1), (3, 4), of the image's corners."""
+    uv = np.array([[0.0, w, 0.0, w], [0.0, 0.0, h, h], [1.0, 1.0, 1.0, 1.0]])
+    return np.linalg.inv(np.frombuffer(k).reshape(3, 3)) @ uv
+
+
 def _to_sphere(cam, axes):
     """The unit rays (3, N) of `cam` along `axes` (_axes'), the distance to the sphere (to the
     closest approach where they miss it), the cosine of the incidence there (sqrt(disc) / R: the
@@ -201,6 +209,25 @@ def jump_px(a, b, w, h):
     return float(np.sqrt((move * move).sum(0)[ok].max())) if ok.any() else float("inf")
 
 
+def _stretch_of(dst, cam, w, h, on):
+    """The 95th percentile, over the points `on` of a 32 x 18 grid of the image of `cam`, of the
+    larger |log| of the singular values of J = du/dx, u the ground's position in the image of
+    `dst` (central differences over a pixel)."""
+    k = cam[2].tobytes()
+    axes = np.concatenate([_axes(k, w, h, 32, 18, dx, dy)[:, on] for dx, dy in (
+        (0.5, 0.0), (-0.5, 0.0), (0.0, 0.5), (0.0, -0.5))], 1)  # fmt: skip
+    d, t, _, _ = _to_sphere(cam, axes)
+    right, left, down, up = np.split(_seen_from(dst, cam[0], d, t)[0], 4, 1)
+    (a, c), (b, d) = right - left, down - up
+    # (the singular values of a 2 x 2 matrix, closed form)
+    q, r = np.hypot(a + d, c - b) / 2, np.hypot(a - d, c + b) / 2
+    logs = np.log(np.maximum(np.stack([q + r, np.abs(q - r)]), 1e-9))
+    worst = np.sort(np.abs(logs).max(0))
+    at = 0.95 * (len(worst) - 1)  # (np.percentile's, linear between the samples)
+    i = int(at)
+    return float(worst[i] + (at - i) * (worst[min(i + 1, len(worst) - 1)] - worst[i]))
+
+
 def deformation(anchor, cam, w, h):
     """How far the anchor's lattice is from this camera's pixel grid: over a 32 x 18 grid of the
     image's rays that meet the ground with mu >= LIMB_MU + LIMB_BLEND, the 95th percentile of
@@ -209,18 +236,15 @@ def deformation(anchor, cam, w, h):
     k = cam[2].tobytes()
     _, _, mu, hit = _to_sphere(cam, _axes(k, w, h, 32, 18))
     g = hit & (mu >= LIMB_MU + LIMB_BLEND)
-    if not g.any():
-        return 0.0
+    return _stretch_of(anchor, cam, w, h, g) if g.any() else 0.0
 
-    def at(dx, dy):
-        d, t, _, _ = _to_sphere(cam, _axes(k, w, h, 32, 18, dx, dy)[:, g])
-        return _seen_from(anchor, cam[0], d, t)[0]
 
-    # (central differences over a pixel; the singular values of a 2 x 2 matrix, closed form)
-    (a, c), (b, d) = at(0.5, 0.0) - at(-0.5, 0.0), at(0.0, 0.5) - at(0.0, -0.5)
-    q, r = np.hypot(a + d, c - b) / 2, np.hypot(a - d, c + b) / 2
-    sv = np.maximum(np.stack([q + r, np.abs(q - r)]), 1e-9)
-    return float(np.percentile(np.abs(np.log(sv)).max(0), 95))
+def all_ground(cam, w, h):
+    """Whether every pixel of the image meets the ground above the limb's band (mu >= LIMB_MU +
+    LIMB_BLEND): its corners do. (The rays at most so far from the nadir are a convex cone, and
+    the image's rays lie between its corners'.)"""
+    d, t, mu, hit = _to_sphere(cam, _corners(cam[2].tobytes(), w, h))
+    return bool((hit & (mu > LIMB_MU + LIMB_BLEND + 1e-4)).all())
 
 
 def off_lattice(anchor, cam, w, h):
@@ -247,15 +271,7 @@ def overlap(host, cam, w, h, wh, hh):
     on = g & front & (p[0] > 0) & (p[0] < wh) & (p[1] > 0) & (p[1] < hh)
     if not on.any():
         return 0.0, 0.0
-
-    def at(dx, dy):
-        d, t, _, _ = _to_sphere(cam, _axes(k, w, h, 32, 18, dx, dy)[:, on])
-        return _seen_from(host, cam[0], d, t)[0]
-
-    (a, c), (b, d) = at(0.5, 0.0) - at(-0.5, 0.0), at(0.0, 0.5) - at(0.0, -0.5)
-    q, r = np.hypot(a + d, c - b) / 2, np.hypot(a - d, c + b) / 2
-    sv = np.maximum(np.stack([q + r, np.abs(q - r)]), 1e-9)
-    return float(on.sum() / g.sum()), float(np.percentile(np.abs(np.log(sv)).max(0), 95))
+    return float(on.sum() / g.sum()), _stretch_of(host, cam, w, h, on)
 
 
 def surface(cam, w, h):
@@ -267,11 +283,11 @@ def surface(cam, w, h):
 
 
 def _dilate(mask, r):
-    """The mask grown by r pixels in the square around each: a max filter of 2 r + 1 along each
-    axis, in two passes of k where 2 r + 1 = k^2 (k in a row, then k of them k apart): the same
-    pixels, at half the cost for r = 40."""
+    """The mask, (H, W) or some (C, H, W), grown by r pixels in the square around each: a max
+    filter of 2 r + 1 along each axis, in two passes of k where 2 r + 1 = k^2 (k in a row, then k
+    of them k apart): the same pixels, at half the cost for r = 40."""
     pool = torch.nn.functional.max_pool2d
-    m = mask.float()[None, None]
+    m = mask.float()[None] if mask.ndim == 3 else mask.float()[None, None]
     size = 2 * r + 1
     k = math.isqrt(size)
     if k * k == size and k > 3:
@@ -281,7 +297,7 @@ def _dilate(mask, r):
     else:
         m = pool(m, (1, size), 1, (0, r))
         m = pool(m, (size, 1), 1, (r, 0))
-    return m[0, 0] > 0
+    return (m[0] if mask.ndim == 3 else m[0, 0]) > 0
 
 
 # --- the ring's kernels -----------------------------------------------------------------------
@@ -653,6 +669,15 @@ def _to_pixels(u: wp.array(dtype=wp.vec2d), ok: wp.array(dtype=wp.int32), i: int
 
 
 @wp.func
+def _one_column(m: wp.mat22, span: float, r1: float):
+    """Whether, of a frame's 2 x 2 lattice points around a place, those of the farther column (half
+    a step away or more, less than one in y) are always out of the tent (of reach r1): 1 or 0."""
+    if 0.5 * span < r1:
+        return 0
+    return wp.where(0.5 * wp.abs(m[0, 0]) - wp.abs(m[0, 1]) >= r1, 1, 0)
+
+
+@wp.func
 def _resolve_pixel(i: int, u0: wp.array(dtype=wp.vec2d), ok0: wp.array(dtype=wp.int32),
                    u1: wp.array(dtype=wp.vec2d), ok1: wp.array(dtype=wp.int32), two: int,
                    par0: wp.array(dtype=wp.vec2), par1: wp.array(dtype=wp.vec2),
@@ -675,12 +700,15 @@ def _resolve_pixel(i: int, u0: wp.array(dtype=wp.vec2d), ok0: wp.array(dtype=wp.
         c0x = int(wp.floor(u0[i][0]))
         c0y = int(wp.floor(u0[i][1]))
         f0 = wp.vec2(float(u0[i][0] - wp.floor(u0[i][0])), float(u0[i][1] - wp.floor(u0[i][1])))
+        l0 = _one_column(m0, span, r1)
         m1 = m0
+        l1 = l0
         c1x = c0x
         c1y = c0y
         f1 = f0
         if two == 1:
             m1 = _to_pixels(u1, ok1, i, width, height, span, scaled)
+            l1 = _one_column(m1, span, r1)
             c1x = int(wp.floor(u1[i][0]))
             c1y = int(wp.floor(u1[i][1]))
             f1 = wp.vec2(float(u1[i][0] - wp.floor(u1[i][0])),
@@ -688,6 +716,7 @@ def _resolve_pixel(i: int, u0: wp.array(dtype=wp.vec2d), ok0: wp.array(dtype=wp.
         for j in range(n):
             s = slots[j][0]
             m = m0
+            near = l0
             cx = c0x
             cy = c0y
             p = f0 + back[j] * par0[i]
@@ -695,6 +724,7 @@ def _resolve_pixel(i: int, u0: wp.array(dtype=wp.vec2d), ok0: wp.array(dtype=wp.
                 if ok1[i] == 0:
                     continue
                 m = m1
+                near = l1
                 cx = c1x
                 cy = c1y
                 p = f1 + back[j] * par1[i]
@@ -709,7 +739,12 @@ def _resolve_pixel(i: int, u0: wp.array(dtype=wp.vec2d), ok0: wp.array(dtype=wp.
             for oy in range(2):
                 dy = float(oy) - fy
                 qy = iy + oy
-                for ox in range(2):
+                for t in range(2):
+                    ox = t
+                    if near == 1:  # (the nearer column alone)
+                        if t == 1:
+                            continue
+                        ox = wp.where(fx > 0.5, 1, 0)
                     dx = float(ox) - fx
                     wx = wp.clamp((r1 - wp.abs(m[0, 0] * dx + m[0, 1] * dy)) / (r1 - r0), 0.0, 1.0)
                     wy = wp.clamp((r1 - wp.abs(m[1, 0] * dx + m[1, 1] * dy)) / (r1 - r0), 0.0, 1.0)
@@ -768,28 +803,64 @@ def _resolve_list(idx: wp.array(dtype=wp.int32), count: wp.array(dtype=wp.int32)
                    cov)  # fmt: skip
 
 
+MARKS = ("halo", "limb", "rim", "trail", "own", "drawn")  # Ring.marks' rows
+
+
+@wp.kernel
+def _marks(ok: wp.array(dtype=wp.int32), mu: wp.array(dtype=float), cov: wp.array(dtype=float),
+           edged: int, near: wp.array(dtype=wp.uint8), sides: wp.array2d(dtype=wp.uint8),
+           has_hidden: int, hidden: wp.array(dtype=wp.uint8),
+           marks: wp.array2d(dtype=wp.uint8), limb_w: wp.array(dtype=float)):  # fmt: skip
+    """Per pixel, what of it has rays of its own (MARKS): the halo (space with ground `near`), the
+    limb's band, the rim (`sides`: ground and space within RIM_PX), the ground without history
+    (`trail`), those of EDGE_SS x EDGE_SS (`own`) and all of them (`drawn`), these three among the
+    pixels not `hidden`; and the reuse's weight in the limb's band. `edged` 0: an image of ground
+    alone (all_ground), without the first three."""
+    i = wp.tid()
+    earth = ok[i] != 0
+    halo = False
+    limb = False
+    rim = False
+    if edged == 1:
+        halo = (not earth) and near[i] != wp.uint8(0)
+        limb = earth and mu[i] < LIMB_MU + LIMB_BLEND
+        rim = sides[0, i] != wp.uint8(0) and sides[1, i] != wp.uint8(0)
+    shown = has_hidden == 0 or hidden[i] == wp.uint8(0)
+    trail = earth and shown and cov[i] < TRAIL_COVERAGE
+    own = shown and (halo or limb or trail) and not rim
+    marks[0, i] = wp.uint8(halo)
+    marks[1, i] = wp.uint8(limb)
+    marks[2, i] = wp.uint8(rim)
+    marks[3, i] = wp.uint8(trail)
+    marks[4, i] = wp.uint8(own)
+    marks[5, i] = wp.uint8(own or (rim and shown))
+    limb_w[i] = wp.clamp((mu[i] - LIMB_MU) * (1.0 / LIMB_BLEND), 0.0, 1.0)
+
+
 @wp.func
-def _assemble_pixel(i: int, earth: wp.array(dtype=wp.uint8), cov: wp.array(dtype=float),
-                    res: wp.array(dtype=wp.vec3), out: wp.array(dtype=wp.vec3),
-                    edge: wp.array(dtype=wp.vec3), trail: wp.array(dtype=wp.uint8),
-                    limb: wp.array(dtype=wp.uint8), limb_w: wp.array(dtype=float),
-                    halo: wp.array(dtype=wp.uint8), rim: wp.array(dtype=wp.uint8),
-                    has_hidden: int, hidden: wp.array(dtype=wp.uint8),
-                    image: wp.array(dtype=wp.vec3)):  # fmt: skip
-    """Single-pixel fused assembly of resolved, single-ray, trail, limb, halo, rim and hidden."""
+def _assemble_pixel(i: int, earth: wp.array(dtype=wp.int32), cov: wp.array(dtype=float),
+                    res: wp.array(dtype=wp.vec3), width: int, lw: int, span: int,
+                    out: wp.array(dtype=wp.vec3), edge: wp.array(dtype=wp.vec3),
+                    marks: wp.array2d(dtype=wp.uint8), trail: wp.array(dtype=wp.uint8),
+                    limb_w: wp.array(dtype=float), has_hidden: int,
+                    hidden: wp.array(dtype=wp.uint8), image: wp.array(dtype=wp.vec3)):  # fmt: skip
+    """Single-pixel fused assembly of resolved, single-ray (`out`: the lattice camera's), trail,
+    limb, halo, rim and hidden."""
     if has_hidden != 0 and hidden[i] != wp.uint8(0):
         image[i] = wp.vec3(0.0, 0.0, 0.0)
         return
-    if halo[i] != wp.uint8(0) or rim[i] != wp.uint8(0):
+    if marks[0, i] != wp.uint8(0) or marks[2, i] != wp.uint8(0):  # (the halo, the rim)
         image[i] = edge[i]
         return
     c = cov[i]
-    val = out[i]
-    if earth[i] != wp.uint8(0) and c > 0.0:
+    if earth[i] != 0 and c > 0.0:
         val = res[i]
+    else:
+        row = i // width
+        val = out[row * lw + (i - row * width) // span]
     if trail[i] != wp.uint8(0):
         val = edge[i]
-    if limb[i] != wp.uint8(0):
+    if marks[1, i] != wp.uint8(0):  # (the limb's band)
         w = float(0.0)
         if c > 0.0:
             w = limb_w[i]
@@ -798,32 +869,31 @@ def _assemble_pixel(i: int, earth: wp.array(dtype=wp.uint8), cov: wp.array(dtype
 
 
 @wp.kernel
-def _assemble_kernel(earth: wp.array(dtype=wp.uint8), cov: wp.array(dtype=float),
-                     res: wp.array(dtype=wp.vec3), out: wp.array(dtype=wp.vec3),
-                     edge: wp.array(dtype=wp.vec3), trail: wp.array(dtype=wp.uint8),
-                     limb: wp.array(dtype=wp.uint8), limb_w: wp.array(dtype=float),
-                     halo: wp.array(dtype=wp.uint8), rim: wp.array(dtype=wp.uint8),
-                     has_hidden: int, hidden: wp.array(dtype=wp.uint8),
-                     image: wp.array(dtype=wp.vec3)):  # fmt: skip
+def _assemble_kernel(earth: wp.array(dtype=wp.int32), cov: wp.array(dtype=float),
+                     res: wp.array(dtype=wp.vec3), width: int, lw: int, span: int,
+                     out: wp.array(dtype=wp.vec3), edge: wp.array(dtype=wp.vec3),
+                     marks: wp.array2d(dtype=wp.uint8), trail: wp.array(dtype=wp.uint8),
+                     limb_w: wp.array(dtype=float), has_hidden: int,
+                     hidden: wp.array(dtype=wp.uint8), image: wp.array(dtype=wp.vec3)):  # fmt: skip
     """Single-pass fused assembly of resolved, single-ray, trail, limb, halo, rim and hidden."""
-    _assemble_pixel(wp.tid(), earth, cov, res, out, edge, trail, limb, limb_w, halo, rim,
-                    has_hidden, hidden, image)  # fmt: skip
+    _assemble_pixel(wp.tid(), earth, cov, res, width, lw, span, out, edge, marks, trail,
+                    limb_w, has_hidden, hidden, image)  # fmt: skip
 
 
 @wp.kernel
 def _assemble_list_kernel(idx: wp.array(dtype=wp.int32), count: wp.array(dtype=wp.int32),
-                          earth: wp.array(dtype=wp.uint8), cov: wp.array(dtype=float),
-                          res: wp.array(dtype=wp.vec3), out: wp.array(dtype=wp.vec3),
-                          edge: wp.array(dtype=wp.vec3), trail: wp.array(dtype=wp.uint8),
-                          limb: wp.array(dtype=wp.uint8), limb_w: wp.array(dtype=float),
-                          halo: wp.array(dtype=wp.uint8), rim: wp.array(dtype=wp.uint8),
-                          has_hidden: int, hidden: wp.array(dtype=wp.uint8),
+                          earth: wp.array(dtype=wp.int32), cov: wp.array(dtype=float),
+                          res: wp.array(dtype=wp.vec3), width: int, lw: int, span: int,
+                          out: wp.array(dtype=wp.vec3), edge: wp.array(dtype=wp.vec3),
+                          marks: wp.array2d(dtype=wp.uint8), trail: wp.array(dtype=wp.uint8),
+                          limb_w: wp.array(dtype=float), has_hidden: int,
+                          hidden: wp.array(dtype=wp.uint8),
                           image: wp.array(dtype=wp.vec3)):  # fmt: skip
     """_assemble_kernel of the pixels `idx` alone (in-place into `image`)."""
     if wp.tid() >= count[0]:
         return
-    _assemble_pixel(idx[wp.tid()], earth, cov, res, out, edge, trail, limb, limb_w, halo, rim,
-                    has_hidden, hidden, image)  # fmt: skip
+    _assemble_pixel(idx[wp.tid()], earth, cov, res, width, lw, span, out, edge, marks, trail,
+                    limb_w, has_hidden, hidden, image)  # fmt: skip
 
 
 class Ring:
@@ -853,6 +923,8 @@ class Ring:
         self.out = torch.zeros((n, 3), dtype=torch.float32, device=dev)
         self.cov = torch.zeros(n, dtype=torch.float32, device=dev)
         self.edge_buf = torch.zeros((self.h, self.w, 3), dtype=torch.float32, device=dev)
+        self.marks = torch.zeros((len(MARKS), n), dtype=torch.bool, device=dev)
+        self.limb_w = torch.zeros(n, dtype=torch.float32, device=dev)
         self.slots = torch.zeros((CLASSES, 2), dtype=torch.int32, device=dev)
         self.cls = torch.zeros((CLASSES, 2), dtype=torch.float32, device=dev)
         self.lu = torch.zeros((self.ln, 2), dtype=torch.float64, device=dev)
@@ -875,6 +947,12 @@ class Ring:
         self.w_mu = wp.from_torch(self.mu)
         self.w_out = wp.from_torch(self.out, dtype=wp.vec3)
         self.w_cov = wp.from_torch(self.cov)
+        self.w_marks = wp.from_torch(self.marks.view(torch.uint8))
+        self.w_trail = wp.from_torch(self.marks[MARKS.index("trail")].view(torch.uint8))
+        self.w_limb_w = wp.from_torch(self.limb_w)
+        self.w_edge = wp.from_torch(self.edge_buf.view(-1, 3), dtype=wp.vec3)
+        self.w_none = wp.zeros(1, dtype=wp.uint8, device=wp.device_from_torch(dev))
+        self.w_none2 = wp.zeros((1, 1), dtype=wp.uint8, device=wp.device_from_torch(dev))
         self.w_slots = wp.from_torch(self.slots, dtype=wp.vec2i)
         self.w_cls = wp.from_torch(self.cls, dtype=wp.vec2)
         # on torch's stream: ordered with the renderer's launches and torch's copies (none on
@@ -882,6 +960,7 @@ class Ring:
         self.device = wp.device_from_torch(dev)
         self.stream = (wp.stream_from_torch(torch.cuda.current_stream(dev))
                        if dev.type == "cuda" else None)  # fmt: skip
+        self.launch = Launcher()
         self._ring_key = None
         self.set_anchor(anchor)
 
@@ -889,7 +968,7 @@ class Ring:
     def size(width, height):
         """The bytes a ring takes on the device, its buffers a pixel included."""
         table = (-(-width // SPAN) + 2 * (PAD // SPAN)) * (height + 2 * PAD)
-        return CLASSES * table * 6 + 160 * width * height
+        return CLASSES * table * 6 + 170 * width * height
 
     def set_anchor(self, anchor):
         """A new anchor camera (origin, axes, intrinsics): the ring emptied."""
@@ -945,12 +1024,12 @@ class Ring:
         o, m, k = camera
         o, mki = np.asarray(o, np.float64), m @ np.linalg.inv(k)
         aa = np.array(view[2], np.float64).reshape(3, 3)
-        wp.launch(_coords, dim=n,
-                  inputs=[wp.mat33d(*mki.ravel()), wp.mat33d(*(aa @ mki).ravel()),
-                          wp.vec3d(*(aa @ (o - np.array(view[0], np.float64)))),
-                          wp.vec3d(*(mki.T @ o)),
-                          wp.float64(float(o @ o) - EARTH_RADIUS**2), RADIUS, width, u, ok, mu],
-                  device=self.device, stream=self.stream)  # fmt: skip
+        self.launch(_coords, dim=n,
+                    inputs=[wp.mat33d(*mki.ravel()), wp.mat33d(*(aa @ mki).ravel()),
+                            wp.vec3d(*(aa @ (o - np.array(view[0], np.float64)))),
+                            wp.vec3d(*(mki.T @ o)),
+                            wp.float64(float(o @ o) - EARTH_RADIUS**2), RADIUS, width, u, ok, mu],
+                    device=self.device, stream=self.stream)  # fmt: skip
 
     def push(self, frame, cam, c, mask=None):
         """A frame of class offset c (`mask`: (H, W) bool, the pixels it rendered; None: all)
@@ -964,17 +1043,17 @@ class Ring:
             ok = wp.from_torch(self._okm)
         taken = wp.from_torch(frame.reshape(-1, 3).contiguous(), dtype=wp.vec3)
         self.owner.fill_(INTMAX)
-        wp.launch(_cells, dim=self.ln, inputs=[self.w_lu, ok, *self._lattice(c)],
-                  device=self.device, stream=self.stream)  # fmt: skip
+        self.launch(_cells, dim=self.ln, inputs=[self.w_lu, ok, *self._lattice(c)],
+                    device=self.device, stream=self.stream)  # fmt: skip
         then, on, _ = self.taken.get(slot, (self.time, self.now, None))
         age = self.time - then
         if age > 0 and on == self.now:  # (the same lattice: the same ground points)
             self._change(taken, slot, age)
         self.taken[slot] = (self.time, self.now, np.asarray(cam[0], np.float64))
         self.samples[slot].fill_(float("nan"))
-        wp.launch(_store, dim=self.ln,
-                  inputs=[slot, taken, self.w_cells, self.w_owner, self.w_samples],
-                  device=self.device, stream=self.stream)  # fmt: skip
+        self.launch(_store, dim=self.ln,
+                    inputs=[slot, taken, self.w_cells, self.w_owner, self.w_samples],
+                    device=self.device, stream=self.stream)  # fmt: skip
         self.ring = [r for r in self.ring if r[0] != slot]
         self.ring.append((slot, (float(c[0]), float(c[1])), self.now))
         return slot
@@ -989,10 +1068,10 @@ class Ring:
         frames older, of the same ground points: averaged over tiles and frames."""
         rows = -(-self.h // LAG_STEP)
         d = torch.empty((rows * self.lw, 4), dtype=torch.float32, device=self.height.device)
-        wp.launch(_changes, dim=rows * self.lw,
-                  inputs=[self.lw, LAG_STEP, slot, taken, self.w_cells, self.w_samples,
-                          wp.from_torch(d, dtype=wp.vec4)],
-                  device=self.device, stream=self.stream)  # fmt: skip
+        self.launch(_changes, dim=rows * self.lw,
+                    inputs=[self.lw, LAG_STEP, slot, taken, self.w_cells, self.w_samples,
+                            wp.from_torch(d, dtype=wp.vec4)],
+                    device=self.device, stream=self.stream)  # fmt: skip
         cloud = self.height.view(self.h, self.lw)[::LAG_STEP].reshape(-1, 1) > 0.0
         d = torch.cat([d * ~cloud, d * cloud], 1).view(rows, self.lw, 8).permute(2, 0, 1)[None]
         tile = torch.nn.functional.avg_pool2d(d, (LAG_TILE // LAG_STEP, LAG_TILE // SPAN),
@@ -1015,10 +1094,10 @@ class Ring:
                   wp.from_torch(rate), self.w_height,
                   wp.from_torch(res.view(-1, 3), dtype=wp.vec3)]  # fmt: skip
         if picked is None:
-            wp.launch(_lag, dim=self.n, inputs=inputs, device=self.device, stream=self.stream)
+            self.launch(_lag, dim=self.n, inputs=inputs, device=self.device, stream=self.stream)
         elif picked.most:
-            wp.launch(_lag_list, dim=picked.most, inputs=[picked.idx, picked.count, *inputs],
-                      device=self.device, stream=self.stream)  # fmt: skip
+            self.launch(_lag_list, dim=picked.most, inputs=[picked.idx, picked.count, *inputs],
+                        device=self.device, stream=self.stream)  # fmt: skip
 
     def push_pixels(self, slot, frame, picked, cam, c):
         """The pixels `picked` (a renderer.Listed) of `frame` (this camera's, class c) into
@@ -1027,21 +1106,22 @@ class Ring:
         if m == 0:
             return
         self.coords(cam)
-        wp.launch(_cells_list, dim=m, inputs=[*which, self.w_lu, self.w_lok, *self._lattice(c)],
-                  device=self.device, stream=self.stream)  # fmt: skip
-        wp.launch(_store_list, dim=m,
-                  inputs=[*which, slot,
-                          wp.from_torch(frame.reshape(-1, 3).contiguous(), dtype=wp.vec3),
-                          self.w_cells, self.w_owner, self.w_samples],
-                  device=self.device, stream=self.stream)  # fmt: skip
+        self.launch(_cells_list, dim=m, inputs=[*which, self.w_lu, self.w_lok, *self._lattice(c)],
+                    device=self.device, stream=self.stream)  # fmt: skip
+        self.launch(_store_list, dim=m,
+                    inputs=[*which, slot,
+                            wp.from_torch(frame.reshape(-1, 3).contiguous(), dtype=wp.vec3),
+                            self.w_cells, self.w_owner, self.w_samples],
+                    device=self.device, stream=self.stream)  # fmt: skip
 
     def mix(self, other, skip, which=None):
         """`other`'s pixels (res, cov) mixed into this ring's, by their coverages."""
-        wp.launch(_mix, dim=self.n,
-                  inputs=[self.w_out, self.w_cov, wp.from_torch(skip),
-                          wp.from_torch(other[0], dtype=wp.vec3), wp.from_torch(other[1]),
-                          wp.from_torch(skip if which is None else which), int(which is not None)],
-                  device=self.device, stream=self.stream)  # fmt: skip
+        self.launch(_mix, dim=self.n,
+                    inputs=[self.w_out, self.w_cov, wp.from_torch(skip),
+                            wp.from_torch(other[0], dtype=wp.vec3), wp.from_torch(other[1]),
+                            wp.from_torch(skip if which is None else which),
+                            int(which is not None)],
+                    device=self.device, stream=self.stream)  # fmt: skip
 
     def _lattices(self):
         """The resolve's first inputs: the anchors' positions of the pixels (the one the ring's
@@ -1065,13 +1145,13 @@ class Ring:
                 self.pars[a].zero_()
                 continue
             view = self.views[a]
-            wp.launch(_parallax, dim=self.n,
-                      inputs=[wp.vec3(*o), wp.mat33(*(m @ np.linalg.inv(k)).ravel()),
-                              wp.vec3(*old), float(o @ o - EARTH_RADIUS**2),
-                              float(old @ old - EARTH_RADIUS**2), wp.vec3(*view[0]),
-                              wp.mat33(*np.asarray(view[2]).ravel()), self.w, SPAN, self.lw, self.h,
-                              self.w_height, self.w_oks[a], self.w_pars[a]],
-                      device=self.device, stream=self.stream)  # fmt: skip
+            self.launch(_parallax, dim=self.n,
+                        inputs=[wp.vec3(*o), wp.mat33(*(m @ np.linalg.inv(k)).ravel()),
+                                wp.vec3(*old), float(o @ o - EARTH_RADIUS**2),
+                                float(old @ old - EARTH_RADIUS**2), wp.vec3(*view[0]),
+                                wp.mat33(*np.asarray(view[2]).ravel()), self.w, SPAN, self.lw,
+                                self.h, self.w_height, self.w_oks[a], self.w_pars[a]],
+                        device=self.device, stream=self.stream)  # fmt: skip
 
     @staticmethod
     def _up(dst, rows):
@@ -1096,11 +1176,11 @@ class Ring:
         self.coords(cam)
         n, r0 = self._sync_ring_meta()
         self.parallax(cam)
-        wp.launch(_resolve, dim=self.n,
-                  inputs=[*self._lattices(), self.w_samples, self.w_slots,
-                          self.w_cls, n, self.pad, self.tw, self.th, self.w, self.h, r0,
-                          int(SCALED), float(SPAN), self.w_out, self.w_cov],
-                  device=self.device, stream=self.stream)  # fmt: skip
+        self.launch(_resolve, dim=self.n,
+                    inputs=[*self._lattices(), self.w_samples, self.w_slots,
+                            self.w_cls, n, self.pad, self.tw, self.th, self.w, self.h, r0,
+                            int(SCALED), float(SPAN), self.w_out, self.w_cov],
+                    device=self.device, stream=self.stream)  # fmt: skip
         return self.out.view(self.h, self.w, 3), self.cov.view(self.h, self.w)
 
     def resolve_list(self, cam, picked, out, cov):
@@ -1112,13 +1192,13 @@ class Ring:
         self.coords(cam)
         n, r0 = self._sync_ring_meta()
         self.parallax(cam)
-        wp.launch(_resolve_list, dim=m,
-                  inputs=[picked.idx, picked.count, *self._lattices(), self.w_samples,
-                          self.w_slots, self.w_cls, n, self.pad, self.tw, self.th, self.w, self.h,
-                          r0, int(SCALED), float(SPAN),
-                          wp.from_torch(out.view(-1, 3), dtype=wp.vec3),
-                          wp.from_torch(cov.view(-1))],
-                  device=self.device, stream=self.stream)  # fmt: skip
+        self.launch(_resolve_list, dim=m,
+                    inputs=[picked.idx, picked.count, *self._lattices(), self.w_samples,
+                            self.w_slots, self.w_cls, n, self.pad, self.tw, self.th, self.w, self.h,
+                            r0, int(SCALED), float(SPAN),
+                            wp.from_torch(out.view(-1, 3), dtype=wp.vec3),
+                            wp.from_torch(cov.view(-1))],
+                    device=self.device, stream=self.stream)  # fmt: skip
 
 
 class _Borrowed(Ring):
@@ -1150,6 +1230,7 @@ class _Borrowed(Ring):
         self.w_pars = [wp.from_torch(p, dtype=wp.vec2) for p in self.pars]
         self.w_back, self.w_height = wp.from_torch(self.back), wp.from_torch(self.height)
         self.w_taken_px = wp.from_torch(self.taken_px)
+        self.launch = Launcher()
         self._ring_key = None
 
     @staticmethod
@@ -1174,21 +1255,21 @@ class _Borrowed(Ring):
         self._ring_key = None
         self._seen_on(self._view_of(host_cam), self.n, self.w, cam, self.w_at, self.w_at_ok,
                       self.w_mu)  # fmt: skip
-        wp.launch(_borrow_heights, dim=self.ln,
-                  inputs=[self.w_at, self.w_at_ok, host.lw, host.h, host.w_height, self.w, SPAN,
-                          self.lw, self.w_height],
-                  device=self.device, stream=self.stream)  # fmt: skip
+        self.launch(_borrow_heights, dim=self.ln,
+                    inputs=[self.w_at, self.w_at_ok, host.lw, host.h, host.w_height, self.w, SPAN,
+                            self.lw, self.w_height],
+                    device=self.device, stream=self.stream)  # fmt: skip
         self.resolve(cam)
         # (its samples as old as they were in its own frame of this step, that `time` counts)
         ages = [host.time - 1 - host.taken[r[0]][0] for r in host.ring]
         age = sum(ages) / max(len(ages), 1) if host.rate is not None else 0.0
         rate = self.no_rate if host.rate is None else host.rate[0].contiguous()
-        wp.launch(_borrow, dim=self.n,
-                  inputs=[self.w_at, self.w_at_ok, self.w_mu, self.w_cov, host.lw, host.h,
-                          SHARE_EDGE, LIMB_MU + LIMB_BLEND, SHARE_COVERAGE, float(LAG_TILE),
-                          rate.shape[2], rate.shape[1], float(age), SPAN, wp.from_torch(rate),
-                          host.w_height, self.w_out, self.w_taken_px],
-                  device=self.device, stream=self.stream)  # fmt: skip
+        self.launch(_borrow, dim=self.n,
+                    inputs=[self.w_at, self.w_at_ok, self.w_mu, self.w_cov, host.lw, host.h,
+                            SHARE_EDGE, LIMB_MU + LIMB_BLEND, SHARE_COVERAGE, float(LAG_TILE),
+                            rate.shape[2], rate.shape[1], float(age), SPAN, wp.from_torch(rate),
+                            host.w_height, self.w_out, self.w_taken_px],
+                    device=self.device, stream=self.stream)  # fmt: skip
         return self
 
 
@@ -1223,8 +1304,7 @@ class _View:
         self.edge_img = ring.edge_buf
         self.drawn_edge = None
         self.trail_mask = None
-        self._halo_full = self._limb_full = self._rim_full = None
-        self.halo_mask = self.limb_mask = self.rim_mask = self.limb_w = None
+        self.halo = self.limb = self.rim = None
 
     def _take(self, lent):
         """The pixels other cameras draw for this step (`lent`: their _Borrowed, looked at): no
@@ -1248,12 +1328,6 @@ class _View:
             return mask
         m = torch.nn.functional.pad(mask, (0, self.ring.lw * SPAN - mask.shape[1]))
         return m.view(m.shape[0], self.ring.lw, SPAN).any(-1)
-
-    def _wide(self, image):
-        """The lattice camera's image (H, lw, 3) on the pixels (H, W, 3)."""
-        if SPAN == 1:
-            return image
-        return image.repeat_interleave(SPAN, 1)[:, : self.ring.w].contiguous()
 
     def sample(self):
         """The next class of the reuse's anchor rendered and pushed into the ring."""
@@ -1298,15 +1372,7 @@ class _View:
             ring.resolve_list(self.cam, mine, self.res, self.cov)
             ring.lag(self.res, mine)
             ring.mix((self.lent.out, self.lent.cov), self.lent.taken_px)
-        self._halo_full = ~self.earth & _dilate(self.earth, HALO_PX)
-        mu = self.ring.mu.view(self.earth.shape)
-        self._limb_full = self.earth & (mu < LIMB_MU + LIMB_BLEND)
-        self.limb_w = ((mu - LIMB_MU) / LIMB_BLEND).clamp(0.0, 1.0)
-        self._rim_full = _dilate(self.earth, RIM_PX) & _dilate(~self.earth, RIM_PX)
-        low = (self.cov < TRAIL_COVERAGE) & self.earth
-        if self.vis is not None:
-            low &= self.vis
-        self._edge(self.vis, low)
+        self._edge()
         self.image = self._assemble()
 
     def _own(self, mask, n, dst):
@@ -1326,46 +1392,43 @@ class _View:
             g.lattice, g.ss, g.sub_width, g.first, g.width = keep
             g.inv_k = self.fast.wp.mat33d(*np.linalg.inv(self.low.K).ravel())
 
-    def _edge(self, sel, trail):
-        """Draw halo, grazing band, rim and trail (within `sel`) into `self.edge_img`."""
-        halo = self._halo_full if sel is None else (self._halo_full & sel)
-        limb = self._limb_full if sel is None else (self._limb_full & sel)
-        rim = self._rim_full if sel is None else (self._rim_full & sel)
-        self.halo_mask = halo
-        self.limb_mask = limb
-        self.rim_mask = rim
-        self.trail_mask = trail
-        edge2 = (limb | trail | halo) & ~rim
-        self._own(edge2, EDGE_SS, self.edge_img)
-        self._own(rim, RIM_SS, self.edge_img)
-        self.drawn_edge = edge2 | rim
+    def _edge(self):
+        """Draw halo, grazing band, rim and trail (the pixels not hidden) into `self.edge_img`."""
+        ring = self.ring
+        # (an image of ground alone, all of it on the lattice, has no edge: nothing to look for)
+        edged = not (self.reuse.off == 0.0 and all_ground(self.cam, ring.w, ring.h))
+        near, sides = ring.w_none, ring.w_none2
+        if edged:
+            near = wp.from_torch(_dilate(self.earth, HALO_PX).view(-1).view(torch.uint8))
+            sides = wp.from_torch(_dilate(torch.stack([self.earth, ~self.earth]), RIM_PX)
+                                  .view(2, -1).view(torch.uint8))  # fmt: skip
+        self.w_hidden = (ring.w_none if self.hidden is None else
+                         wp.from_torch(self.hidden.reshape(-1).view(torch.uint8)))  # fmt: skip
+        self.ring.launch(_marks, dim=ring.n,
+                         inputs=[ring.w_oks[ring.now], ring.w_mu, ring.w_cov, int(edged), near,
+                                 sides, int(self.hidden is not None), self.w_hidden, ring.w_marks,
+                                 ring.w_limb_w],
+                         device=ring.device, stream=ring.stream)  # fmt: skip
+        self.halo, self.limb, self.rim, self.trail_mask, own, self.drawn_edge = (
+            ring.marks.view(len(MARKS), *self.earth.shape))  # fmt: skip
+        self._own(own, EDGE_SS, self.edge_img)
+        if edged:
+            self._own(self.rim if self.vis is None else self.rim & self.vis, RIM_SS, self.edge_img)
+
+    def _parts(self, trail, has_hidden, hidden, image):
+        """The assembly kernels' inputs."""
+        ring = self.ring
+        return [ring.w_oks[ring.now], ring.w_cov, ring.w_out, ring.w, ring.lw, SPAN,
+                wp.from_torch(self.out.view(-1, 3), dtype=wp.vec3), ring.w_edge, ring.w_marks,
+                trail, ring.w_limb_w, has_hidden, hidden,
+                wp.from_torch(image.view(-1, 3), dtype=wp.vec3)]  # fmt: skip
 
     def _assemble(self):
         image = torch.empty_like(self.edge_img)
-        self.wout = self._wide(self.out)
-        has_hid = 1 if self.hidden is not None else 0
-        hid_u8 = (self.hidden if has_hid else self.earth).reshape(-1).view(torch.uint8)
-        wp.launch(
-            _assemble_kernel,
-            dim=self.ring.n,
-            inputs=[
-                wp.from_torch(self.earth.reshape(-1).view(torch.uint8)),
-                wp.from_torch(self.cov.reshape(-1)),
-                wp.from_torch(self.res.reshape(-1, 3), dtype=wp.vec3),
-                wp.from_torch(self.wout.reshape(-1, 3), dtype=wp.vec3),
-                wp.from_torch(self.edge_img.reshape(-1, 3), dtype=wp.vec3),
-                wp.from_torch(self.trail_mask.reshape(-1).view(torch.uint8)),
-                wp.from_torch(self.limb_mask.reshape(-1).view(torch.uint8)),
-                wp.from_torch(self.limb_w.reshape(-1)),
-                wp.from_torch(self.halo_mask.reshape(-1).view(torch.uint8)),
-                wp.from_torch(self.rim_mask.reshape(-1).view(torch.uint8)),
-                has_hid,
-                wp.from_torch(hid_u8),
-                wp.from_torch(image.reshape(-1, 3), dtype=wp.vec3),
-            ],
-            device=self.ring.device,
-            stream=self.ring.stream,
-        )
+        self.ring.launch(_assemble_kernel, dim=self.ring.n,
+                         inputs=self._parts(self.ring.w_trail, int(self.hidden is not None),
+                                            self.w_hidden, image),
+                         device=self.ring.device, stream=self.ring.stream)  # fmt: skip
         return image
 
     def later(self, need, listed=None):
@@ -1383,7 +1446,6 @@ class _View:
         self.fill(lneed, idx=l_idx)
         self.ring.push_pixels(self.slot, self.out, l_idx, self.cam, self.cls)  # (the ground's)
         self.lhid = self.lhid & ~lneed
-        self.wout = self._wide(self.out)
         self.vis = self.vis | need
         self.hidden = self.hidden & ~need
         # Re-resolve only `need` and its 2-pixel border (whose 2x2 tent could touch new samples)
@@ -1398,45 +1460,20 @@ class _View:
                           patch.to(torch.uint8).reshape(-1).contiguous())  # fmt: skip
             patch_idx = self.fast.compact(patch | need)
         # Update masks and draw own rays only for newly uncovered / newly low-coverage pixels
-        halo_n = self._halo_full & need
-        limb_n = self._limb_full & need
-        rim_n = self._rim_full & need
-        self.halo_mask = self.halo_mask | halo_n
-        self.limb_mask = self.limb_mask | limb_n
-        self.rim_mask = self.rim_mask | rim_n
         trail_p = (self.cov < TRAIL_COVERAGE) & self.earth & patch
         self.trail_mask = (self.trail_mask & ~patch) | trail_p
-        edge2_new = ((halo_n | limb_n | trail_p) & ~self._rim_full) & ~self.drawn_edge
-        rim_new = rim_n & ~self.drawn_edge
+        edge2_new = (((self.halo | self.limb) & need) | trail_p) & ~self.rim & ~self.drawn_edge
+        rim_new = self.rim & need & ~self.drawn_edge
         self._own(edge2_new, EDGE_SS, self.edge_img)
         self._own(rim_new, RIM_SS, self.edge_img)
         self.drawn_edge = self.drawn_edge | edge2_new | rim_new
         # Assemble in-place ONLY on `patch_idx` using the exact same _assemble_pixel kernel
         if patch_idx.most > 0:
-            earth_u8 = self.earth.reshape(-1).view(torch.uint8)
-            wp.launch(
-                _assemble_list_kernel,
-                dim=patch_idx.most,
-                inputs=[
-                    patch_idx.idx,
-                    patch_idx.count,
-                    wp.from_torch(earth_u8),
-                    wp.from_torch(self.cov.reshape(-1)),
-                    wp.from_torch(self.res.reshape(-1, 3), dtype=wp.vec3),
-                    wp.from_torch(self.wout.reshape(-1, 3), dtype=wp.vec3),
-                    wp.from_torch(self.edge_img.reshape(-1, 3), dtype=wp.vec3),
-                    wp.from_torch(self.trail_mask.reshape(-1).view(torch.uint8)),
-                    wp.from_torch(self.limb_mask.reshape(-1).view(torch.uint8)),
-                    wp.from_torch(self.limb_w.reshape(-1)),
-                    wp.from_torch(self.halo_mask.reshape(-1).view(torch.uint8)),
-                    wp.from_torch(self.rim_mask.reshape(-1).view(torch.uint8)),
-                    0,
-                    wp.from_torch(earth_u8),
-                    wp.from_torch(self.image.reshape(-1, 3), dtype=wp.vec3),
-                ],
-                device=self.ring.device,
-                stream=self.ring.stream,
-            )
+            trail = wp.from_torch(self.trail_mask.view(-1).view(torch.uint8))
+            self.ring.launch(_assemble_list_kernel, dim=patch_idx.most,
+                             inputs=[patch_idx.idx, patch_idx.count,
+                                     *self._parts(trail, 0, self.ring.w_none, self.image)],
+                             device=self.ring.device, stream=self.ring.stream)  # fmt: skip
         return True
 
 
