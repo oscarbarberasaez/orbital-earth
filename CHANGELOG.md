@@ -53,6 +53,15 @@ All notable changes to orbital-earth. The format follows
     the queue, before it launches them.
   - An engine's pixels go up through three buffers in turn: a frame does not wait for the copy of
     the one before.
+- **The clouds of the realtime Earth cost less and come out better** (the Warp backend's
+  `quality="realtime"`, that is `iterate` and `production`): their images change.
+  - The march takes its steps between the lowest base and the highest top of the clouds near each
+    ray, in stretches of ~300 m of ground read at their middle, not from the highest top to the
+    ground: 8 to 64 steps (8 to 40 in `iterate`) instead of 64 for every ray. The realtime
+    environment maps take it too.
+  - At 1080p with one ray a pixel the radiance's kernel takes 33 to 64 % less, and its mean error
+    against the converged march falls by 48 to 73 % (0.32-0.46 levels of 255 to 0.12-0.18).
+  - `RealtimeOptions(cloud_stride=0.0)` takes the exact march back; `quality="exact"` keeps it.
 - The reuse's geometry costs half on the GPU (the pixels' places on the lattice without a unit ray in
   double precision, the grown masks in short passes): 0.5-0.9 ms a frame of `production` at 1080p,
   the images the same but for the last digits (under 1e-3 of a pixel's radiance).

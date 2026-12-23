@@ -28,8 +28,20 @@ _BORDER_ONES = np.ones(4 * BORDER)
 
 @dataclass
 class RealtimeOptions:
-    """The settings of quality "realtime" (quality settings, not a stable interface): the exact
-    cloud march, with the air's marches read from tables made per frame and light.
+    """The settings of quality "realtime" (quality settings, not a stable interface): the cloud
+    march in the stretches that count, with the air's marches read from tables made per frame
+    and light.
+
+    `cloud_stride`: the march between the lowest base and the highest top of the clouds near
+    each ray (kernels.cloud_span), in stretches of that many metres of ground, each read at its
+    middle: at least `cloud_steps_min` and at most the globe's steps, or `cloud_steps` times them
+    with one ray a pixel and no reuse (only grazing rays reach either; what the longer stretches
+    miss, neither the reuse nor the supersampling averages out). 0: the exact march, all of the
+    globe's steps from the clouds' ceiling to the ground, read at each stretch's end. The
+    radiance's GPU time at 1080p with one ray a pixel (RTX 5080) and the mean error against the
+    converged march (levels of 255), from the exact march to this one: 50 deg from the nadir
+    12.4 -> 4.5 ms, 0.46 -> 0.12; 15 deg 4.8 -> 3.2 ms, 0.32 -> 0.15; the terminator 15.9 ->
+    9.0 ms, 0.35 -> 0.18.
 
     From a camera above the air, a ray's air march depends on the ray through its impact
     parameter and its azimuth about the nadir, and on where it ends (the ground, space, the
@@ -56,6 +68,9 @@ class RealtimeOptions:
     glow_u: int = 1024
     adaptive: bool = True
     adaptive_levels: float = 2.0
+    cloud_stride: float = 300.0
+    cloud_steps: float = 0.625
+    cloud_steps_min: int = 8
 
     @classmethod
     def of(cls, value):
@@ -111,7 +126,7 @@ class _PatchMaps(NamedTuple):
     """What the kernels need of a patch beyond its maps, made once per patch (`_patch_maps`)."""
 
     cover_max: torch.Tensor | None
-    top_max: torch.Tensor | None
+    bounds: torch.Tensor  # (lowest base, highest top) near each block, (h, w, 2) float16
     clouds4: torch.Tensor  # (cover, tau, top, thick) packed, (H, W, 4) float16
     box: tuple  # lat0, lat1, lon0, span (rad; on the host, like the rest)
     fade: tuple | None  # the fade's width (m) and feather (rad), or None
@@ -138,7 +153,7 @@ def _patch_maps(patch, globe):
     from ..clouds import patch_top_tiles
 
     fade = tuple(float(t) for t in sources[9:]) or None
-    maps = _PatchMaps(_cover_max(patch, globe), _top_max(patch),
+    maps = _PatchMaps(_cover_max(patch, globe), _bounds(patch, globe),
                       torch.stack([patch.cover, patch.tau, patch.top, patch.thick], dim=-1),
                       patch_top_tiles(patch)[1], fade, int(patch.levels[0, 1]))  # fmt: skip
 
@@ -177,19 +192,46 @@ def _cover_max(patch, globe):
     return c[0, 0].half().contiguous()
 
 
-def _top_max(patch):
-    """Coarse upper bound of patch.top + 0.1 * patch.thick for kernels.shell (8x8 max-pool +
-    1-block dilation: ~1.6 MB for 7168^2, fits in L2 cache)."""
-    h, w = patch.top.shape
+def _widest(x, rows, cols):
+    """The largest value within `rows` and `cols` texels, the columns wrapping."""
+    x = torch.cat([x[..., -cols:], x, x[..., :cols]], dim=-1)
+    x = torch.nn.functional.pad(x, (0, 0, rows, rows), mode="replicate")
+    return torch.nn.functional.max_pool2d(x, (2 * rows + 1, 2 * cols + 1), stride=1)
+
+
+def _bounds(patch, globe):
+    """The (lowest base, highest top) of the patch's clouds near each block of 8 x 8 texels, for
+    kernels.cloud_span: over the ground its samples (at most skip_max_path_m / (2 skip_samples)
+    apart) leave between them, and the texels a bilinear read mixes; 0, 0 without clouds."""
+    pool = torch.nn.functional.max_pool2d
+    h, w = patch.cover.shape
+    lat0, lat1 = float(patch.lat0), float(patch.lat1)
+    reach = 1.05 * (globe.skip_max_path_m / (4 * globe.skip_samples) + 100.0) / EARTH_RADIUS
+    high = min(max(abs(lat0), abs(lat1)) + reach, math.radians(89.99))
     f = next(k for k in (8, 4, 2, 1) if h % k == 0 and w % k == 0)
-    if f == 1:
-        return None
-    t = (patch.top.float() + 0.1 * patch.thick.float())[None, None]
-    t = torch.nn.functional.max_pool2d(t, f, stride=f)
-    t = torch.cat([t[..., -1:], t, t[..., :1]], dim=-1)
-    t = torch.nn.functional.pad(t, (0, 0, 1, 1), mode="replicate")
-    t = torch.nn.functional.max_pool2d(t, 3, stride=1)
-    return t[0, 0].half().contiguous()
+    rows = math.ceil((reach / ((lat1 - lat0) / h) + 2.0) / f)
+    cols = math.ceil((reach / math.cos(high) / (float(patch.span) / w) + 2.0) / f)
+    cols = min(cols, w // f // 2)
+    cloud = _widest((patch.cover > 0).float()[None, None], 1, 1) > 0  # (read with its neighbours)
+    top, thick = patch.top.float()[None, None], patch.thick.float()[None, None]
+    low = torch.finfo(torch.float16).min
+    tops = _widest(pool(torch.where(cloud, top, 0.0), f, f), rows, cols)
+    bases = -_widest(pool(torch.where(cloud, thick - top, low), f, f), rows, cols)
+    bases = torch.where(tops > 0, bases, 0.0)
+    return torch.stack([bases, tops], dim=-1)[0, 0].half().contiguous()
+
+
+def _global_bases(globe):
+    """The lowest base (with the noise's tenth of the thickness) near each block of 4 x 4 texels
+    of the global layer: as far as globe.top_max looks for the tops."""
+    if globe.top.shape != globe.thick.shape or min(globe.top.shape) < 32:
+        low = float(globe.top.min()) - 1.1 * float(globe.thick.max())
+        return torch.full((2, 2), low, dtype=torch.float16, device=globe.top.device)
+    f = 4 if globe.top.shape[0] % 4 == 0 and globe.top.shape[1] % 4 == 0 else 1
+    down = (1.1 * globe.thick - globe.top).float()[None, None]
+    down = torch.nn.functional.max_pool2d(down, f, stride=f)
+    reach = 2 if f == 4 else 4
+    return -_widest(down, reach, reach)[0, 0].half().contiguous()
 
 
 def _warp():
@@ -301,17 +343,6 @@ class FastRenderer:
         if value not in ("exact", "realtime"):
             raise ValueError('quality: "exact" or "realtime"')
         self._quality = value
-        patch = getattr(self, "patch", None)
-        if patch is not None and patch.on != 0:
-            patch.has_top_max = self._use_top_max()
-
-    def _use_top_max(self):
-        """The patch's coarse bound of its cloud tops (`_top_max`) bounds the shell's span in
-        "realtime" only: in "exact" the shell takes the tops themselves, as PyTorch does. The
-        bound lifts the shell's ceiling in a square around each high top, lengthening the
-        march's steps there: a different quadrature, up to ~1 % a pixel (p99 3.9e-3 against
-        PyTorch on the tiled product, 6e-4 without it)."""
-        return int(self._quality == "realtime" and getattr(self, "_patch_top_max", False))
 
     # --- parameters ----------------------------------------------------------------------------
 
@@ -451,6 +482,7 @@ class FastRenderer:
         c.on = int(globe.top_m > 0)
         c.coverage, c.coverage_max = self._array(globe.coverage), self._array(globe.coverage_max)
         c.top, c.top_max = self._array(globe.top), self._array(globe.top_max)
+        c.base_min = self._array(_global_bases(globe))
         c.thick, c.tau = self._array(globe.thick), self._array(globe.tau)
         c.colour = self._tex(globe.cloud)
         self._top_shell(c, globe.top_m)
@@ -520,9 +552,11 @@ class FastRenderer:
         h = self._array(torch.zeros((2, 2), dtype=torch.float16, device=self.renderer.device))
         h4 = self._array(torch.zeros((2, 2, 4), dtype=torch.float16, device=self.renderer.device),
                          dtype=self.wp.vec4h)  # fmt: skip
-        p.cover = p.cover_max = p.top_max = p.tau = p.top = p.thick = h
+        p.cover = p.cover_max = p.tau = p.top = p.thick = h
         p.clouds4 = h4
-        p.has_max = p.has_top_max = 0
+        p.bounds = self._array(torch.zeros((2, 2, 2), dtype=torch.float16,
+                                           device=self.renderer.device), dtype=self.wp.vec2h)
+        p.has_max = 0
         p.clear_r = p.clear_g = p.clear_b = h
         p.relief_h = p.relief_e = p.relief_n = h
         p.terrain_e = p.terrain_n = h
@@ -583,7 +617,7 @@ class FastRenderer:
         maps = _patch_maps(patch, globe)
         if patch.cover.is_cuda:  # (made on the prefetch's stream: see render._handed_over)
             current = torch.cuda.current_stream(patch.cover.device)
-            for t in (maps.cover_max, maps.top_max, maps.clouds4):
+            for t in (maps.cover_max, maps.bounds, maps.clouds4):
                 if t is not None:
                     t.record_stream(current)
         lat0, lat1, p.lon0, p.span = maps.box
@@ -594,10 +628,7 @@ class FastRenderer:
         cover_max = maps.cover_max
         p.has_max = int(cover_max is not None)
         p.cover_max = self._array(cover_max if p.has_max else stub_h, keep=keep)
-        top_max = maps.top_max
-        self._patch_top_max = top_max is not None
-        p.has_top_max = self._use_top_max()
-        p.top_max = self._array(top_max if top_max is not None else stub_h, keep=keep)
+        p.bounds = self._array(maps.bounds, dtype=self.wp.vec2h, keep=keep)
         p.clouds4 = self._array(maps.clouds4, dtype=self.wp.vec4h, keep=keep)
         p.tau = self._array(patch.tau, keep=keep)
         p.top = self._array(patch.top, keep=keep)
@@ -956,7 +987,12 @@ class FastRenderer:
         flag_geo, flag_rays = (geo, n_rays) if whole is None else whole
         stream = self._stream()
         self.clouds.early_exit = self.early_exit
-        self.clouds.steps = int(self.renderer.globe.steps)  # (the globe's, set at any time)
+        steps, options = int(self.renderer.globe.steps), self.options  # (set at any time)
+        stride = options.cloud_stride if self._quality == "realtime" else 0.0
+        if stride > 0 and geo.ss == 1 and self.renderer.reuse is None:
+            steps = max(round(options.cloud_steps * steps), 1)
+        march = (stride, steps, options.cloud_steps_min)
+        self._march(march)
         self._moon[kind].zero_()
         if moon and moon_grid is None:
             self._moon[kind].fill_(1)
@@ -991,12 +1027,13 @@ class FastRenderer:
         if geo.tiled:  # whole blocks of 32 x 8 pixels (kernels.tile_pixel)
             n_out = -(-geo.width // 32) * -(-geo.rows // 8) * 256
         if adaptive:
-            return self._adaptive(inputs, out, n_out, hidden, geo.width, geo.rows, stream)
+            return self._adaptive(inputs, out, n_out, hidden, geo.width, geo.rows, stream, march)
         none = [self._list_stub, self._vec_stub, self._vec_stub]
         wp.launch(k.radiance, dim=n_out, inputs=[*inputs, pick, mode, 0, *none, flat],
                   device=self.device, stream=stream)  # fmt: skip
 
         def fill(need, dst=None, idx=None):
+            self._march(march)
             st = self._stream()
             target = flat if dst is None else wp.from_torch(dst.view(-1, 3), dtype=wp.vec3)
             n_sub = int(geo.ss * geo.ss) if geo.mode == 0 else 1
@@ -1034,6 +1071,7 @@ class FastRenderer:
                           device=self.device, stream=st)  # fmt: skip
 
         def rerun(dst=None):
+            self._march(march)
             target = flat if dst is None else wp.from_torch(dst.view(-1, 3), dtype=wp.vec3)
             wp.launch(k.radiance, dim=n_out, inputs=[*inputs, pick, mode, 0, *none, target],
                       device=self.device, stream=self._stream())  # fmt: skip
@@ -1043,7 +1081,12 @@ class FastRenderer:
         fill.geo = geo  # (its launches read it as it is then: reuse.WorldReuse changes it)
         return fill
 
-    def _adaptive(self, inputs, out, n_out, hidden, width, rows, stream):
+    def _march(self, march):
+        """The clouds' march of a frame: its stride and its steps. Its fills set it again (a map
+        made between has its own)."""
+        self.clouds.stride, self.clouds.steps, self.clouds.steps_min = march
+
+    def _adaptive(self, inputs, out, n_out, hidden, width, rows, stream, march):
         """_launch's radiance with the adaptive supersampling (RealtimeOptions): the first and
         last sub-rays of every pixel, their mean where they agree (_chosen), the pixel's other
         sub-rays where they do not (the whole pixel's mean, as without it). With `hidden`, the
@@ -1083,6 +1126,7 @@ class FastRenderer:
         state = {"drawn": drawn}
 
         def fill(need, idx=None):
+            self._march(march)
             need = need.reshape(rows, width).to(out.device) != 0
             stream = self._stream()
             ring = (pool(need.float()[None, None], 5, 1, 2)[0, 0] > 0) & ~state["drawn"]

@@ -1090,6 +1090,25 @@ straightforward computation):
   |x| − R (two radii of 6.4e6 m: ~0.5 m of rounding, ~0.02 optical depths in a thick cloud)
   but (|x|² − R²)/(|x| + R) with |x|² − R² = q + d(2b + d), q = |o|² − R² from float64 and
   b = o·r per ray: ~0.05 m. Images within 2e-5 of the float64 march, 10 % less GPU time.
+- **The realtime tier's cloud march** (`quality="realtime"`, `RealtimeOptions.cloud_stride`). The
+  64 steps of the exact march go from the highest cloud near the ray to the ground, many of them
+  through clear air. The realtime one first looks up, along the ray and over coarse blocks, the
+  lowest base and the highest top of the clouds near it, and marches only between them (to the
+  ground on spans over 60 km, and where a patch fades into the global layer), in stretches of
+  300 m of ground while 8 to 64 of them reach (longer ones on spans over 19 km), or 8 to 40 with
+  one ray a pixel and no reuse (over 12 km), each read at its middle and, where the ray enters a
+  cloud, from the entry.
+  With short stretches it converges to the exact march of 2048 steps, pixel by pixel within 3 %
+  of the brightest in the tests' scenes; on spans over 60 km its samples are sparse, as the exact
+  march's, and a lone tower between two of them can lose its tip. The environment maps of a
+  realtime renderer take it too. On an RTX 5080 at 1920 x 1080, one ray a pixel, the
+  radiance's kernel and the mean error against the converged march (levels of 255):
+
+  | View | Exact march | Realtime march |
+  |---|---|---|
+  | 50° from the nadir | 12.4 ms, 0.46 | 4.5 ms, 0.12 |
+  | 15° from the nadir | 4.8 ms, 0.32 | 3.2 ms, 0.15 |
+  | the terminator | 15.9 ms, 0.35 | 9.0 ms, 0.18 |
 - **CUDA graphs** (`_core.graphed`, `EarthRenderer(cuda_graphs=...)`). The long loops of small
   kernels (the cloud march's 64 steps, the air marches' 32, the shell and occupancy samples)
   are captured once as CUDA graphs and replayed, for calls of up to ~1 M rays (the ray counts
