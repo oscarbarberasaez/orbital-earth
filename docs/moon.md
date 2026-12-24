@@ -91,7 +91,8 @@ its histogram matched, so that row checks shapes and shadows, not brightness.
 - The umbra's brightness changes by a factor of some units from one eclipse to the next, with the
   clouds and the ash in the Earth's air: here it is a clean eclipse's, fitted to one (2011).
 - An environment map narrower than ~256 pixels may miss the Earth's 1.9 degrees.
-- No light bounced from one slope into the shadow of another.
+- No light bounced from one slope into the shadow of another: by brute force in six places of the
+  relief it would be 0.0005 - 0.006 of the Sun's (0.013 at most), 1 to 6 levels of 255 in the image.
 - Detail ends at ~100 m: below ~60 km the ground looks soft.
 - The relief's sources have small steps of their own (along some meridians of whole degrees, and
   where the two meet at 60 deg N and S) and a few false peaks: under a low Sun, faint straight

@@ -7,7 +7,7 @@ The same server, client, steps and engines with Mars under the satellite. A prod
 
 ```bash
 pip install -e ".[fast,mars]"
-orbital-earth mars-download --raw ~/mars/raw                       # ~18 GB, once
+orbital-earth mars-download --raw ~/mars/raw                       # ~19 GB, once
 orbital-earth mars-build --raw ~/mars/raw --output ~/mars/product  # 13 GB, ~15 minutes
 python examples/moon_mars_orbit.py --globe ~/mars/product --body mars --output runs/mars
 ```
@@ -45,7 +45,8 @@ clouds and the frost gets them alone, in a minute, with `mars-build --weather`.
 - **Twilight and the blue glow** around the setting Sun come out of the dust's phase function, that
   is narrower in blue: nothing is painted.
 - **Clouds of water ice**: MARCI's daily maps of the same year (Wolff et al. 2019), a day every
-  10 deg of season, the gaps between its orbits filled from the days next to it: the aphelion's belt,
+  10 deg of season, the gaps between its orbits filled from the days next to it (one gives way to
+  the next in a day): the aphelion's belt,
   the caps over the volcanoes, Hellas, the edges of the polar hoods. A layer at the height CRISM saw
   at the limb by season and latitude (Smith et al. 2013), over the volcanoes' tops. They take no
   light; how they spread it is the phase function their maps were made with (droxtals of 3 um, the
@@ -53,6 +54,14 @@ clouds and the frost gets them alone, in a minute, with `mars-build --weather`.
   peak of what they diffract; their light scattered more than once is from the same tables as the dust's, and they throw
   a soft shadow, light the ground and are lit by it. With the Sun under the horizon its light
   crosses them twice.
+  What the maps have over the ground's ice and within 2 deg of it is left out: beside the caps their
+  depth falls from 0.2 - 0.7 to a tenth in that distance, at both poles and in all seasons, and that is
+  the ice of the ground taken for a cloud. Over it the clouds are a guess, from those around.
+- **The lasting ice of the caps**: the south's is HRSC's. HRSC saw the north's through a haze, that
+  hides half of it: its shapes are those of the Viking's colour mosaic, moved some 9 km to agree with
+  the finer one and with the relief (under 2 km off now), and its brightness OMEGA's, an albedo of 0.5
+  (Langevin et al. 2005: ~0.5 over the ice at 1.085 um, 0.46 - 0.52 in the crater Korolev and up to
+  0.7 in small bright places, that are not brighter here).
 - **Frost of CO2** by season: the map of where it is likely (Diniega et al. 2025), cut where the caps
   have the areas of Piqueux et al. 2015; but the south's that withdraws, at a chance of a half, that
   is where its edge is seen in the visible. How bright it is, Schmidt et al. 2010's; its colour, the
@@ -101,7 +110,7 @@ scattered more than once. DISORT's comparison runs with `PythonicDISORT` install
 ## Limits
 
 - The clouds are those of a day of Mars year 33 (2015 - 2017), seen at 3 in the afternoon: not the
-  date's, they do not move, and the map changes at once every 10 deg of season (some 19 days; that
+  date's, they do not move, and a map stands for 10 deg of season (some 19 days; that
   of 280 - 290 is of 291 - 295: there are no maps before).
   Nothing under ~7 km has a shape. The polar night was not seen: a hood ends in a guess.
 - Within some 3 deg of the Sun a thick cloud is up to half as bright again as it is: what it diffracts
@@ -113,7 +122,9 @@ scattered more than once. DISORT's comparison runs with `PythonicDISORT` install
 - The dust is a typical year's, not the date's: no map exists for dates to come, nor global storms.
 - Over ~50 km the air is that of most days, almost clear: in half of CRISM's profiles there is next
   to nothing up there, and in one of six a thin haze, as in HRSC's above, that is not here.
-- The colour of the north cap (cream: ice with dust) is HRSC's mosaic's, not checked against another.
+- The colour of the north's ice (its green and blue, 0.38 and 0.29 for a red of 0.50) is an estimate
+  from HRSC's contrast between the ice and its troughs, its haze taken off by hand; its red is
+  OMEGA's in the near infrared. It is one brightness all over, and the same all summer.
 - The relief has the seams of its source: straight steps of some metres between HRSC's strips and
   MOLA, and spikes within 2 deg of the poles, where MOLA has no tracks. A low Sun shows them.
 - The deep twilight is up to a quarter too dark (the tables are of a flat air).
@@ -122,7 +133,7 @@ scattered more than once. DISORT's comparison runs with `PythonicDISORT` install
 ## Sources
 
 `mars-download` brings the relief (HRSC and MOLA's blend at 200 m, Fergason et al. 2018), the
-Viking's mosaic (MDIM 2.1, 232 m), HRSC's colour (Michael et al. 2025, DLR), TES's albedo
+Viking's mosaics (MDIM 2.1, 232 m, and the colour one, 925 m), HRSC's colour (Michael et al. 2025, DLR), TES's albedo
 (Christensen et al. 2001, ASU), the clouds' maps (MARCI, Malin Space Science Systems: cite Wolff et
 al. 2019, Icarus 332, 24), the frost's (Diniega et al. 2025, PSJ 6, 209; ASU) and the dust's
 (Montabone et al. 2015, Icarus 251, 65; the Internet Archive's copy). These last are

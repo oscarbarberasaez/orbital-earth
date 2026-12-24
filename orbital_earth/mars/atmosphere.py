@@ -82,12 +82,20 @@ def _maps(folder, name):
     return np.load(path, mmap_mode="r") if path.exists() else None
 
 
+CHANGE = 0.05  # the clouds' maps give way to the next in half a degree of season: a day
+
+
 def ice_map(folder, when, shape=(60, 120)):
     """(lat, lon): the depth of the clouds of water ice: the map of the season's day (not a mean of
-    two, that would wash their shapes out)."""
+    two, that would wash their shapes out: only for a day, as one gives way to the next)."""
     maps = _maps(folder, "ice.npy")
     if maps is not None:
-        return 4 * (maps[int(season(when) / 10) % 36] / np.float32(255)) ** 2
+        x = season(when) / 10
+        i = round(x)  # (the nearest change, from the map i - 1 to the map i)
+        w = min(max((x - i) / CHANGE + 0.5, 0.0), 1.0)
+        depth = [4 * (maps[(i - 1 + k) % 36] / np.float32(255)) ** 2 if part else 0.0
+                 for k, part in enumerate((1 - w, w))]  # fmt: skip
+        return np.float32((1 - w) * depth[0] + w * depth[1])
     # the aphelion's belt alone: 10 S - 30 N, Ls 40 - 150
     lat = 90 - (np.arange(shape[0]) + 0.5) * 180 / shape[0]
     ls = (season(when) - 95 + 180) % 360 - 180
@@ -107,10 +115,15 @@ def ice_heights(when, count=181):
 
 def frost_map(folder, when):
     """(lat, lon): the share of the ground under the season's frost."""
+    return frost_cover(folder, season(when))
+
+
+def frost_cover(folder, ls):
+    """`frost_map` at a season (deg)."""
     maps = _maps(folder, "frost.npy")
     if maps is None:
         return np.zeros((60, 120), np.float32)
-    x = season(when) / 10 - 0.5
+    x = ls / 10 - 0.5
     i, f = math.floor(x), x - math.floor(x)
     p = ((1 - f) * maps[i % 36] + f * maps[(i + 1) % 36]) / 255
     edge = (1 - f) * FROST_EDGE[:, i % 36] + f * FROST_EDGE[:, (i + 1) % 36]

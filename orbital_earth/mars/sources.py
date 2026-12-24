@@ -8,7 +8,8 @@
   at 620 nm with the spectra of Erard and Calvin 1997, and on it the finer contrasts of HRSC's
   mosaic (Michael et al. 2025, 2 km) and of the Viking's (MDIM 2.1, 232 m, its shading taken out);
 - its colour: the ratios of the channels by the brightness, of the same spectra, with HRSC's local
-  ones; and the ice of the caps, HRSC's;
+  ones; and the ice of the caps: the south's, HRSC's; the north's, where the Viking's colour mosaic
+  (925 m) has it, as bright as OMEGA saw it (Langevin et al. 2005);
 - the dust in the air: Montabone et al. 2015, Mars year 33;
 - the clouds of water ice: MARCI's daily maps of that year (Wolff et al. 2019; MSSS);
 - the frost of CO2: how likely it is by season (Diniega et al. 2025; ASU).
@@ -33,6 +34,7 @@ FILES = {
     "mdim232.tif": USGS + "Mars_Viking_MDIM21_Mosaic_global_232m.tif",
     "00-nd-eqc.tif": DLR + "00-nd-eqc.tif", "01-re-eqc.tif": DLR + "01-re-eqc.tif",
     "02-gr-eqc.tif": DLR + "02-gr-eqc.tif", "03-bl-eqc.tif": DLR + "03-bl-eqc.tif",
+    "viking925.tif": USGS + "Mars_Viking_ClrMosaic_global_925m.tif",
     "tes_albedo.vic": ASU + "?SERVICE=WMS&REQUEST=GetMap&FORMAT=image/vicar&WIDTH=2880&HEIGHT=1440"
     "&SRS=JMARS:4&BBOX=-180,-90,180,90&STYLES=&VERSION=1.1.1&LAYERS=TES_Lambert_Albedo_numeric",
     "dust_my33.nc": LMD + "dataset_v2/dustscenario_MY33_v2-1.nc",
@@ -63,10 +65,19 @@ COLOUR_ROWS = 2048
 RED, GREEN, BLUE = (0.055, 0.545), (0.598, -0.49), (0.378, -0.45)
 # of clouds: the days a map, and in texels a swath's soft edge and what is wide
 DAYS, SOFT, WIDE = 7, 12.0, 24.0
+# (from the ground's ice, 2 deg; half the side of the map about a pole)
+CAP, AROUND = 16.0, 448
 # its days from 19 June 2015 without a map (from, to)
 NONE = ((11, 12), (42, 43), (70, 74), (102, 104), (133, 135), (137, 141), (221, 230), (309,
          312), (489, 492), (535, 562), (662, 665))  # fmt: skip
 ICE_SCALE = 1.07  # the ice's factor over HRSC's
+# the north's lasting ice, at (30, 0, 30) deg: Lambert albedos of 0.50 (OMEGA's at 1.085 um:
+# Langevin et al. 2005, Science 307, 1581), 0.38 and 0.29 (from HRSC's contrast between the ice
+# and its troughs)
+NORTH_ICE = np.array([0.46, 0.35, 0.267], np.float32)
+# where the Viking's colour has a place of the finer mosaic, about the north pole (deg from it,
+# along 0 E and 90 E): it is some 9 km off
+VIKING = (1.0002, -0.0017, 0.0973), (-0.0065, 0.9924, -0.1001)
 
 
 def _raw(path):
@@ -209,12 +220,38 @@ def surface(raw, log=print):
     # (nearer the equator the mosaic has frosts and clouds of its days)
     lat = 90 - (np.arange(5334) + 0.5)[:, None] / ppd
     x = np.clip((_blur(blue, 1.0) - 0.115) / 0.075, 0, 1)
-    x = x * np.clip(np.maximum(lat - 72, -lat - 66) / 4, 0, 1)
+    x = x * np.clip((-lat - 66) / 4, 0, 1)
     x = (x * x * (3 - 2 * x))[..., None]
     ice = np.clip(ICE_SCALE * np.stack([0.5 * red + 0.5 * green, 0.7 * green + 0.3 * red * 0.8,
                                         blue], -1), 0.05, 0.8)  # fmt: skip
     log(f"ice over {100 * float((x[..., 0] * np.cos(np.radians(lat))).mean() * np.pi / 2):.1f} %")
-    return np.float32((1 - x) * out + x * ice)
+    out = np.float32((1 - x) * out + x * ice)
+    # the north's, that HRSC saw through a haze: its shapes are the Viking's
+    north = _north_ice(raw)[..., None]
+    out[: len(north)] += north * (NORTH_ICE - out[: len(north)])
+    return out
+
+
+def _north_ice(raw):
+    """(593, 10668) float32: the share of the ground under the north's lasting ice, from 90 N to 70
+    N, of the Viking's colour mosaic (its violet), put on the finer one's places (`VIKING`)."""
+    import cv2
+    import rasterio
+    from rasterio.enums import Resampling
+
+    with rasterio.open(Path(raw) / "viking925.tif") as d:
+        rows = round(d.height * 24 / 180)
+        a = d.read(3, window=((0, rows), (0, d.width)), out_shape=(711, 10668),
+                   resampling=Resampling.average)  # fmt: skip
+    a = np.pad(np.float32(a), ((0, 0), (2, 2)), "wrap")
+    r = (np.arange(593)[:, None] + 0.5) * 180 / 5334
+    lon = np.radians((np.arange(10668) + 0.5) * 360 / 10668 - 180)
+    (x, y), move = (r * np.cos(lon), r * np.sin(lon)), np.array(VIKING)
+    x, y = (m[0] * x + m[1] * y + m[2] for m in move)
+    col = (np.degrees(np.arctan2(y, x)) + 180) * 10668 / 360 + 1.5
+    a = cv2.remap(a, np.float32(col), np.float32(np.hypot(x, y) * 5334 / 180 - 0.5),
+                  cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)  # fmt: skip
+    return np.clip((a - 85) / 135, 0, 1) * np.float32(np.clip((20 - r) / 2, 0, 1))
 
 
 def dust(raw):
@@ -270,12 +307,14 @@ def cloud_days():
 
 
 def _day(path):
-    """(the depth of the ice from 90 N and 0 E, where it is good) of a daily map."""
+    """(the depth of the ice from 90 N and 0 E, where it is good, the ground's ice) of a daily
+    map."""
     import cv2
 
     x = _fits(path)
     ice, cap, hour = (np.roll(x[n][0][::-1], 1440, 1) for n in ("TAUICE", "POLARCAP", "LTST"))
-    good = np.isfinite(ice) & ~(cap > 0)
+    cap = cap > 0
+    good = np.isfinite(ice) & ~cap
     ice = np.float32(np.where(good, np.maximum(ice, 0), 0))
     # (lines of a texel or two are of the instrument)
     good &= ice - cv2.medianBlur(ice, 5) < 0.1
@@ -285,47 +324,95 @@ def _day(path):
         seam[:, 1:] |= np.abs(np.diff(hour, axis=1)) > 0.2
         seam[1:] |= np.abs(np.diff(hour, axis=0)) > 0.2
     seam[:, 1438:1442] = True  # (its own first and last columns)
-    return ice, good & ~seam
+    return ice, good & ~seam, cap
+
+
+def _cloud_map(days):
+    """The depth of the clouds on a grid of 0.125 deg, and where a day saw them, from `_day` of
+    each day, the best first."""
+    import cv2
+
+    # (a day's edge of the polar cap may be missing, and beside it the ground's ice reads as cloud)
+    cap = np.uint8(2 * sum(np.uint8(c) for _, _, c in days) < len(days))
+    clear = cv2.distanceTransform(cap, cv2.DIST_L2, 5) > CAP if not cap.all() else cap > 0
+    days = [(ice, good & clear) for ice, good, _ in days]
+    many = np.float32(sum(good for _, good in days))
+    mean = _blur(np.float32(sum(ice * good for ice, good in days)), WIDE)
+    mean /= np.maximum(_blur(many, WIDE), 1e-3)
+    depth, left = np.zeros(many.shape, np.float32), np.ones(many.shape, np.float32)
+    for ice, good in days:
+        level = _blur(ice * good, WIDE) / np.maximum(_blur(np.float32(good), WIDE), 1e-3)
+        edge = cv2.distanceTransform(np.uint8(good), cv2.DIST_L2, 5)
+        w = np.clip((edge - 1) / SOFT, 0, 1)
+        w = left * w * w * (3 - 2 * w)
+        depth += w * np.maximum(ice - level + mean, 0)
+        left -= w
+    # where no day saw (the ground's ice, the night): what is around it, less the farther
+    seen = 1 - left
+    far = _blur(depth, 3 * WIDE) / (_blur(seen, 3 * WIDE) + 0.05)
+    depth += left * (_blur(depth, WIDE) + 0.05 * far) / (_blur(seen, WIDE) + 0.05)
+    return depth, seen
+
+
+def _polar(x, north):
+    """A map from 90 N and 0 E of 0.125 deg about a pole: as far from it, the same deg a texel."""
+    import cv2
+
+    at = np.arange(2 * AROUND) - AROUND + 0.5
+    row = np.hypot(at[:, None], at) - 0.5
+    lon = np.degrees(np.arctan2(at[:, None], at)) % 360
+    x = np.pad(np.float32(x), ((0, 0), (2, 2)), "wrap")
+    return cv2.remap(x, np.float32(lon / 0.125 + 1.5), np.float32(row if north else 1439 - row),
+                     cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)  # fmt: skip
+
+
+def _from_polar(x, north, rows):
+    """`_polar`'s inverse, of the map's `rows` nearest to the pole, the nearest first."""
+    import cv2
+
+    r, lon = np.arange(rows)[:, None] + 0.5, np.radians((np.arange(2880) + 0.5) * 0.125)
+    at = [np.float32(r * f(lon) + AROUND - 0.5) for f in (np.cos, np.sin)]
+    x = cv2.remap(x, *at, cv2.INTER_LINEAR)
+    return x if north else x[::-1]
 
 
 def clouds(raw, out, workers=4, log=print):
     """`out`/ice.npy (36, 1440, 2880) uint8, from 90 N and 0 E: the depth of the clouds of water
     ice in MARCI's daily maps, 4 (code / 255)^2, a day every 10 deg of Ls. Its orbits leave gaps
     between their swaths: the days next to it show through them, their edges soft. What is wider
-    than some degrees is the mean of the days': a swath's own level changes across it."""
+    than some degrees is the mean of the days': a swath's own level changes across it. Poleward
+    of 50 deg all of it is done about the pole, where a degree of longitude is nothing. What they
+    have over the ground's ice, and within 2 deg of it, is not taken: neither where their own mask
+    says so nor under the frost of `out`/frost.npy."""
     from concurrent.futures import ThreadPoolExecutor
 
     import cv2
 
-    def around(x, sigma):
-        return _blur(np.pad(np.float32(x), ((0, 0), (256, 256)), "wrap"), sigma)[:, 256:-256]
+    from .atmosphere import frost_cover
 
-    def one(files):
+    def one(ls, files):
         paths = [Path(raw) / "clouds" / f for f in files]
         days = [_day(p) for p in paths if p.exists()]
         if not days:
             raise FileNotFoundError(f"{paths[0]}: no day of its map is there (mars-download)")
-        many = np.float32(sum(good for _, good in days))
-        mean = around(sum(ice * good for ice, good in days), WIDE)
-        mean /= np.maximum(around(many, WIDE), 1e-3)
-        depth, left = np.zeros((1440, 2880), np.float32), np.ones((1440, 2880), np.float32)
-        for ice, good in days:
-            level = around(ice * good, WIDE) / np.maximum(around(good, WIDE), 1e-3)
-            wide = cv2.copyMakeBorder(np.uint8(good), 1, 1, 64, 64, cv2.BORDER_WRAP)
-            wide[0], wide[-1] = wide[1], wide[-2]
-            edge = cv2.distanceTransform(wide, cv2.DIST_L2, 5)[1:-1, 64:-64]
-            w = np.clip((edge - 1) / SOFT, 0, 1)
-            w = left * w * w * (3 - 2 * w)
-            depth += w * np.maximum(ice - level + mean, 0)
-            left -= w
-        # where no day saw (the ground's ice, the night): what is around it, less the farther
-        seen = 1 - left
-        depth += left * around(depth, WIDE) / np.maximum(around(seen, WIDE), 0.05)
+        frosty = cv2.resize(frost_cover(out, ls), (2880, 1440)) > 0.3
+        days = [(ice, good, cap | frosty) for ice, good, cap in days]
+        wide = [[np.pad(x, ((0, 0), (256, 256)), "wrap") for x in d] for d in days]
+        depth, seen = (x[:, 256:-256].copy() for x in _cloud_map(wide))
+        rows = 360  # (to 45 deg)
+        w = np.clip((rows - np.arange(rows)[:, None]) / 80, 0, 1)
+        w = np.float32(w * w * (3 - 2 * w))
+        for north in (True, False):
+            near = [(_polar(ice, north), _polar(good, north) > 0.99, _polar(cap, north) > 0.5)
+                    for ice, good, cap in days]  # fmt: skip
+            at, v = (slice(0, rows), w) if north else (slice(1440 - rows, 1440), w[::-1])
+            for x, y in zip((depth, seen), _cloud_map(near), strict=True):
+                x[at] += v * (_from_polar(y, north, rows) - x[at])
         return np.uint8(np.rint(255 * np.sqrt(np.clip(depth / 4, 0, 1)))), float(seen.mean())
 
     maps = np.lib.format.open_memmap(Path(out) / "ice.npy", "w+", np.uint8, (36, 1440, 2880))
     with ThreadPoolExecutor(min(workers, 4)) as pool:
-        for i, (m, seen) in enumerate(pool.map(one, [f for _, f in cloud_days()])):
+        for i, (m, seen) in enumerate(pool.map(one, *zip(*cloud_days(), strict=True))):
             maps[i] = m
             log(f"clouds {i + 1}/36: {100 * seen:.0f} % seen")
     maps.flush()

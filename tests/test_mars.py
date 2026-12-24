@@ -174,6 +174,48 @@ def test_the_frosts_edge(tmp_path):
     assert min(covers) < 60 and max(covers) > 180
 
 
+def test_the_clouds_about_a_pole():
+    """There and back a map of clouds is itself, and even about the pole; what is read as cloud
+    beside the ground's ice is not one, not even on the day whose mask lacks a piece."""
+    from orbital_earth.mars import sources
+
+    lat, lon = (np.arange(n) + 0.5 for n in (1440, 2880))
+    lat, lon = np.meshgrid(90 - lat / 8, np.radians(lon / 8), indexing="ij")
+    x, y = (90 - lat) * np.cos(lon), (90 - lat) * np.sin(lon)
+    smooth = np.float32(1 + 0.02 * x + 0.5 * np.sin(y / 9))
+    for north in (True, False):
+        m = smooth if north else smooth[::-1]
+        back = sources._from_polar(sources._polar(m, north), north, 360)
+        assert np.abs(back - (m[:360] if north else m[-360:]))[2:-2].max() < 0.01
+
+    far = np.hypot(*np.mgrid[-447.5:448, -447.5:448]) / 8  # deg from the pole
+    cap = far < 15
+    ice = np.float32(np.where(far < 16.5, 0.8, 0.1))  # (a ring of 1.5 deg beside the cap)
+    days = [(np.where(cap, 0, ice), ~cap, cap) for _ in range(6)]
+    piece = cap & (np.arange(896) > 700)
+    days.insert(0, (np.where(cap & ~piece, 0, ice), ~cap | piece, cap & ~piece))
+    depth, seen = sources._cloud_map(days)
+    assert depth.max() < 0.12 and depth[far > 20].min() > 0.08
+    assert seen[far < 16].max() == 0
+
+
+def test_a_map_of_clouds_gives_way_to_the_next(tmp_path):
+    """In a day about the change of season: before and after it, each map alone."""
+    x = np.zeros((36, 8, 16), np.uint8)
+    x[17], x[18] = 100, 200
+    np.save(tmp_path / "ice.npy", x)
+    old, new = (4 * (c / 255) ** 2 for c in (100, 200))
+    seen = {}
+    for hour in range(0, 24 * 24, 6):
+        when = np.datetime64("2025-11-18T00:00:00") + np.timedelta64(hour, "h")
+        when = f"{when}Z"
+        seen[frames.season(when)] = float(atmosphere.ice_map(tmp_path, when)[0, 0])
+    ls, depth = np.array(list(seen)), np.array(list(seen.values()))
+    assert np.allclose(depth[(ls > 171) & (ls < 179.7)], old)
+    assert np.allclose(depth[(ls > 180.3) & (ls < 189)], new)
+    assert (np.diff(depth) >= 0).all() and np.diff(depth).max() < 0.4 * (new - old)
+
+
 def test_the_ices_phase():
     """Its mean over the sphere is 1, it is the line read off Wolff's figure out of its peak, and
     the share that goes on with the beam is not in the scaled depth."""
