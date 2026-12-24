@@ -35,7 +35,8 @@ from 114 km; the product has 111 m (273 texels a degree).
 - **Shadows** marched to the Sun over the same relief, with the penumbra of the Sun's disc; the
   steps shorten where the ray grazes the ground.
 - **Reflectance**: LROC WAC's normalised mosaic at 643 nm, its colour from 415, 566 and 643 nm, and
-  Hapke's function for the angles.
+  Hapke's function for the angles (Sato et al. 2014), with the parameters of a sea or of the
+  highlands by how dark the place is: a sea sends more light back the way it came.
 - **Limb**: sharp, bright up to its last pixel, and black right after it. The Moon has no air, and
   its soil sends light back at grazing views: its limb does not darken as a ball's does.
 - **The Earth** in the sky where the ephemerides put it, with its phase, drawn by the Earth's own
@@ -57,10 +58,10 @@ RTX 5080, 1920 x 1080 a camera, the server's composition included (`examples/moo
 
 | Cameras | 2 x 2 rays, Sun at mid height | 2 x 2 rays, Sun at the horizon | 1 ray |
 |---|---|---|---|
-| 1 | 119 | 83 | 119 |
-| 2 | 56 | 32 | |
-| 3 | 35 | 23 | |
-| 4 | 25 | 19 | 43 |
+| 1 | 110 | 85 | 104 |
+| 2 | 52 | 42 | |
+| 3 | 33 | 27 | |
+| 4 | 24 | 21 | 40 |
 
 ## Checked
 
@@ -74,6 +75,7 @@ RTX 5080, 1920 x 1080 a camera, the server's composition included (`examples/moo
 | Automatic exposure, 6 heights of the Sun | the exposures of Apollo's crews | within 0.6 EV |
 | Colour | the ROLO telescope's model | ~1 % |
 | Angles (Hapke's function) | two empirical fits of LROC's | 8 - 12 % |
+| The same, seas and highlands, phases of 5 to 90 deg | LROC's own maps of the parameters, 40 N - 40 S (the line was fitted to their medians) | 1 - 2 % rms, 4 % in the seas at 90 deg (a single set for the whole Moon: up to 8 %) |
 | Penumbra | Mallama 2022's magnitudes | +-0.05 - 0.1 mag |
 
 The Sun of the photograph of Copernicus is not known here: it was fitted (azimuth 258, elevation 36 deg) and
@@ -81,8 +83,11 @@ its histogram matched, so that row checks shapes and shadows, not brightness.
 
 ## Limits
 
-- **Provisional**: the absolute level and its change with the phase angle, +-15 %. LROC's own two
-  products differ by 17 % between phases 30 and 60 deg.
+- **Provisional**: the absolute level and its change with the phase angle, +-15 %: Sato et al.
+  give no absolute uncertainty. LROC's mosaic normalised at 60 deg is 10 % under what its own maps
+  of parameters give there, and the one used here, at 30 deg, 3 - 5 % over.
+- LROC looked straight down: views more than ~30 deg from the vertical, the limb above all, phases
+  over 97 deg and a Sun lower than 15 deg are Hapke's function carried past the data.
 - The umbra's brightness changes by a factor of some units from one eclipse to the next, with the
   clouds and the ash in the Earth's air: here it is a clean eclipse's, fitted to one (2011).
 - An environment map narrower than ~256 pixels may miss the Earth's 1.9 degrees.

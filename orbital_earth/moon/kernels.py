@@ -18,6 +18,16 @@ EARTH_RADIUS = wp.constant(0.0166)  # rad, seen from the Moon
 
 
 @wp.struct
+class Hapke:  # the model's parameters in the three channels, and h(30, 0, 30)
+    w: wp.vec3
+    b: wp.vec3
+    c: wp.vec3
+    bs: wp.vec3
+    hs: wp.vec3
+    normal: wp.vec3
+
+
+@wp.struct
 class Scene:
     atlas: wp.array(dtype=wp.vec4us)  # (slots x SIDE x SIDE): height, east and north slope, albedo
     page: wp.array(dtype=wp.int32)  # each block's slot, or -1
@@ -47,12 +57,11 @@ class Scene:
     sky_x: wp.vec3
     sky_y: wp.vec3
     earth_at: wp.vec3  # the Earth's centre
-    w: wp.vec3  # Hapke's parameters of the three channels, and 1 / h(30, 0, 30)
-    b: wp.vec3
-    c: wp.vec3
-    bs: wp.vec3
-    hs: wp.vec3
-    norm: wp.vec3
+    hapke: Hapke  # of the sea
+    more: Hapke  # what the highlands add to it
+    bend: wp.vec3  # h(30, 0, 30) half way over the line between them, 4 times
+    sea: float  # the factor at 643 nm of the sea, and 1 / (the highlands' over it)
+    rise: float
     tan_theta: float
     shadow_steps: int
     shadow_growth: float
@@ -67,6 +76,7 @@ class View:
     below: float  # |origin|^2 - radius^2 (made in float64)
     rays: wp.mat33  # (u, v, 1) of a pixel -> its ray
     width: int
+    height: int
     ss: int
     pixel: float  # rad, what a sample must resolve
 
@@ -230,14 +240,28 @@ def _amb(x: float, w: float, r0: float) -> float:
 
 
 @wp.func
-def hapke(s: Scene, mu0: float, mu: float, cg: float) -> wp.vec3:
-    """photometry.hapke in the three channels over its value at (30, 0, 30) deg."""
-    return wp.cw_mul(hapke_of(s, s.w, mu0, mu, cg), s.norm)
+def soil(s: Scene, factor: float) -> Hapke:
+    """The parameters of a ground by its factor at 643 nm (photometry.mix_of)."""
+    x = wp.clamp((factor - s.sea) * s.rise, -0.2, 1.2)
+    q = Hapke()
+    q.w = s.hapke.w + s.more.w * x
+    q.b = s.hapke.b + s.more.b * x
+    q.c = s.hapke.c + s.more.c * x
+    q.bs = s.hapke.bs + s.more.bs * x
+    q.hs = s.hapke.hs + s.more.hs * x
+    q.normal = s.hapke.normal + s.more.normal * x + s.bend * (x * (1.0 - x))
+    return q
 
 
 @wp.func
-def hapke_of(s: Scene, albedo: wp.vec3, mu0: float, mu: float, cg: float) -> wp.vec3:
-    """photometry.hapke for a single scattering `albedo`, the other parameters the scene's."""
+def hapke(s: Scene, q: Hapke, mu0: float, mu: float, cg: float) -> wp.vec3:
+    """photometry.hapke in the three channels over its value at (30, 0, 30) deg."""
+    return wp.cw_div(hapke_of(s, q, mu0, mu, cg), q.normal)
+
+
+@wp.func
+def hapke_of(s: Scene, q: Hapke, mu0: float, mu: float, cg: float) -> wp.vec3:
+    """photometry.hapke in the three channels."""
     if mu0 <= 0.0 or mu <= 0.0:
         return wp.vec3(0.0)
     si = wp.sqrt(wp.max(1.0 - mu0 * mu0, 0.0))
@@ -258,28 +282,28 @@ def hapke_of(s: Scene, albedo: wp.vec3, mu0: float, mu: float, cg: float) -> wp.
     etai = chi * (mu0 + si * tt * e2i / (2.0 - e1i))
     etae = chi * (mu + se * tt * e2e / (2.0 - e1e))
     if mu0 >= mu:  # i <= e
-        q = 2.0 - e1e - psi / PI * e1i
-        x = chi * (mu0 + si * tt * (cpsi * e2e + s2 * e2i) / q)
-        y = chi * (mu + se * tt * (e2e - s2 * e2i) / q)
+        den = 2.0 - e1e - psi / PI * e1i
+        x = chi * (mu0 + si * tt * (cpsi * e2e + s2 * e2i) / den)
+        y = chi * (mu + se * tt * (e2e - s2 * e2i) / den)
         shade = 1.0 - f + f * chi * mu0 / etai
     else:
-        q = 2.0 - e1i - psi / PI * e1e
-        x = chi * (mu0 + si * tt * (e2i - s2 * e2e) / q)
-        y = chi * (mu + se * tt * (cpsi * e2i + s2 * e2e) / q)
+        den = 2.0 - e1i - psi / PI * e1e
+        x = chi * (mu0 + si * tt * (e2i - s2 * e2e) / den)
+        y = chi * (mu + se * tt * (cpsi * e2i + s2 * e2e) / den)
         shade = 1.0 - f + f * chi * mu / etae
     rough = y / etae * mu0 / etai * chi / shade * x / wp.max(x + y, 1.0e-6)
     tg = wp.sqrt(wp.max(1.0 - cg, 0.0) / wp.max(1.0 + cg, 1.0e-6))  # tan(g / 2)
     out = wp.vec3()
     for k in range(3):
-        w = albedo[k]
-        b = s.b[k]
+        w = q.w[k]
+        b = q.b[k]
         gamma = wp.sqrt(1.0 - w)
         r0 = (1.0 - gamma) / (1.0 + gamma)
         back = 1.0 - 2.0 * b * cg + b * b
         fore = 1.0 + 2.0 * b * cg + b * b
-        phase = 0.5 * (1.0 - b * b) * ((1.0 + s.c[k]) / (back * wp.sqrt(back))
-                                       + (1.0 - s.c[k]) / (fore * wp.sqrt(fore)))  # fmt: skip
-        shoe = 1.0 + s.bs[k] / (1.0 + tg / s.hs[k])
+        phase = 0.5 * (1.0 - b * b) * ((1.0 + q.c[k]) / (back * wp.sqrt(back))
+                                       + (1.0 - q.c[k]) / (fore * wp.sqrt(fore)))  # fmt: skip
+        shoe = 1.0 + q.bs[k] / (1.0 + tg / q.hs[k])
         out[k] = wp.max(w * 0.25 * rough * (phase * shoe + _amb(x, w, r0) * _amb(y, w, r0) - 1.0),
                         0.0)  # fmt: skip
     return out
@@ -360,15 +384,21 @@ def heavens(s: Scene, o: wp.vec3, d: wp.vec3, pixel: float) -> wp.vec3:
 
 
 @wp.func
-def radiance(s: Scene, o: wp.vec3, below: float, d: wp.vec3, pixel: float) -> wp.vec3:
-    t = reach(s, o, below, d, pixel)
-    if t < 0.0:
-        return heavens(s, o, d, pixel)
+def ray_of(view: View, i: int, k: int) -> wp.vec3:
+    """The ray `k` of the pixel `i`."""
+    n = float(view.ss)
+    u = float(i % view.width) + (float(k % view.ss) + 0.5) / n
+    v = float(i // view.width) + (float(k // view.ss) + 0.5) / n
+    return wp.normalize(view.rays * wp.vec3(u, v, 1.0))
+
+
+@wp.func
+def met(s: Scene, o: wp.vec3, d: wp.vec3, t: float, pixel: float):
+    """The ground a ray meets at `t`: (the vertical, its latitude, its longitude, `sample`'s, the
+    normal, the level read)."""
     p = o + d * t
-    r = wp.length(p)
-    up = p / r
-    lat = latitude(up)
-    lon = longitude(p)
+    up = wp.normalize(p)
+    lat, lon = latitude(up), longitude(p)
     fine = level_of(s, t * pixel)
     lev = int(fine)
     q = sample(s, lat, lon, lev)
@@ -376,53 +406,112 @@ def radiance(s: Scene, o: wp.vec3, below: float, d: wp.vec3, pixel: float) -> wp
         q = wp.lerp(q, sample(s, lat, lon, lev + 1), fine - float(lev))
     east = wp.normalize(wp.vec3(-up[1], up[0] + 1.0e-9, 0.0))
     north = wp.cross(up, east)
-    n = wp.normalize(up - east * q[1] - north * q[2])
-    # (a facet interpolated across a ridge can face away from the ray that met it)
-    mu = wp.max(-wp.dot(n, d), 0.02)
-    f643 = tint(s, lat, lon) * q[3]
-    out = wp.vec3(0.0)
-    mu0 = wp.dot(n, s.sun)
-    if s.k_sun[1] > 0.0 and mu0 > 0.0:
-        seen = sunlit(s, up * (s.radius + q[0] + 0.5), lev, s.sun, s.sun_radius)
-        if seen > 0.0:
-            refl = hapke(s, mu0, mu, -wp.dot(d, s.sun))
-            out = wp.cw_mul(wp.cw_mul(f643, refl), s.k_sun) * seen
-            if s.eclipse_step > 0.0:
-                out = wp.cw_mul(out, left_by_earth(s, p))
-    mu1 = wp.dot(n, s.earth)
-    if s.k_earth[1] > 0.0 and mu1 > 0.0 and wp.dot(up, s.earth) > 0.0:
-        # the Earth's light; the relief's shadows of it on the night side alone (by day it is
-        # 1e-4 of the Sun's)
-        seen = 1.0
-        if wp.dot(up, s.sun) < 0.0:
-            seen = sunlit(s, up * (s.radius + q[0] + 0.5), lev, s.earth, EARTH_RADIUS)
-        if seen > 0.0:
-            refl = hapke(s, mu1, mu, -wp.dot(d, s.earth))
-            out += wp.cw_mul(wp.cw_mul(f643, refl), s.k_earth) * seen
+    return up, lat, lon, q, wp.normalize(up - east * q[1] - north * q[2]), lev
+
+
+@wp.func
+def seen_from(s: Scene, o: wp.vec3, d: wp.vec3, t: float, pixel: float) -> wp.vec2:
+    """The shares of the Sun and of the Earth that the relief leaves to the ground met at `t`. The
+    Earth's by night alone: by day its light is 1e-4 of the Sun's."""
+    up, _lat, _lon, q, n, lev = met(s, o, d, t, pixel)
+    p = up * (s.radius + q[0] + 0.5)
+    out = wp.vec2(0.0, 1.0)
+    high = wp.dot(up, s.sun)
+    # (the highest ground there is sees no Sun lower than this)
+    if s.k_sun[1] > 0.0 and high > -0.2 and wp.dot(n, s.sun) > 0.0:
+        out[0] = sunlit(s, p, lev, s.sun, s.sun_radius)
+    if s.k_earth[1] > 0.0 and high < 0.0 and wp.dot(up, s.earth) > 0.0 and wp.dot(n, s.earth) > 0.0:
+        out[1] = sunlit(s, p, lev, s.earth, EARTH_RADIUS)
     return out
 
 
+@wp.func
+def lit(s: Scene, o: wp.vec3, d: wp.vec3, t: float, pixel: float, seen: wp.vec2) -> wp.vec3:
+    """The light of the ground a ray meets at `t`, from `seen_from`'s."""
+    up, lat, lon, q, n, _lev = met(s, o, d, t, pixel)
+    # (a facet interpolated across a ridge can face away from the ray that met it)
+    mu = wp.max(-wp.dot(n, d), 0.02)
+    f643 = tint(s, lat, lon) * q[3]
+    dirt = soil(s, q[3])
+    out = wp.vec3(0.0)
+    if seen[0] > 0.0:
+        refl = hapke(s, dirt, wp.dot(n, s.sun), mu, -wp.dot(d, s.sun))
+        out = wp.cw_mul(wp.cw_mul(f643, refl), s.k_sun) * seen[0]
+        if s.eclipse_step > 0.0:
+            out = wp.cw_mul(out, left_by_earth(s, o + d * t))
+    mu1 = wp.dot(n, s.earth)
+    if s.k_earth[1] > 0.0 and mu1 > 0.0 and wp.dot(up, s.earth) > 0.0 and seen[1] > 0.0:
+        refl = hapke(s, dirt, mu1, mu, -wp.dot(d, s.earth))
+        out += wp.cw_mul(wp.cw_mul(f643, refl), s.k_earth) * seen[1]
+    return out
+
+
+@wp.func
+def radiance(s: Scene, o: wp.vec3, below: float, d: wp.vec3, pixel: float) -> wp.vec3:
+    t = reach(s, o, below, d, pixel)
+    if t < 0.0:
+        return heavens(s, o, d, pixel)
+    return lit(s, o, d, t, pixel, seen_from(s, o, d, t, pixel))
+
+
+@wp.func
+def pixel_of(tid: int, width: int, height: int) -> int:
+    """The pixel of a thread: tiles of 8 x 4, so that the 32 threads a GPU runs together have rays
+    that do about the same; what is left of the sides, row by row."""
+    band = tid // (4 * width)
+    if 4 * band + 4 > height:
+        return tid
+    k = tid - 4 * width * band
+    tiles = width // 8
+    if k < 32 * tiles:
+        return (4 * band + (k % 32) // 8) * width + 8 * (k // 32) + k % 8
+    k -= 32 * tiles
+    rest = width - 8 * tiles
+    return (4 * band + k // rest) * width + 8 * tiles + k % rest
+
+
 @wp.kernel
-def view_k(s: Scene, view: View, pick: wp.array(dtype=wp.uint8), mode: int,
-           out: wp.array(dtype=wp.vec3)):  # fmt: skip
-    """A pixel of a view. mode 0: all; 1: 0 where `pick`; 2: only where `pick`."""
-    i = wp.tid()
+def hits_k(s: Scene, view: View, pick: wp.array(dtype=wp.uint8), mode: int, first: int,
+           hits: wp.array(dtype=wp.vec3)):  # fmt: skip
+    """What each ray of a view meets: (its distance, or -1; `seen_from`'s two). Apart from the light
+    because of the registers: the card runs the more pixels at once the fewer a kernel takes, and
+    these two loops, the longest, take few. `mode`, `first`: `view_k`'s."""
+    at = wp.tid()
+    i = pixel_of(first + at, view.width, view.height)
+    if mode != 0 and (pick[i] != wp.uint8(0)) == (mode == 1):
+        return
+    n = view.ss
+    for k in range(n * n):
+        d = ray_of(view, i, k)
+        t = reach(s, view.origin, view.below, d, view.pixel)
+        seen = wp.vec2(0.0)
+        if t >= 0.0:
+            seen = seen_from(s, view.origin, d, t, view.pixel)
+        hits[at * n * n + k] = wp.vec3(t, seen[0], seen[1])
+
+
+@wp.kernel
+def view_k(s: Scene, view: View, pick: wp.array(dtype=wp.uint8), mode: int, first: int,
+           hits: wp.array(dtype=wp.vec3), out: wp.array(dtype=wp.vec3)):  # fmt: skip
+    """A pixel of a view, from the `first` of `pixel_of` on. mode 0: all; 1: 0 where `pick`; 2: only
+    where `pick`."""
+    at = wp.tid()
+    i = pixel_of(first + at, view.width, view.height)
     if mode == 1 and pick[i] != wp.uint8(0):
         out[i] = wp.vec3(0.0)
         return
     if mode == 2 and pick[i] == wp.uint8(0):
         return
-    col = float(i % view.width)
-    row = float(i // view.width)
-    n = float(view.ss)
+    n = view.ss * view.ss
     total = wp.vec3(0.0)
-    for a in range(view.ss):
-        for b in range(view.ss):
-            u = col + (float(b) + 0.5) / n
-            v = row + (float(a) + 0.5) / n
-            d = wp.normalize(view.rays * wp.vec3(u, v, 1.0))
-            total += radiance(s, view.origin, view.below, d, view.pixel)
-    out[i] = total / (n * n)
+    for k in range(n):
+        d = ray_of(view, i, k)
+        hit = hits[at * n + k]
+        if hit[0] < 0.0:
+            total += heavens(s, view.origin, d, view.pixel)
+        else:
+            total += lit(s, view.origin, d, hit[0], view.pixel, wp.vec2(hit[1], hit[2]))
+    out[i] = total / float(n)
 
 
 @wp.kernel
@@ -447,9 +536,10 @@ def shadow_k(s: Scene, points: wp.array(dtype=wp.vec3), level: int, out: wp.arra
 
 
 @wp.kernel
-def hapke_k(s: Scene, angles: wp.array(dtype=wp.vec3), out: wp.array(dtype=wp.vec3)):
+def hapke_k(s: Scene, factors: wp.array(dtype=float), angles: wp.array(dtype=wp.vec3),
+            out: wp.array(dtype=wp.vec3)):  # fmt: skip
     i = wp.tid()
-    out[i] = hapke(s, angles[i][0], angles[i][1], angles[i][2])
+    out[i] = hapke(s, soil(s, factors[i]), angles[i][0], angles[i][1], angles[i][2])
 
 
 @wp.kernel

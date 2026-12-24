@@ -12,7 +12,8 @@ All notable changes to orbital-earth. The format follows
   111 m, for orbits of ~114 km, with the Earth in its sky and the eclipses of both
   ([docs/moon.md](docs/moon.md)).
 - **Mars** in the same way, at 208 m, for orbits of ~224 km, with the dust of its air: the limb's
-  haze, the reddened Sun, the blue twilight ([docs/mars.md](docs/mars.md)).
+  haze, the reddened Sun, the blue twilight, its clouds of water ice and the frost of its seasons
+  ([docs/mars.md](docs/mars.md)).
 - `EarthLightLoop(delay=)` and MuJoCo's `--environment-delay STEPS`: the steps from a map's
   request to its use, the same on every machine.
 

@@ -1,10 +1,10 @@
 """The Moon seen by a camera: `render.EarthRenderer`'s interface over the Moon's product.
 
-A view is drawn whole by one kernel (`kernels.view_k`): a pixel's rays to the relief, its shadow
-and its light, with no air. The product's blocks a view needs are chosen on the host from their
-bounding spheres (`Atlas.needed`), so an image depends on its camera and its date alone, never on
-what was drawn before; they stay in one atlas on the device, shared by every camera and every
-sequence: a block two cameras see is there once, and only the new ones are read."""
+A view is drawn by two kernels, with no air: what a pixel's rays meet of the relief and its shadow
+(`kernels.hits_k`), and its light (`kernels.view_k`). The product's blocks a view needs are chosen
+on the host from their bounding spheres (`Atlas.needed`), so an image depends on its camera and its
+date alone, never on what was drawn before; they stay in one atlas on the device, shared by every
+camera and every sequence: a block two cameras see is there once, and only the new ones are read."""
 
 import math
 
@@ -29,12 +29,13 @@ from .frames import (
     sun_direction,
     sun_irradiance,
 )
-from .photometry import ROUGHNESS, channel_parameters, normal_factor
+from .photometry import GROUNDS, ROUGHNESS, channel_parameters, normal_factor
 from .product import SIDE, TILE, Product, albedo_value
 from .sky import HALF_RADII, EarthDisc
 from .sky import SIDE as SKY_SIDE
 
 SLOTS = 768  # blocks in the atlas (2.1 MB each): four cameras of 1080p that look around need ~520
+HITS = 1 << 24  # rays traced at a time (12 bytes each): an image of more is drawn in bands
 RESERVE = 1.25  # GB left for the frames and the kernels out of `vram_gb`
 
 # the exposure of a sequence (as look.sequence_white's, for a ground four times darker with
@@ -207,6 +208,14 @@ def stream_of(device):
     return wp.stream_from_torch(torch.cuda.current_stream(device))
 
 
+def hapke_struct(q):
+    """kernels.Hapke of a table (3 channels, its 6 values)."""
+    out = k.Hapke()
+    for name, values in zip(("w", "b", "c", "bs", "hs", "normal"), np.transpose(q), strict=True):
+        setattr(out, name, wp.vec3(*values))
+    return out
+
+
 class MoonRenderer:
     """`render.EarthRenderer` over a product of the Moon (`globe`): the methods, the cameras and
     the units are its own ("ecef": the Moon's fixed frame, `frames`). The settings of the Earth's
@@ -242,6 +251,7 @@ class MoonRenderer:
         self.sky = EarthDisc(earth, self.device, self.camera_model)
         self.scene = self._scene()
         self._stub = wp.zeros(1, dtype=wp.uint8, device=self.atlas.wp_device)
+        self._hits = None  # what the rays of an image meet (kernels.hits_k)
 
     def for_camera(self, name):
         """The renderer of another camera of the scene: this one (its atlas is shared and an
@@ -271,9 +281,11 @@ class MoonRenderer:
         s.levels, s.texel = grid.levels, grid.texel
         s.radius, s.step = grid.radius, self.globe.step
         s.top, s.bottom = self.globe.high + 1.0, self.globe.low - 1.0
-        q = channel_parameters()
-        s.w, s.b, s.c, s.bs, s.hs = (wp.vec3(*q[:, i]) for i in range(5))
-        s.norm = wp.vec3(*(1 / normal_factor(q)))
+        sea, high = (np.c_[q, normal_factor(q)] for q in map(channel_parameters, (0.0, 1.0)))
+        s.hapke, s.more = hapke_struct(sea), hapke_struct(high - sea)
+        half = normal_factor(channel_parameters(0.5))
+        s.bend = wp.vec3(*(4 * half - 2 * (sea[:, 5] + high[:, 5])))
+        s.sea, s.rise = GROUNDS[0], 1 / (GROUNDS[1] - GROUNDS[0])
         s.tan_theta = math.tan(ROUGHNESS)
         s.shadow_steps, s.shadow_fine, s.shadow_growth = 480, 0.0075, 0.12
         s.shadow_slope, s.ray_slope = 0.8, 0.7
@@ -355,12 +367,12 @@ class MoonRenderer:
         blocks, pixel = self.atlas.needed(origin, planes, pixel)
         return self.atlas.hold(blocks), pixel
 
-    def _view(self, origin, rays, width, ss, pixel):
+    def _view(self, origin, rays, width, ss, pixel, height=1):
         v = k.View()
         v.origin = wp.vec3(*origin)
         v.below = float(origin @ origin - self.globe.grid.radius**2)
         v.rays = wp.mat33(*np.asarray(rays).ravel())
-        v.width, v.ss, v.pixel = width, ss, pixel
+        v.width, v.height, v.ss, v.pixel = width, height, ss, pixel
         return v
 
     def _air(self, s, view, rays, height):
@@ -379,12 +391,22 @@ class MoonRenderer:
         inverse = np.linalg.inv(camera.K)
         if first:  # (an image of the rows from `first` on)
             inverse = inverse @ np.array([[1, 0, 0], [0, 1, first], [0, 0, 1]], np.float64)
-        view = self._view(origin, rotation @ inverse, camera.width, ss, pixel)
+        view = self._view(origin, rotation @ inverse, camera.width, ss, pixel, out.shape[0])
         air = self._air(s, view, rotation @ inverse, out.shape[0])
-        wp.launch(self.kernels.view_k, dim=out.shape[0] * out.shape[1], inputs=[
-            s, *air, view, self._stub if pick is None else wp.from_torch(pick), mode,
-            wp.from_torch(out.view(-1, 3), dtype=wp.vec3),
-        ], device=self.atlas.wp_device, stream=stream_of(self.device))  # fmt: skip
+        n, device = out.shape[0] * out.shape[1], self.atlas.wp_device
+        band = max(min(HITS // (ss * ss), n), 1)
+        if self._hits is None or len(self._hits) < band * ss * ss:
+            self._hits = torch.empty((band * ss * ss, 3), device=self.device)
+        choice = self._stub if pick is None else wp.from_torch(pick)
+        hits = wp.from_torch(self._hits, dtype=wp.vec3)
+        image, on = wp.from_torch(out.view(-1, 3), dtype=wp.vec3), stream_of(self.device)
+        for at in range(0, n, band):
+            size = min(band, n - at)
+            wp.launch(k.hits_k, dim=size, inputs=[s, view, choice, mode, at, hits],
+                      device=device, stream=on)  # fmt: skip
+            wp.launch(self.kernels.view_k, dim=size,
+                      inputs=[s, *air, view, choice, mode, at, hits, image],
+                      device=device, stream=on)  # fmt: skip
 
     def render(self, camera, when, supersample=1, rows=None, chunk=None, sun=None, night=True,
                as_tensor=False, scale=1.0):  # fmt: skip
@@ -439,7 +461,7 @@ class MoonRenderer:
         s.page, pixel = self._hold(origin, None, 2 * math.pi / width)
         out = torch.empty(dirs.shape, dtype=torch.float32, device=self.device)
         rays = wp.array(np.float32(dirs.reshape(-1, 3)), dtype=wp.vec3, device=self.atlas.wp_device)
-        view = self._view(origin, np.eye(3), int(width), 1, pixel)
+        view = self._view(origin, np.eye(3), int(width), 1, pixel, dirs.shape[0])
         wp.launch(self.kernels.rays_k, dim=len(rays), inputs=[
             s, *self._air(s, view, dirs, dirs.shape[0]), view, rays,
             wp.from_torch(out.view(-1, 3), dtype=wp.vec3),

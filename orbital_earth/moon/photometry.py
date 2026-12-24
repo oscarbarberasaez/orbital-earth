@@ -1,29 +1,40 @@
-"""The Moon's reflectance: Hapke's model with LROC's parameters (NumPy: the kernels' reference).
+"""The Moon's reflectance: Hapke's model with LROC's parameters (Sato et al. 2014, JGR Planets 119,
+1775: its appendix A, term by term; NumPy: the kernels' reference).
 
 The maps (`WAC_EMP`) give the radiance factor I/F of every place seen at incidence 30, emission 0
 and phase 30 deg; Hapke's bidirectional reflectance carries it to the angles of the view:
 
     I/F (i, e, g) = I/F_map  h(i, e, g) / h(30, 0, 30)
 
-with h of `hapke` and the parameters of LROC's maps (WAC_HAPKEPARAMMAP): the medians over 70 N -
-70 S of each band. How it compares with LROC's own normalised mosaics: docs/moon.md, Checks."""
+with h of `hapke` and the parameters of LROC's maps (WAC_HAPKEPARAMMAP). The seas send more light
+back the way it came than the highlands: the parameters go with the place's own factor at 643 nm,
+on the line fitted to the medians of the maps by that factor, over 40 N - 40 S (nearer the poles the
+maps have artifacts of their fit: Sato's sec. 3). Checks: docs/moon.md."""
 
 import numpy as np
 
-# band (nm): w, b, c, Bs0, hs (the medians of WAC_HAPKEPARAMMAP_7BAND)
-BANDS = {415: (0.2341, 0.2372, 0.3282, 2.0251, 0.0630),
-         566: (0.3378, 0.2332, 0.3696, 1.7156, 0.0599),
-         643: (0.3955, 0.2279, 0.4242, 1.6595, 0.0505)}  # fmt: skip
-ROUGHNESS = np.radians(23.657)  # fixed in those maps (and Bc0 = 0, filling factor K = 1)
+# band (nm): w, b, c, Bs0, hs of a ground whose factor at 643 nm is each of `GROUNDS`
+GROUNDS = (0.055, 0.112)  # a sea, the highlands
+BANDS = {415: ((0.1365, 0.2566, 0.1362, 2.4657, 0.0555), (0.2497, 0.2392, 0.3083, 2.0240, 0.0755)),
+         566: ((0.2084, 0.2595, 0.1092, 2.0723, 0.0509), (0.3539, 0.2352, 0.3490, 1.7208, 0.0734)),
+         643: ((0.2512, 0.2600, 0.1048, 1.9582, 0.0481), (0.4109, 0.2320, 0.3830, 1.6749, 0.0678))}
+MIX = (-0.2, 1.2)  # how far the line goes: 0 the sea, 1 the highlands
+ROUGHNESS = np.radians(23.657)  # fixed in those maps (and Bc0 = 0; filling 0, so that K = 1)
 # the camera's channels (~620, 540 and 465 nm: radiometry) between the bands: weights of (415,
 # 566, 643)
 CHANNELS = np.array([[0.0, 23 / 77, 54 / 77], [26 / 151, 125 / 151, 0.0],
                      [101 / 151, 50 / 151, 0.0]])  # fmt: skip
 
 
-def channel_parameters():
-    """(3, 5): w, b, c, Bs0 and hs in the camera's R, G and B."""
-    return CHANNELS @ np.array([BANDS[b] for b in (415, 566, 643)])
+def mix_of(factor):
+    """Where a ground is between the sea (0) and the highlands (1), by its factor at 643 nm."""
+    return np.clip((np.asarray(factor) - GROUNDS[0]) / (GROUNDS[1] - GROUNDS[0]), *MIX)
+
+
+def channel_parameters(mix=0.8):
+    """(3, 5): w, b, c, Bs0 and hs in the camera's R, G and B (by default, the Moon's median)."""
+    sea, high = np.moveaxis(np.array([BANDS[b] for b in (415, 566, 643)]), 1, 0)
+    return CHANNELS @ (sea + (high - sea) * mix)
 
 
 def _h(x, w):

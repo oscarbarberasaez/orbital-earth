@@ -10,6 +10,10 @@ from ..moon.photometry import hapke
 
 # (his c is the share of the lobe backwards, 0.6: 0.2 in this form)
 B, C, B0, H, ROUGHNESS = 0.12, 0.2, 1.0, 0.05, np.radians(17.0)
+# the frost's factor at (30, 0, 30) deg: an albedo of 0.4 (Schmidt et al. 2010, the mean of the
+# seasonal cap) with the ratios of the channels of the bright seasonal cap, its dust in the air
+# taken away (James et al. 2005, Icarus 174, 596, fig. 2, their point 1, the mean of Ls 235 - 265)
+FROST = np.array([0.37, 0.336, 0.316])
 COS30 = 3**0.5 / 2
 
 

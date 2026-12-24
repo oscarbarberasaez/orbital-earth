@@ -48,9 +48,9 @@ def cmd_moon_download(a):
 
 
 def cmd_mars_download(a):
-    from .mars.sources import FILES
+    from .mars.sources import files
 
-    _download(FILES, a)
+    _download(files(), a)
 
 
 def _download(files, a):
@@ -64,6 +64,7 @@ def _download(files, a):
         elif not (raw / name).exists():  # (gigabytes: curl resumes where it was)
             print(name, flush=True)
             part = raw / (name + ".part")
+            part.parent.mkdir(parents=True, exist_ok=True)
             subprocess.run(["curl", "-fL", "--retry", "5", "-C", "-", "-o", str(part), url],
                            check=True)  # fmt: skip
             part.replace(raw / name)
@@ -77,10 +78,11 @@ def cmd_moon_build(a):
 
 
 def cmd_mars_build(a):
-    from .mars.sources import build_mars
+    from .mars.sources import build_mars, build_weather
 
-    build_mars(Path(a.raw).expanduser(), Path(a.output).expanduser(), a.workers,
-               log=lambda *x: print(*x, flush=True))  # fmt: skip
+    make = build_weather if a.weather else build_mars
+    make(Path(a.raw).expanduser(), Path(a.output).expanduser(), a.workers,
+         log=lambda *x: print(*x, flush=True))  # fmt: skip
 
 
 def _days(first, last):
@@ -503,7 +505,7 @@ def main(argv=None):
     p.add_argument("--workers", type=int, default=8)
     p.set_defaults(func=cmd_moon_build)
 
-    p = sub.add_parser("mars-download", help="Mars's sources (HRSC, MOLA, Viking: ~17 GB)")
+    p = sub.add_parser("mars-download", help="Mars's sources (HRSC, MOLA, Viking, MARCI: ~18 GB)")
     p.add_argument("--raw", required=True)
     p.add_argument("--list", action="store_true", help="print the addresses alone")
     p.set_defaults(func=cmd_mars_download)
@@ -512,6 +514,8 @@ def main(argv=None):
     p.add_argument("--raw", required=True, help="the folder of mars-download")
     p.add_argument("--output", required=True, help="the product: serve it with --globe")
     p.add_argument("--workers", type=int, default=8)
+    p.add_argument("--weather", action="store_true",
+                   help="only the clouds and the frost, for a product that is made")  # fmt: skip
     p.set_defaults(func=cmd_mars_build)
 
     p = sub.add_parser("serve", help="the Earth's light and the Earth on request (JSON lines)")

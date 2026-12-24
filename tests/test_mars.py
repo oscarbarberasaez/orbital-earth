@@ -106,7 +106,7 @@ def test_scattered_light_is_disorts(field):
     pytest.importorskip("PythonicDISORT")
     from PythonicDISORT import pydisort
 
-    _, flux, _, _ = field
+    _, flux, *_ = field[0]
     t, p = optics.phase()
     legendre = np.polynomial.legendre.legvander(np.cos(t), 80)
     _, keep = optics.scaled()
@@ -128,6 +128,62 @@ def test_the_antimeridian_is_closed():
 
     a = np.array([[10, 20, -32768], [10, 20, 40]], np.int16)
     assert closed(a).tolist() == [[10, 20, 15], [10, 20, 40]]
+
+
+def test_the_weathers_files(tmp_path):
+    """A FITS image as MARCI's, a gap in it; its days; a map of frost, half a turn round."""
+    import gzip
+
+    from orbital_earth.mars import sources
+
+    def cards(**k):
+        return "".join(f"{n:8}= {v:>20}".ljust(80) for n, v in k.items()) + "END".ljust(80)
+
+    first = cards(SIMPLE="T", BITPIX=8, NAXIS=0).ljust(2880)
+    head = cards(XTENSION="'IMAGE'", BITPIX=16, NAXIS=2, NAXIS1=3, NAXIS2=2, EXTNAME="'TAUICE'",
+                 BSCALE=0.5, BZERO=1, BLANK=-9).ljust(2880)  # fmt: skip
+    data = np.array([[0, 1, 2], [3, -9, 5]], ">i2").tobytes().ljust(2880, b"\0")
+    path = tmp_path / "a.fits.gz"
+    path.write_bytes(gzip.compress((first + head).encode() + data))
+    image, _ = sources._fits(path)["TAUICE"]
+    assert np.array_equal(image, [[1, 1.5, 2], [2.5, np.nan, 3.5]], equal_nan=True)
+
+    days = sources.cloud_days()
+    assert [c for c, _ in days] == list(range(5, 360, 10))
+    assert all(len(set(f)) == sources.DAYS for _, f in days)
+
+    (tmp_path / "frost").mkdir()
+    x = np.zeros((1440, 2880), "<f4")
+    x[:200, 1440:] = 1  # (the map's 0 to 180 E, north)
+    for a in range(0, 360, 10):
+        (tmp_path / "frost" / f"frost_{a:03d}.vic").write_bytes(bytes(11520) + x.tobytes())
+    sources.frost(tmp_path, tmp_path)
+    cover = atmosphere.frost_map(tmp_path, UTC)
+    assert cover[50, 300] == 1 and cover[50, 1000] == 0 and cover[300].max() == 0
+
+
+def test_the_frosts_edge(tmp_path):
+    """A chance of 0.7 is frost in the north's winter and the south's spring, not in the south's
+    autumn."""
+    np.save(tmp_path / "frost.npy", np.full((36, 8, 16), 178, np.uint8))
+    covers = {}
+    for when in ("2025-01-01T00:00:00Z", "2026-02-20T00:00:00Z", "2024-01-25T00:00:00Z"):
+        covers[round(frames.season(when))] = atmosphere.frost_map(tmp_path, when)[[0, -1], 0]
+    assert all(x[0] == 1 for x in covers.values())
+    assert {ls: x[1] for ls, x in covers.items()} == {ls: float(ls > 180) for ls in covers}
+    assert min(covers) < 60 and max(covers) > 180
+
+
+def test_the_ices_phase():
+    """Its mean over the sphere is 1, it is the line read off Wolff's figure out of its peak, and
+    the share that goes on with the beam is not in the scaled depth."""
+    t, p = optics.ice_phase()
+    assert 0.5 * optics._integral(p * np.sin(t), t) == pytest.approx(1, abs=1e-6)
+    assert np.interp(np.radians([30, 90, 150]), t, p) == pytest.approx([2.01, 0.162, 0.338],
+                                                                       rel=0.01)  # fmt: skip
+    f, soft = optics.ice()
+    assert optics.phases()[360, 3] == pytest.approx(0.162 / (1 - f), rel=0.01)
+    assert 0.2 < f < 0.45 and 0.3 < soft < 0.6
 
 
 # --- a synthetic product --------------------------------------------------------------------------
@@ -178,15 +234,14 @@ MONTE_CARLO = [
 ]  # fmt: skip
 
 
-@pytest.mark.parametrize("case", MONTE_CARLO)
-def test_limb_is_the_monte_carlos(renderer, case, monkeypatch):
+def limb(renderer, case, monkeypatch):
+    """The render's (red, blue) of a case of `MONTE_CARLO`."""
     from orbital_earth.frames import Camera
 
-    monkeypatch.setattr(atmosphere, "ice_map", lambda when: np.zeros((60, 120), np.float32))
     monkeypatch.setattr(atmosphere, "dust_tops",
                         lambda when: np.full(181, optics.TOPS[4]))  # fmt: skip
     renderer._hour = None
-    zenith, azimuth, height, red, blue = case
+    zenith, azimuth, height = case[:3]
     radius, origin = frames.MARS_RADIUS, np.array([frames.MARS_RADIUS + 224e3, 0, 0])
     a = 0.0 if height is None else math.asin((radius + 1e3 * height) / origin[0])
     d = np.array([-math.cos(a), math.sin(a), 0.0])
@@ -205,7 +260,94 @@ def test_limb_is_the_monte_carlos(renderer, case, monkeypatch):
     out = renderer.render(camera, UTC, sun=sun / np.linalg.norm(sun))[24, 24]
     out = out / frames.sun_irradiance(UTC)
     renderer._hour = None
-    assert (out[0], out[2]) == pytest.approx((red, blue), rel=0.085)
+    return out[0], out[2]
+
+
+@pytest.mark.parametrize("case", MONTE_CARLO)
+def test_limb_is_the_monte_carlos(renderer, case, monkeypatch):
+    monkeypatch.setattr(atmosphere, "ice_map", lambda *_: np.zeros((60, 120), np.float32))
+    assert limb(renderer, case, monkeypatch) == pytest.approx(case[3:], rel=0.085)
+
+
+# The same Monte Carlo, plane, with a cloud of ice of a depth of 0.6 about 24 km (deviation, 6 km)
+# over the dust: the Sun's zenith angle, the view's, its azimuth, the I/F in red and in blue
+CLOUDY = [
+    (30, 0, 0, 0.1973, 0.1696), (30, 72, 0, 0.2852, 0.2315), (65, 0, 0, 0.1062, 0.0895),
+    (65, 50, 90, 0.1414, 0.1151), (80, 50, 0, 0.1286, 0.1093), (80, 50, 180, 0.0798, 0.0692),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("case", CLOUDY)
+def test_a_cloud_is_the_monte_carlos(renderer, case, monkeypatch):
+    from orbital_earth.frames import Camera
+
+    monkeypatch.setattr(atmosphere, "ice_map", lambda *_: np.full((60, 120), 0.6, np.float32))
+    monkeypatch.setattr(atmosphere, "ice_heights",
+                        lambda when: (np.full(181, 24e3), np.full(181, 6e3)))  # fmt: skip
+    monkeypatch.setattr(atmosphere, "dust_tops",
+                        lambda when: np.full(181, optics.TOPS[4]))  # fmt: skip
+    renderer._hour = None
+    zenith, down, azimuth = np.radians(case[:3])
+    squash = np.array([1, 1, frames.STRETCH])
+    d = np.array([-math.cos(down), math.sin(down) * math.cos(azimuth),
+                  math.sin(down) * math.sin(azimuth)])  # fmt: skip
+    sun = np.array([math.cos(zenith), math.sin(zenith), 0]) / squash
+    axis = np.cross([0, 0, 1.0], d)
+    axis /= np.linalg.norm(axis)
+    m = np.stack([axis, np.cross(d, axis), d], 1) / squash[:, None]
+    camera = Camera((np.array([frames.MARS_RADIUS, 0, 0]) - 200e3 * d) / squash, m,
+                    np.array([[4000, 0, 4.5], [0, 4000, 4.5], [0, 0, 1.0]]), 9, 9)  # fmt: skip
+    out = renderer.render(camera, UTC, sun=sun / np.linalg.norm(sun))[4, 4]
+    renderer._hour = None
+    assert out[[0, 2]] / frames.sun_irradiance(UTC) == pytest.approx(case[3:], rel=0.12)
+
+
+# And the sphere's (20 000 paths; errors of 1 - 5 %) with that cloud, as MONTE_CARLO: grazing and
+# twilight, where the sunlight crosses the clouds twice. (2 deg off the Sun's direction, (92, 0,
+# 35), the light diffracted more than once is broader than here: half as bright again)
+CLOUDY_LIMB = [
+    (85, 0, 15, 2.0629, 2.0269), (85, 0, 25, 7.5435, 7.7236), (85, 180, 25, 0.2222, 0.1979),
+    (90, 180, 25, 0.1378, 0.1355), (92, 0, 35, 5.0848, 5.3302), (92, 0, 50, 0.4501, 0.5654),
+    (92, 180, 25, 0.0987, 0.0899), (94, 0, 35, 0.6960, 0.7517),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("case", CLOUDY_LIMB)
+def test_a_cloud_at_the_limb_is_the_monte_carlos(renderer, case, monkeypatch):
+    monkeypatch.setattr(atmosphere, "ice_map", lambda *_: np.full((60, 120), 0.6, np.float32))
+    monkeypatch.setattr(atmosphere, "ice_heights",
+                        lambda when: (np.full(181, 24e3), np.full(181, 6e3)))  # fmt: skip
+    out = limb(renderer, case, monkeypatch)
+    assert out == pytest.approx(case[3:], rel=0.5 if min(case[3:]) > 2 else 0.3)
+
+
+def test_a_cloud_throws_its_shadow_and_frost_is_bright(renderer, monkeypatch):
+    """Under a clear sky beside a cloud's edge: darker with the Sun behind the cloud, the same with
+    it on the other side. And the frost over a ground of 0.15."""
+    sun = unit(30, 0)
+    half = np.zeros((360, 720), np.float32)
+    half[:, 360:] = 1.5  # (from 180 E on)
+    monkeypatch.setattr(atmosphere, "ice_heights",
+                        lambda when: (np.full(181, 30e3), np.full(181, 5e3)))  # fmt: skip
+    lit = {}
+    for name, ice in (("clear", 0 * half), ("cloud", half)):
+        monkeypatch.setattr(atmosphere, "ice_map", lambda *_, x=ice: x)
+        renderer._hour = None
+        s = frames.geodetic_to_mars(0, 179.5) / frames.MARS_RADIUS
+        east = np.array([-s[1], s[0], 0])
+        for side in (1, -1):
+            lit[name, side] = renderer.render(view(0, 179.5, 100e3, fov=1.0), UTC,
+                                              sun=0.5 * s + side * 0.866 * east)[32, 48]
+    # (the light comes in 52 km away at the cloud's height, and its edge is 30 km away)
+    assert (lit["cloud", 1] < 0.93 * lit["clear", 1]).all()
+    assert lit["cloud", -1] == pytest.approx(lit["clear", -1], rel=0.03)
+    monkeypatch.setattr(atmosphere, "ice_map", lambda *_: 0 * half)
+    for cover in (0.0, 1.0):
+        monkeypatch.setattr(atmosphere, "frost_map", lambda *_, x=cover: 0 * half + x)
+        renderer._hour = None
+        lit[cover] = renderer.render(view(0, 0, 100e3), UTC, sun=sun)[32, 48]
+    renderer._hour = None
+    assert (lit[1.0] > 1.3 * lit[0.0]).all()
 
 
 def view(lat, lon, altitude, to=None, width=96, height=64, fov=60.0):
@@ -299,8 +441,9 @@ def test_the_ice_is_lit_once(renderer, monkeypatch):
     """A thin haze of ice at the limb, the Sun over it: its column times the light it scatters
     once, and a little of the ground's."""
     ice = 0.004
+    at, deep = (x[90] for x in atmosphere.ice_heights(UTC))
     p = frames.geodetic_to_mars(0, 0, 224e3)
-    r, low = frames.MARS_RADIUS + 224e3, frames.MARS_RADIUS + atmosphere.ICE_AT
+    r, low = frames.MARS_RADIUS + 224e3, frames.MARS_RADIUS + at
     dip = math.acos(low / r)
     d = np.array([-math.sin(dip), math.cos(dip), 0.0])
     sun = p + d * r * math.sin(dip)
@@ -309,15 +452,16 @@ def test_the_ice_is_lit_once(renderer, monkeypatch):
     cam = Camera.looking_at(p, p + 1e6 * d, 9, 9, 0.05, up=(1, 0, 0))
     seen = []
     for depth in (0.0, ice):
-        monkeypatch.setattr(atmosphere, "ice_map", lambda when, x=depth: np.full((60, 120), x))
+        monkeypatch.setattr(atmosphere, "ice_map",
+                            lambda *_, x=depth: np.full((60, 120), x))  # fmt: skip
         renderer._hour = None
         seen.append(renderer.render(cam, UTC, sun=sun / np.linalg.norm(sun))[4, 4, 0])
     renderer._hour = None
     s = np.linspace(-1.2e6, 1.2e6, 20001)
     z = np.hypot(low, s) - low
-    column = ice * optics._integral(np.exp(-0.5 * (z / atmosphere.ICE_DEEP) ** 2), s)
-    column /= math.sqrt(2 * math.pi) * atmosphere.ICE_DEEP
-    once = 0.25 * (0.9 * 0.64 / 1.36**1.5 + 0.1)
+    column = ice * optics._integral(np.exp(-0.5 * (z / deep) ** 2), s)
+    column /= math.sqrt(2 * math.pi) * deep
+    once = 0.25 * 0.162  # (at 90 deg)
     # (the dust before it, 0.5 over the ground, takes more than the ground gives)
     got = (seen[1] - seen[0]) / frames.sun_irradiance(UTC) / column
     assert 0.3 * once < got < once

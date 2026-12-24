@@ -4,9 +4,14 @@ left for a satellite.
 - The dust of a typical year, without a global storm: Montabone et al. 2015's maps of Mars year 33
   (every sol, 3 x 3 deg; Icarus 251, 65; the product keeps them, `sources`): no map exists for a
   date to come. Their absorption at 9.3 um times 2.6 is the extinction in the visible.
-- The ice: the belt of clouds of the aphelion alone, as a haze without structure."""
+- The clouds of water ice: MARCI's daily maps of the same year (Wolff et al. 2019, Icarus 332,
+  24), a day of every 10 deg of Ls, at the heights CRISM saw at the limb (Smith et al. 2013, JGR
+  118, 321). A product without them has the belt of the aphelion as a haze without structure.
+- The frost of CO2 on the ground, by season: ASU's maps of where it is likely (Diniega et al. 2025,
+  PSJ 6, 209)."""
 
 import math
+from pathlib import Path
 
 import numpy as np
 
@@ -22,8 +27,37 @@ from .frames import (
 from .optics import EXTINCTION, HEIGHTS, RAYLEIGH, SCALE_HEIGHT, TOPS, dust_top, profiles
 
 VISIBLE = 2.6  # the depth in the visible over the absorption's at 9.3 um
-ICE_AT, ICE_DEEP = 25e3, 6e3  # m: the belt's height and depth
-ICE_DEPTH = 0.15  # at its middle, at its peak
+ICE_DEPTH = 0.15  # the belt's, at its middle, at its peak
+# km: the ice's median height and its deviation in CRISM's profiles by latitude (rows of `_LATS`)
+# and season (every 30 deg of Ls from 15), the medians of those of each box; the empty ones, from
+# their neighbours
+_LATS = np.array([-75, -50, -30, -10, 10, 30, 50, 75.0])
+ICE_AT = np.array([
+    [11, 15, 27, 27, 29, 32, 20, 9], [10, 10, 13, 21, 24, 22, 22, 11],
+    [10, 8, 8, 19, 23, 23, 18, 14], [9, 5, 11, 22, 25, 26, 16, 17],
+    [9, 8, 10, 24, 27, 30, 33, 22], [12, 22, 26, 27, 29, 28, 26, 15],
+    [14, 17, 30, 29, 31, 30, 29, 22], [24, 33, 34, 34, 35, 26, 22, 20],
+    [33, 45, 38, 40, 39, 21, 16, 16], [29, 45, 35, 32, 29, 24, 10, 14],
+    [15, 30, 40, 28, 30, 26, 13, 14], [18, 19, 34, 26, 29, 27, 11, 17.0],
+])  # fmt: skip
+ICE_DEEP = np.array([
+    [4, 4, 6, 7, 6, 5, 5, 7], [4, 4, 5, 6, 5, 6, 5, 6],
+    [4, 4, 9, 7, 5, 6, 9, 6], [4, 4, 8, 5, 6, 9, 9, 9],
+    [4, 4, 8, 6, 5, 9, 10, 11], [4, 6, 8, 7, 5, 9, 11, 7],
+    [5, 10, 5, 7, 5, 4, 8, 4], [4, 7, 6, 5, 4, 8, 9, 6],
+    [4, 6, 7, 4, 4, 9, 10, 8], [4, 5, 8, 7, 3, 9, 10, 8],
+    [5, 6, 8, 5, 6, 11, 10, 8], [6, 4, 5, 9, 4, 8, 10, 5.0],
+])  # fmt: skip
+# The chance of frost at its edge, by season (every 10 deg of Ls from 5), north and south: the one
+# that leaves the caps the areas of Piqueux et al. 2015 (Icarus 251, 164, fig. 10). But where the
+# south's withdraws, Ls 180 - 330, a half: it is within a degree of the edge seen in the visible
+# (Cantor's line, in Wolff et al. 2019, sec. 3.1), and theirs, thermal, is up to 4 deg inside
+FROST_EDGE = np.array([
+    [0.18, 0.18, 0.19, 0.20, 0.33, 0.46, 0.42, 0.18, *9 * [0.5], 0.34, 0.45, 0.42, 0.40,
+     0.47, 0.46, 0.42, 0.40, 0.38, 0.38, 0.36, 0.33, 0.33, 0.36, 0.33, 0.28, 0.26, 0.28, 0.26],
+    [0.85, 0.90, 0.89, 0.89, 0.86, 0.85, 0.89, 0.89, 0.88, 0.87, 0.86, 0.84, 0.84, 0.82, 0.75,
+     0.76, 0.75, 0.76, *15 * [0.5], 0.55, 0.58, 0.69],
+])  # fmt: skip
 
 
 def dust_map(product, when):
@@ -43,12 +77,47 @@ def dust_tops(when, count=181):
     return np.clip(dust_top(lat, season(when)), TOPS[0], TOPS[-1])
 
 
-def ice_map(when, shape=(60, 120)):
-    """(lat, lon): the depth of the aphelion's belt of clouds: 10 S - 30 N, Ls 40 - 150."""
+def _maps(folder, name):
+    path = Path(folder) / name
+    return np.load(path, mmap_mode="r") if path.exists() else None
+
+
+def ice_map(folder, when, shape=(60, 120)):
+    """(lat, lon): the depth of the clouds of water ice: the map of the season's day (not a mean of
+    two, that would wash their shapes out)."""
+    maps = _maps(folder, "ice.npy")
+    if maps is not None:
+        return 4 * (maps[int(season(when) / 10) % 36] / np.float32(255)) ** 2
+    # the aphelion's belt alone: 10 S - 30 N, Ls 40 - 150
     lat = 90 - (np.arange(shape[0]) + 0.5) * 180 / shape[0]
     ls = (season(when) - 95 + 180) % 360 - 180
     belt = ICE_DEPTH * math.exp(-((ls / 32) ** 2)) * np.exp(-(((lat - 10) / 13) ** 2))
     return np.float32(np.repeat(belt[:, None], shape[1], 1))
+
+
+def ice_heights(when, count=181):
+    """(the height of the clouds of ice, its deviation), m, from 90 S to 90 N."""
+    x = (season(when) - 15) / 30
+    i, f = math.floor(x), x - math.floor(x)
+    lat = np.linspace(-90, 90, count)
+    return tuple(1e3 * np.interp(lat, _LATS, (1 - f) * t[i % 12] + f * t[(i + 1) % 12])
+                 # (no thinner than what the steps of a ray can see)
+                 for t in (ICE_AT, np.maximum(ICE_DEEP, 5)))  # fmt: skip
+
+
+def frost_map(folder, when):
+    """(lat, lon): the share of the ground under the season's frost."""
+    maps = _maps(folder, "frost.npy")
+    if maps is None:
+        return np.zeros((60, 120), np.float32)
+    x = season(when) / 10 - 0.5
+    i, f = math.floor(x), x - math.floor(x)
+    p = ((1 - f) * maps[i % 36] + f * maps[(i + 1) % 36]) / 255
+    edge = (1 - f) * FROST_EDGE[:, i % 36] + f * FROST_EDGE[:, (i + 1) % 36]
+    edge = np.repeat(edge, len(p) // 2)[:, None]
+    wide = np.minimum(np.minimum(edge, 1 - edge), 0.15)
+    x = np.clip((p - edge + wide) / (2 * wide), 0, 1)
+    return np.float32(x * x * (3 - 2 * x))
 
 
 def _typical_dust(when):

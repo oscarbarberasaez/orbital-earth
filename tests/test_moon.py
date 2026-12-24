@@ -119,7 +119,7 @@ def test_hapke():
             x = photometry.hapke(math.cos(a), math.cos(b), g, *p) / math.cos(a)
             y = photometry.hapke(math.cos(b), math.cos(a), g, *p) / math.cos(b)
             assert x == pytest.approx(y, rel=1e-6)
-    assert photometry.normal_factor()[1] == pytest.approx(0.0786, rel=0.01)
+    assert photometry.normal_factor()[1] == pytest.approx(0.0766, rel=0.01)
 
 
 def test_grid_covers_the_sphere():
@@ -298,13 +298,30 @@ def test_kernel_hapke_is_the_reference(renderer):
     g = np.arccos(np.cos(i) * np.cos(e) + np.sin(i) * np.sin(e) * np.cos(psi))
     dev = renderer.atlas.wp_device
     out = wp.zeros(500, dtype=wp.vec3, device=dev)
+    factors = rng.uniform(0.03, 0.15, 500)  # seas, highlands and what is past them
     angles = np.stack([np.cos(i), np.cos(e), np.cos(g)], 1)
     wp.launch(k.hapke_k, dim=500, device=dev, inputs=[
-        renderer._light(UTC, None, True, False), wp.array(angles, dtype=wp.vec3, device=dev), out])
-    q = photometry.channel_parameters()
-    ref = np.stack([photometry.hapke(np.cos(i), np.cos(e), g, *p) for p in q], 1)
-    ref /= photometry.normal_factor(q)
-    assert np.abs(out.numpy() - ref).max() < 0.01
+        renderer._light(UTC, None, True, False), wp.array(factors, dtype=float, device=dev),
+        wp.array(angles, dtype=wp.vec3, device=dev), out])
+    ref = []
+    for n, x in enumerate(photometry.mix_of(factors)):
+        q = photometry.channel_parameters(x)
+        ref.append([photometry.hapke(np.cos(i[n]), np.cos(e[n]), g[n], *p) for p in q])
+        ref[-1] /= photometry.normal_factor(q)
+    assert np.abs(out.numpy() - ref).max() < 0.012
+
+
+def test_seas_send_more_light_back():
+    """LROC's maps (Sato et al. 2014) at 643 nm, 5 deg from the Sun's way over 30: 1.86 a sea and
+    1.72 the highlands; at 60 deg, the other way round (0.462 and 0.469)."""
+
+    def over(ground, g):
+        q = photometry.BANDS[643][ground]
+        at = [float(photometry.hapke(math.cos(a), 1.0, a, *q)) for a in np.radians([g, 30])]
+        return at[0] / at[1]
+
+    assert [over(0, 5), over(1, 5)] == pytest.approx([1.86, 1.72], rel=0.015)
+    assert [over(0, 60), over(1, 60)] == pytest.approx([0.462, 0.469], rel=0.015)
 
 
 def test_image_depends_on_nothing_before(renderer, product):

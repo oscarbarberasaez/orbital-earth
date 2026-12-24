@@ -9,7 +9,9 @@
   mosaic (Michael et al. 2025, 2 km) and of the Viking's (MDIM 2.1, 232 m, its shading taken out);
 - its colour: the ratios of the channels by the brightness, of the same spectra, with HRSC's local
   ones; and the ice of the caps, HRSC's;
-- the dust in the air: Montabone et al. 2015, Mars year 33.
+- the dust in the air: Montabone et al. 2015, Mars year 33;
+- the clouds of water ice: MARCI's daily maps of that year (Wolff et al. 2019; MSSS);
+- the frost of CO2: how likely it is by season (Diniega et al. 2025; ASU).
 
 The maps' latitudes are planetocentric; the product's rows are even in the latitude over the
 sphere the ellipsoid is stretched to (frames.STRETCH)."""
@@ -19,7 +21,7 @@ from pathlib import Path
 import numpy as np
 
 from ..moon.sources import Equirect, bilinear
-from .frames import MARS_RADIUS, POLAR_RADIUS
+from .frames import MARS_RADIUS, POLAR_RADIUS, season
 
 USGS = "https://planetarymaps.usgs.gov/mosaic/"
 DLR = "https://hrscteam.dlr.de/public/data/global_mosaic/extra/"
@@ -36,11 +38,34 @@ FILES = {
     "dust_my33.nc": LMD + "dataset_v2/dustscenario_MY33_v2-1.nc",
 }  # fmt: skip
 
+MSSS = "https://asimov.msss.com/mro_marci_iceclouds/docs/cld_daily/my33/"
+FROST = "thermal_co2_frost_probability_ls_{}-{}_v2"
+
+
+def files():
+    """{a file of the raw folder: its address}, all."""
+    out = dict(FILES)
+    for _, days in cloud_days():
+        out |= {f"clouds/{f}": MSSS + f for f in days}
+    for a in range(0, 360, 10):
+        name = FROST.format(a, a + 10)
+        out[f"frost/frost_{a:03d}.vic"] = (
+            f"http://ms-mars.mars.asu.edu/{name}?SERVICE=WMS&REQUEST=GetMap&FORMAT=image/vicar"
+            "&WIDTH=2880&HEIGHT=1440&SRS=JMARS:4&BBOX=-180,-90,180,90&STYLES=&VERSION=1.1.1"
+            f"&LAYERS={name}")  # fmt: skip
+    return out
+
+
 STEP = 1.0  # m, of the heights
 BASE = 0.77  # the albedo kept over the red factor (the ice's within its codes)
 COLOUR_ROWS = 2048
 # the red factor at (30, 0, 30) deg by TES's albedo, and the green and blue over it
 RED, GREEN, BLUE = (0.055, 0.545), (0.598, -0.49), (0.378, -0.45)
+# of clouds: the days a map, and in texels a swath's soft edge and what is wide
+DAYS, SOFT, WIDE = 7, 12.0, 24.0
+# its days from 19 June 2015 without a map (from, to)
+NONE = ((11, 12), (42, 43), (70, 74), (102, 104), (133, 135), (137, 141), (221, 230), (309,
+         312), (489, 492), (535, 562), (662, 665))  # fmt: skip
 ICE_SCALE = 1.07  # the ice's factor over HRSC's
 
 
@@ -207,6 +232,125 @@ def dust(raw):
             np.float16(maps[: 3 * n].reshape(n, 3, 60, 120).mean(1)))  # fmt: skip
 
 
+def _fits(path):
+    """The images of a FITS file (gzipped), {name: (array, its header)}, their gaps NaN."""
+    import gzip
+
+    data = gzip.decompress(Path(path).read_bytes())
+    out, at = {}, 0
+    while at < len(data):
+        head = {}
+        while "END" not in head:
+            for k in range(at, at + 2880, 80):
+                card = data[k : k + 80].decode("ascii", "replace")
+                head[card[:8].strip()] = card[10:].split("/")[0].strip().strip("' ")
+            at += 2880
+        shape = [int(head[f"NAXIS{n}"]) for n in range(int(head["NAXIS"]), 0, -1)]
+        kind = {"8": ">u1", "16": ">i2", "32": ">i4", "-32": ">f4", "-64": ">f8"}[head["BITPIX"]]
+        n = int(np.prod(shape)) if shape else 0
+        if n:
+            x = np.frombuffer(data, kind, n, at).reshape(shape)
+            gap = x == int(head["BLANK"]) if "BLANK" in head else np.zeros(shape, bool)
+            x = np.float32(x) * float(head.get("BSCALE", 1)) + float(head.get("BZERO", 0))
+            out[head.get("EXTNAME", "")] = np.where(gap, np.nan, x), head
+        at += -(-n * np.dtype(kind).itemsize // 2880) * 2880
+    return out
+
+
+def cloud_days():
+    """[(the Ls, the files of the days about it, the nearest first)]: a map every 10 deg."""
+    from datetime import datetime, timedelta, timezone
+
+    first = datetime(2015, 6, 19, 12, tzinfo=timezone.utc)  # (Mars year 33)
+    days = [first + timedelta(days=n) for n in range(687)
+            if not any(a <= n < b for a, b in NONE)]  # fmt: skip
+    days = [(season(d), d.strftime("cld_%Y_%j_%j.fits.gz")) for d in days]
+    return [(c, [f for _, f in sorted((abs(ls - c), f) for ls, f in days)[:DAYS]])
+            for c in range(5, 360, 10)]  # fmt: skip
+
+
+def _day(path):
+    """(the depth of the ice from 90 N and 0 E, where it is good) of a daily map."""
+    import cv2
+
+    x = _fits(path)
+    ice, cap, hour = (np.roll(x[n][0][::-1], 1440, 1) for n in ("TAUICE", "POLARCAP", "LTST"))
+    good = np.isfinite(ice) & ~(cap > 0)
+    ice = np.float32(np.where(good, np.maximum(ice, 0), 0))
+    # (lines of a texel or two are of the instrument)
+    good &= ice - cv2.medianBlur(ice, 5) < 0.1
+    # (where a swath goes over the one before, the hour jumps)
+    seam = np.zeros(ice.shape, bool)
+    with np.errstate(invalid="ignore"):
+        seam[:, 1:] |= np.abs(np.diff(hour, axis=1)) > 0.2
+        seam[1:] |= np.abs(np.diff(hour, axis=0)) > 0.2
+    seam[:, 1438:1442] = True  # (its own first and last columns)
+    return ice, good & ~seam
+
+
+def clouds(raw, out, workers=4, log=print):
+    """`out`/ice.npy (36, 1440, 2880) uint8, from 90 N and 0 E: the depth of the clouds of water
+    ice in MARCI's daily maps, 4 (code / 255)^2, a day every 10 deg of Ls. Its orbits leave gaps
+    between their swaths: the days next to it show through them, their edges soft. What is wider
+    than some degrees is the mean of the days': a swath's own level changes across it."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    import cv2
+
+    def around(x, sigma):
+        return _blur(np.pad(np.float32(x), ((0, 0), (256, 256)), "wrap"), sigma)[:, 256:-256]
+
+    def one(files):
+        paths = [Path(raw) / "clouds" / f for f in files]
+        days = [_day(p) for p in paths if p.exists()]
+        if not days:
+            raise FileNotFoundError(f"{paths[0]}: no day of its map is there (mars-download)")
+        many = np.float32(sum(good for _, good in days))
+        mean = around(sum(ice * good for ice, good in days), WIDE)
+        mean /= np.maximum(around(many, WIDE), 1e-3)
+        depth, left = np.zeros((1440, 2880), np.float32), np.ones((1440, 2880), np.float32)
+        for ice, good in days:
+            level = around(ice * good, WIDE) / np.maximum(around(good, WIDE), 1e-3)
+            wide = cv2.copyMakeBorder(np.uint8(good), 1, 1, 64, 64, cv2.BORDER_WRAP)
+            wide[0], wide[-1] = wide[1], wide[-2]
+            edge = cv2.distanceTransform(wide, cv2.DIST_L2, 5)[1:-1, 64:-64]
+            w = np.clip((edge - 1) / SOFT, 0, 1)
+            w = left * w * w * (3 - 2 * w)
+            depth += w * np.maximum(ice - level + mean, 0)
+            left -= w
+        # where no day saw (the ground's ice, the night): what is around it, less the farther
+        seen = 1 - left
+        depth += left * around(depth, WIDE) / np.maximum(around(seen, WIDE), 0.05)
+        return np.uint8(np.rint(255 * np.sqrt(np.clip(depth / 4, 0, 1)))), float(seen.mean())
+
+    maps = np.lib.format.open_memmap(Path(out) / "ice.npy", "w+", np.uint8, (36, 1440, 2880))
+    with ThreadPoolExecutor(min(workers, 4)) as pool:
+        for i, (m, seen) in enumerate(pool.map(one, [f for _, f in cloud_days()])):
+            maps[i] = m
+            log(f"clouds {i + 1}/36: {100 * seen:.0f} % seen")
+    maps.flush()
+
+
+def frost(raw, out):
+    """`out`/frost.npy (36, 720, 1440) uint8, from 90 N and 0 E: how likely the ground is under
+    frost of CO2, over 255, in each 10 deg of Ls."""
+    maps = []
+    for a in range(0, 360, 10):
+        data = (Path(raw) / "frost" / f"frost_{a:03d}.vic").read_bytes()
+        if len(data) != 11520 + 4 * 1440 * 2880:
+            raise ValueError(f"frost_{a:03d}.vic: not whole, download it again")
+        x = np.frombuffer(data[11520:], "<f4").reshape(1440, 2880)
+        x = np.roll(np.where((x >= 0) & (x <= 1), x, 0), 1440, 1)
+        maps.append(x.reshape(720, 2, 1440, 2).mean((1, 3)))
+    np.save(Path(out) / "frost.npy", np.uint8(np.rint(255 * np.array(maps))))
+
+
+def build_weather(raw, out, workers=8, log=print):
+    """The clouds and the frost of the product at `out`: they are added to one without them."""
+    frost(raw, out)
+    clouds(raw, out, workers, log)
+
+
 def planetocentric(lat):
     """The planetocentric latitude (deg) of a row of the product."""
     s = np.sign(lat)
@@ -220,6 +364,10 @@ def build_mars(raw, out, workers=8, log=print):
     from . import optics
 
     raw, out = Path(raw), Path(out)
+    missing = [f for f in files() if not (raw / f).exists()]
+    if missing:
+        raise FileNotFoundError(f"{raw} has not {', '.join(missing[:3])}"
+                                f"{' ...' if len(missing) > 3 else ''}: mars-download")  # fmt: skip
     levels = Grid(ROWS, MARS_RADIUS).levels
     log("texture")
     texture = Equirect(fine_texture(raw, log), -180.0, levels, 1 / 200, north=90.0)
@@ -254,6 +402,7 @@ def build_mars(raw, out, workers=8, log=print):
     np.savez(out / "dust.npz", ls=ls, maps=maps)
     log("air")
     optics.field(out)
+    build_weather(raw, out, workers, log)
     build(out, height, albedo, colour, workers=workers, log=log, body="mars",
           radius=MARS_RADIUS, step=STEP, colour_rows=COLOUR_ROWS,
           meta={"maps": ["around", "dust"],

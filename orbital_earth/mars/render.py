@@ -2,12 +2,14 @@
 
 import math
 
+import cv2
 import numpy as np
+import torch
 import warp as wp
 
 from .. import look
 from ..frames import as_utc
-from ..moon.render import MoonRenderer, stream_of
+from ..moon.render import MoonRenderer, hapke_struct, stream_of
 from . import atmosphere, optics, photometry
 from . import kernels as k
 from .frames import (
@@ -50,12 +52,12 @@ class MarsRenderer(MoonRenderer):
     to_sun = staticmethod(lambda when: _stretched(sun_direction(when)))
     mean_white = staticmethod(mars_white)
     air_top = 60e3
+    _glow = None  # the memory of `kernels.Glow`
 
     def _scene(self):
         s = super()._scene()
-        s.b, s.c = wp.vec3(photometry.B), wp.vec3(photometry.C)
-        s.bs, s.hs = wp.vec3(photometry.B0), wp.vec3(photometry.H)
-        s.w, s.norm = wp.vec3(0.8), wp.vec3(1.0)
+        q = [0.8, photometry.B, photometry.C, photometry.B0, photometry.H, 1.0]
+        s.hapke = hapke_struct([q] * 3)
         s.tan_theta = math.tan(photometry.ROUGHNESS)
         s.k_earth, s.eclipse_step, s.sky_side = wp.vec3(0.0), 0.0, 0
         self.air = self._tables()
@@ -65,6 +67,12 @@ class MarsRenderer(MoonRenderer):
         return wp.array(np.ascontiguousarray(np.float32(x)), dtype=dtype,
                         device=self.atlas.wp_device)  # fmt: skip
 
+    def _field(self, parts):
+        t, (source, *rest) = k.Field(), parts
+        t.source = self._array(source.reshape(*source.shape[:3], -1, 3), wp.vec3)
+        t.flux, t.ground, t.back, t.up, t.out = (self._array(x, wp.vec3) for x in rest)
+        return t
+
     def _tables(self):
         a = k.Air()
         column, density = optics.profiles()
@@ -72,23 +80,20 @@ class MarsRenderer(MoonRenderer):
         a.top0, a.top1 = float(optics.TOPS[0]), float(optics.TOPS[1] - optics.TOPS[0])
         a.low, a.rise = float(optics.HEIGHTS[0]), float(optics.HEIGHTS[1] - optics.HEIGHTS[0])
         a.towards = self._array(np.log(optics.sunlit_columns() + 1e-12), wp.vec2)
-        source, flux, ground, back = optics.field(self.globe.folder)
         a.taus, a.suns = self._array(optics.TAUS), self._array(optics.SUNS)
-        n = source.shape
-        a.source = self._array(source.reshape(*n[:3], n[3] * n[4], 3), wp.vec3)
-        a.orders = n[4]
-        a.flux, a.ground = self._array(flux, wp.vec3), self._array(ground, wp.vec3)
-        a.back = self._array(back, wp.vec3)
-        a.phase = self._array(optics.phase()[1], wp.vec3)
+        a.orders = optics.ORDERS
+        a.dusts, a.clouds = (self._field(x) for x in optics.field(self.globe.folder))
+        a.phase = self._array(optics.phases(), wp.vec4)
+        a.spread = self._array(optics.spread(), wp.vec4)
         _, keep = optics.scaled()
         a.single = wp.vec3(*(optics.OMEGA / keep))
         a.extinct = wp.vec3(*(optics.EXTINCTION * keep))
         a.rayleigh, a.scale = wp.vec3(*optics.RAYLEIGH), optics.SCALE_HEIGHT
-        a.ice_at, a.ice_deep = atmosphere.ICE_AT, atmosphere.ICE_DEEP
+        a.ice_soft = optics.ice()[1]
+        a.frosty = wp.vec3(*photometry.FROST)
         a.fit = wp.vec4(*photometry.gamma_fit())
         a.hemisphere = photometry.hemisphere()
         a.bend = optics.BEND
-        a.albedo = self._array(np.clip(self.globe.around * a.hemisphere, 0, 0.9), wp.vec3)
         return a
 
     def _light(self, when, sun, night, disc):
@@ -114,7 +119,14 @@ class MarsRenderer(MoonRenderer):
             a = self.air
             a.dust = self._array(atmosphere.dust_map(self.globe.dust, hour))
             a.tops = self._array(atmosphere.dust_tops(hour))
-            a.ice = self._array(atmosphere.ice_map(hour))
+            a.ice = self._array(atmosphere.ice_map(self.globe.folder, hour) * (1 - optics.ice()[0]))
+            a.ice_at = self._array(np.stack(atmosphere.ice_heights(hour), 1), wp.vec2)
+            cover = atmosphere.frost_map(self.globe.folder, hour)
+            a.frost = self._array(cover)
+            around = self.globe.around
+            wide = cv2.resize(cover, around.shape[1::-1], interpolation=cv2.INTER_AREA)[..., None]
+            around = around * (1 - wide) + photometry.FROST * wide
+            a.albedo = self._array(np.clip(around * a.hemisphere, 0, 0.9), wp.vec3)
 
     def _heavens(self, s, when, origin, planes):
         pass
@@ -131,20 +143,18 @@ class MarsRenderer(MoonRenderer):
             seen = math.asin(min(1.0, MARS_RADIUS / np.linalg.norm(view.origin)))
             every = int(np.clip(round(min(EVERY, seen / ACROSS) / pixel), 1, MOST))
         cols, rows = (math.ceil(n / every) + 1 for n in (view.width, height))
+        d = np.zeros((0, 3))
         if around:
             i = np.minimum(np.arange(rows) * every, height - 1)
             d = rays[i][:, np.minimum(np.arange(cols) * every, view.width - 1)]
-        else:
-            u, v = np.meshgrid(np.arange(cols) * float(every), np.arange(rows) * float(every))
-            d = np.stack([u, v, np.ones_like(u)], -1) @ rays.T
-            d /= np.linalg.norm(d, axis=-1, keepdims=True)
         glow, device = k.Glow(), self.atlas.wp_device
         glow.rows, glow.cols, glow.every = rows, cols, float(every)
-        glow.light, glow.air = (wp.empty(2 * k.RUNGS * rows * cols, dtype=wp.vec4, device=device)
-                                for _ in range(2))  # fmt: skip
-        wp.launch(k.glow_k, dim=(2, k.RUNGS, rows * cols), inputs=[
-            s, self.air, view.origin, view.below, self._array(d.reshape(-1, 3), wp.vec3),
-            glow.light, glow.air,
+        n = 2 * k.RUNGS * rows * cols
+        if self._glow is None or self._glow.shape[1] < n:
+            self._glow = torch.empty((2, n, 4), device=self.device)
+        glow.light, glow.air = (wp.from_torch(x, dtype=wp.vec4) for x in self._glow)
+        wp.launch(k.glow_k, dim=rows * cols, inputs=[
+            s, self.air, view, glow, self._array(d.reshape(-1, 3), wp.vec3),
         ], device=device, stream=stream_of(self.device))  # fmt: skip
         return self.air, glow
 
