@@ -19,6 +19,9 @@ attitude and the camera are given in that LVLH stage instead (the camera in metr
 target), and the target's position and velocity in "target_frame" ("eci" or "ecef"). The
 camera may also come as "world_from_camera" (4 x 4, in the stage).
 
+"body": "moon" or "mars" (optional; "earth" by default): the step orbits it, "eci" being then the
+J2000 axes from its centre and "ecef" its fixed frame (orbital_earth.moon.frames, .mars.frames).
+
 More vehicles in the same scene (a formation, a crossing), optional, each with its own pose:
 
      "objects": [{"id": "deputy-1",            # unique in the step, stable from step to step
@@ -62,8 +65,10 @@ from datetime import timedelta
 
 import numpy as np
 
-from .frames import as_utc, eci_to_ecef
+from .frames import as_utc
 from .stage import StageFrame, circular_orbit, look_at_gl
+
+BODIES = ("earth", "moon", "mars")  # a step's "body": what it orbits
 
 REPLY = "ORBITAL_EARTH_REPLY "
 
@@ -141,6 +146,22 @@ def _vector(value, size, what):
     return v
 
 
+def _body(name):
+    """(the stages, the circular orbits) of the body a step orbits. Around the Moon or Mars "eci"
+    are the J2000 axes from its own centre, and "ecef" its fixed frame."""
+    if name == "earth":
+        return StageFrame, circular_orbit
+    if name == "moon":
+        from .moon import frames
+
+        return frames.MoonStage, frames.circular_orbit
+    if name == "mars":
+        from .mars import frames
+
+        return frames.MarsStage, frames.circular_orbit
+    raise ValueError(f"unknown body {name!r}: one of {BODIES}")
+
+
 @dataclass
 class Step:
     """A step in the engine's terms: its `name`, `utc`, the `stage` (the target's LVLH frame
@@ -171,13 +192,14 @@ class Step:
         frame = d.get("frame", "ecef")
         t = d["target"]
         target_frame = d.get("target_frame", frame if frame != "stage" else "ecef")
-        to_ecef = {"ecef": np.eye(3), "eci": eci_to_ecef(when)}
+        stage_of, _ = _body(d.get("body", "earth"))
+        to_ecef = {"ecef": np.eye(3), "eci": stage_of.from_eci(when)}
         if target_frame not in to_ecef:
             raise ValueError(f"step {index}: unknown target_frame {target_frame!r}")
         m = to_ecef[target_frame]
         position = m @ np.asarray(t["position"], np.float64)
         velocity = m @ np.asarray(t["velocity"], np.float64)  # inertial, in ECEF axes
-        stage = StageFrame.lvlh(position, velocity)
+        stage = stage_of.lvlh(position, velocity)
         # the rotation and translation that take vectors of the step's frame into the stage
         if frame == "stage":
             rot, origin = np.eye(3), np.zeros(3)
@@ -266,7 +288,7 @@ def object_dict(id, pose, frame, step, asset=None, active=True):
     elif frame == "target":
         local = np.linalg.inv(step.target_pose) @ pose
     elif frame in ("eci", "ecef"):
-        m = eci_to_ecef(step.when) if frame == "eci" else np.eye(3)
+        m = step.stage.from_eci(step.when) if frame == "eci" else np.eye(3)
         local = np.eye(4)
         local[:3, :3] = m.T @ step.stage.axes @ pose[:3, :3]
         local[:3, 3] = m.T @ (step.stage.origin + step.stage.axes @ pose[:3, 3])
@@ -345,13 +367,14 @@ def reply(stream=None, **fields):
 
 def demo_steps(utc="2026-09-22T22:20:00Z", lat=21.0, lon=-157.5, altitude_km=420.0,
                inclination_deg=51.6, seconds=20.0, fps=30.0, spin_deg_s=(0.8, 2.0, 1.2),
-               start_m=40.0, end_m=14.0, look_down_deg=15.0):
+               start_m=40.0, end_m=14.0, look_down_deg=15.0, body="earth"):
     """The examples' trajectory as steps (dicts, "frame": "eci"): the target on a circular orbit
     through (lat, lon) at `utc`, tumbling at `spin_deg_s` (body axes); the camera closing in
     along the V-bar, from `start_m` behind to `end_m`, looking down by `look_down_deg` at it.
     A scripted stand-in for a simulation, not a dynamics."""
     start = as_utc(utc)
-    orbit = circular_orbit(start, lat, lon, 1000.0 * altitude_km, inclination_deg)
+    stage_of, orbit_of = _body(body)
+    orbit = orbit_of(start, lat, lon, 1000.0 * altitude_km, inclination_deg)
     omega = np.radians(spin_deg_s)
     frames = int(round(seconds * fps))
     down = math.tan(math.radians(look_down_deg))
@@ -359,13 +382,13 @@ def demo_steps(utc="2026-09-22T22:20:00Z", lat=21.0, lon=-157.5, altitude_km=420
         t = i / fps
         when = start + timedelta(seconds=t)
         p, v = orbit(t)  # ECEF, inertial velocity in ECEF axes
-        stage = StageFrame.lvlh(p, v)
-        to_eci = eci_to_ecef(when).T
+        stage = stage_of.lvlh(p, v)
+        to_eci = stage_of.from_eci(when).T
         # the target's attitude: a constant body rate from the stage's axes at the start
         angle = float(np.linalg.norm(omega)) * t
         k = omega / max(np.linalg.norm(omega), 1e-12)
         kx = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
-        body = np.eye(3) + math.sin(angle) * kx + (1 - math.cos(angle)) * kx @ kx
+        turned = np.eye(3) + math.sin(angle) * kx + (1 - math.cos(angle)) * kx @ kx
         u = i / max(1, frames - 1)
         ease = u * u * (3 - 2 * u)
         rng = start_m + (end_m - start_m) * ease
@@ -373,9 +396,9 @@ def demo_steps(utc="2026-09-22T22:20:00Z", lat=21.0, lon=-157.5, altitude_km=420
         cam = look_at_gl(eye, (0.0, 0.0, 0.0))
         axes_eci = to_eci @ stage.axes
         yield {"name": f"frame{i:04d}", "utc": when.isoformat().replace("+00:00", "Z"),
-               "frame": "eci",
+               "frame": "eci", **({} if body == "earth" else {"body": body}),
                "target": {"position": (to_eci @ p).tolist(), "velocity": (to_eci @ v).tolist(),
-                          "quaternion_wxyz": matrix_to_quaternion(axes_eci @ body)},
+                          "quaternion_wxyz": matrix_to_quaternion(axes_eci @ turned)},
                "camera": {"position": (to_eci @ (p + stage.axes @ eye)).tolist(),
                           "quaternion_wxyz": matrix_to_quaternion(axes_eci @ cam[:3, :3])}}
 
@@ -450,6 +473,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Write the examples' trajectory as steps "
                                      "(JSON lines) on the standard output.")
     parser.add_argument("--utc", default="2026-09-22T22:20:00Z")
+    parser.add_argument("--body", choices=BODIES, default="earth",
+                        help="what it orbits (the Moon: --altitude-km 114 sees it as 420 km over "
+                        "the Earth do)")
     parser.add_argument("--lat", type=float, default=21.0)
     parser.add_argument("--lon", type=float, default=-157.5)
     parser.add_argument("--altitude-km", type=float, default=420.0)
@@ -461,12 +487,14 @@ if __name__ == "__main__":
                         "(crossing_steps: the target and N - 1 others)")
     a = parser.parse_args()
     if a.crossing is not None:
+        if a.body != "earth":
+            parser.error("--crossing: around the Earth alone")
         if a.crossing < 1:
             parser.error(f"--crossing N: N >= 1 vehicles, not {a.crossing}")
         made = crossing_steps(a.crossing, a.utc, a.lat, a.lon, a.seconds, a.fps,
                               altitude_km=a.altitude_km, inclination_deg=a.inclination_deg)
     else:
         made = demo_steps(a.utc, a.lat, a.lon, a.altitude_km, a.inclination_deg, a.seconds,
-                          a.fps)  # fmt: skip
+                          a.fps, body=a.body)  # fmt: skip
     for s in made:
         print(json.dumps(s))

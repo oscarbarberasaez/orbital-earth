@@ -122,8 +122,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from orbital_earth.client import EarthLightLoop, EarthServer  # noqa: E402
-from orbital_earth.eclipse import sunlight_approx  # noqa: E402
-from orbital_earth.frames import as_utc, intrinsics, sun_irradiance  # noqa: E402
+from orbital_earth.frames import as_utc, intrinsics  # noqa: E402
 from orbital_earth.stage import RunWriter, look_at_gl  # noqa: E402
 from orbital_earth.steps import ObjectRoster, Step, demo_steps, read_steps, reply  # noqa: E402
 
@@ -170,6 +169,8 @@ parser.add_argument("--sun-strength", type=float, default=math.pi,
 parser.add_argument("--globe", help="orbital-earth's global product, as the server sees it: "
                     "the Earth's light made in the loop (without it, no earthshine)")
 parser.add_argument("--tiles", help="a tiled product, as the server sees it (for --compose)")
+parser.add_argument("--sky-earth", help="with the Moon's product as --globe: the Earth's, for its "
+                    "disc in the sky")
 parser.add_argument("--server-python", default="python3",
                     help="the Python that runs `orbital-earth serve` (Windows path runs natively "
                     "with SharedMemory; POSIX path runs through WSL on Windows)")
@@ -1405,7 +1406,8 @@ if args.globe:
                                tiled_px=args.server_tiled_px,
                                handover=args.server_handover,
                                reuse=args.server_reuse,
-                               reanchor=args.server_reanchor)  # fmt: skip
+                               reanchor=args.server_reanchor,
+                               sky_earth=args.sky_earth)  # fmt: skip
     maps = MapsAhead(server.environment_async)
     earth_light = EarthLightLoop(server.environment, args.output / "earthshine",
                                  args.environment_every, args.environment_width,
@@ -1628,7 +1630,7 @@ for step in each(steps):
     point_sun(stage.sun(when))
     # the Earth's shadow: the sun lamp dimmed and reddened in the penumbra, off in the umbra;
     # its strength set at 1 AU, scaled to the date's Earth-Sun distance (as the Earth's light)
-    shine = sunlight_approx(stage.origin, stage.axes @ stage.sun(when)) * sun_irradiance(when)
+    shine = stage.sunlight(when)
     peak = float(shine.max())
     sun_data.color = tuple(float(c) for c in shine / peak) if peak > 0 else (1.0, 1.0, 1.0)
     map_path = None

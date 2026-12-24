@@ -24,6 +24,10 @@ classifiers = [
 data = ["scipy>=1.10", "sgp4>=2.20", "eccodes>=2.30", "h5py>=3.8"]
 # the warp backend of the renderer (EarthRenderer(backend="warp"), orbital_earth.fast)
 fast = ["warp-lang>=1.19"]
+# building the Moon's product from its sources (orbital_earth/moon/sources.py)
+moon = ["rasterio>=1.3", "imagecodecs>=2023.1"]
+# building Mars's (orbital_earth/mars/sources.py)
+mars = ["rasterio>=1.3", "netCDF4>=1.6"]
 # rebuilding the clouds' reflectance table (orbital_earth/data/cloud_table.py; shipped built)
 table = ["miepython>=3.0", "PythonicDISORT>=2.0"]
 # the checks of validation/ (with "table" for the clouds')
@@ -72,6 +76,8 @@ select = ["E", "W", "F", "I", "B", "UP", "SIM"]
 "orbital_earth/fast/reuse.py" = ["SIM102", "SIM108", "UP018"]
 "orbital_earth/fast/advect.py" = ["SIM102", "SIM108", "UP018"]
 "orbital_earth/fast/look.py" = ["SIM102", "SIM108", "UP018"]
+"orbital_earth/moon/kernels.py" = ["SIM102", "SIM108", "UP018"]
+"orbital_earth/mars/kernels.py" = ["SIM102", "SIM108", "UP018"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

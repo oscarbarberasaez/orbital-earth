@@ -41,6 +41,48 @@ def camera_from_dict(d):
                   d.get("frame", "ecef"))  # fmt: skip
 
 
+def cmd_moon_download(a):
+    from .moon.sources import files
+
+    _download(files(), a)
+
+
+def cmd_mars_download(a):
+    from .mars.sources import FILES
+
+    _download(FILES, a)
+
+
+def _download(files, a):
+    import subprocess
+
+    raw = Path(a.raw).expanduser()
+    raw.mkdir(parents=True, exist_ok=True)
+    for name, url in files.items():
+        if a.list:
+            print(url)
+        elif not (raw / name).exists():  # (gigabytes: curl resumes where it was)
+            print(name, flush=True)
+            part = raw / (name + ".part")
+            subprocess.run(["curl", "-fL", "--retry", "5", "-C", "-", "-o", str(part), url],
+                           check=True)  # fmt: skip
+            part.replace(raw / name)
+
+
+def cmd_moon_build(a):
+    from .moon.sources import build_moon
+
+    build_moon(Path(a.raw).expanduser(), Path(a.output).expanduser(), a.workers,
+               log=lambda *x: print(*x, flush=True))  # fmt: skip
+
+
+def cmd_mars_build(a):
+    from .mars.sources import build_mars
+
+    build_mars(Path(a.raw).expanduser(), Path(a.output).expanduser(), a.workers,
+               log=lambda *x: print(*x, flush=True))  # fmt: skip
+
+
 def _days(first, last):
     d, end = Date.fromisoformat(first), Date.fromisoformat(last)
     while d <= end:
@@ -450,6 +492,28 @@ def main(argv=None):
                    "can run, else torch (auto); or one of them")
     p.set_defaults(func=cmd_environments)
 
+    p = sub.add_parser("moon-download", help="the Moon's sources (LOLA, Kaguya, LROC: ~21 GB)")
+    p.add_argument("--raw", required=True)
+    p.add_argument("--list", action="store_true", help="print the addresses alone")
+    p.set_defaults(func=cmd_moon_download)
+
+    p = sub.add_parser("moon-build", help="the Moon's product from its sources (docs/moon.md)")
+    p.add_argument("--raw", required=True, help="the folder of moon-download")
+    p.add_argument("--output", required=True, help="the product: serve it with --globe")
+    p.add_argument("--workers", type=int, default=8)
+    p.set_defaults(func=cmd_moon_build)
+
+    p = sub.add_parser("mars-download", help="Mars's sources (HRSC, MOLA, Viking: ~17 GB)")
+    p.add_argument("--raw", required=True)
+    p.add_argument("--list", action="store_true", help="print the addresses alone")
+    p.set_defaults(func=cmd_mars_download)
+
+    p = sub.add_parser("mars-build", help="Mars's product from its sources (docs/mars.md)")
+    p.add_argument("--raw", required=True, help="the folder of mars-download")
+    p.add_argument("--output", required=True, help="the product: serve it with --globe")
+    p.add_argument("--workers", type=int, default=8)
+    p.set_defaults(func=cmd_mars_build)
+
     p = sub.add_parser("serve", help="the Earth's light and the Earth on request (JSON lines)")
     p.add_argument("--globe", required=True)
     p.add_argument("--patch")
@@ -482,9 +546,10 @@ def main(argv=None):
                    "classes a frame into a second ring, production's render meanwhile "
                    "(spread), or the 32 in the frame after it, one ring (whole: a frame of "
                    "~0.25 s then at 1920 x 1080; the examples' --preset production)")
+    p.add_argument("--sky-earth", help="under the Moon: the global product of the Earth in its sky")
     p.set_defaults(func=lambda a: __import__("orbital_earth.server", fromlist=["serve"]).serve(
         a.globe, a.patch, a.tiles, a.vram, a.backend, a.quality, a.tiled_px, a.handover,
-        a.reuse, a.reanchor))
+        a.reuse, a.reanchor, **({"sky_earth": a.sky_earth} if a.sky_earth else {})))
 
     p = sub.add_parser("checksums", help="write or verify a folder's SHA-256 manifest")
     p.add_argument("action", choices=("write", "verify"))

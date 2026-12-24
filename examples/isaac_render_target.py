@@ -164,6 +164,8 @@ parser.add_argument("--capture", choices=("direct", "replicator"), default="dire
 parser.add_argument("--globe", help="orbital-earth's global product, as the server sees it: "
                     "the Earth's light made in the loop (without it, no earthshine)")
 parser.add_argument("--tiles", help="a tiled product, as the server sees it (for --compose)")
+parser.add_argument("--sky-earth", help="with the Moon's product as --globe: the Earth's, for its "
+                    "disc in the sky")
 parser.add_argument("--server-python", default="python3",
                     help="the Python that runs `orbital-earth serve` (Windows path runs natively "
                     "with SharedMemory; POSIX path runs through WSL on Windows)")
@@ -319,8 +321,7 @@ import omni.usd  # noqa: E402
 from pxr import Gf, Sdf, UsdGeom, UsdLux, UsdShade  # noqa: E402
 
 from orbital_earth.client import EarthLightLoop, EarthServer, covered_box  # noqa: E402
-from orbital_earth.eclipse import sunlight_approx  # noqa: E402
-from orbital_earth.frames import latlong_directions, sun_irradiance  # noqa: E402
+from orbital_earth.frames import latlong_directions  # noqa: E402
 from orbital_earth.stage import RunWriter, look_at_gl, read_hdr  # noqa: E402
 
 errors.install()  # again: Kit's start may have set a hook of its own
@@ -701,7 +702,8 @@ if args.globe:
                                tiled_px=args.server_tiled_px,
                                handover=args.server_handover,
                                reuse=args.server_reuse,
-                               reanchor=args.server_reanchor)  # fmt: skip
+                               reanchor=args.server_reanchor,
+                               sky_earth=args.sky_earth)  # fmt: skip
     errors.closers.append(server.close)
     # the server's maps are in its units: in this light's, k_rgb / the server's per channel,
     # given by the dome's colour and intensity (the server's file is the texture as it is)
@@ -1098,7 +1100,7 @@ for step in steps:
     # the Sun along the ephemeris, dimmed and reddened by the Earth's shadow
     sun = stage.sun(when)
     # (its intensity set at 1 AU, scaled to the date's Earth-Sun distance, as the Earth's light)
-    shine = sunlight_approx(stage.origin, stage.axes @ sun) * sun_irradiance(when)
+    shine = stage.sunlight(when)
     peak = float(shine.max())
     new = False
     if earth_light:  # the Earth's light for this step's state

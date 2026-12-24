@@ -85,8 +85,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from orbital_earth.client import EarthLightLoop, EarthServer  # noqa: E402
-from orbital_earth.eclipse import sunlight_approx  # noqa: E402
-from orbital_earth.frames import intrinsics, latlong_directions, sun_irradiance  # noqa: E402
+from orbital_earth.frames import intrinsics, latlong_directions  # noqa: E402
 from orbital_earth.stage import RunWriter, look_at_gl, read_hdr  # noqa: E402
 from orbital_earth.steps import (  # noqa: E402
     ObjectRoster,
@@ -128,6 +127,8 @@ parser.add_argument("--max-gain", type=float, default=1e8,
 parser.add_argument("--globe", help="orbital-earth's global product, as the server sees it: "
                     "the Earth's light made in the loop (without it, no earthshine)")
 parser.add_argument("--tiles", help="a tiled product, as the server sees it (for --compose)")
+parser.add_argument("--sky-earth", help="with the Moon's product as --globe: the Earth's, for its "
+                    "disc in the sky")
 parser.add_argument("--server-python", default="python3",
                     help="the Python that runs `orbital-earth serve` (Windows path runs natively "
                     "with SharedMemory; POSIX path runs through WSL on Windows)")
@@ -1025,7 +1026,8 @@ def main():
                                    tiled_px=a.server_tiled_px,
                                    handover=a.server_handover,
                                    reuse=a.server_reuse,
-                                   reanchor=a.server_reanchor)  # fmt: skip
+                                   reanchor=a.server_reanchor,
+                                   sky_earth=a.sky_earth)  # fmt: skip
         print("the Earth server through", server.transport, file=sys.stderr, flush=True)
 
         def fit_map(path, radiance=None):
@@ -1136,7 +1138,7 @@ def main():
                                  supersample_where=a.compose_supersample_where)  # fmt: skip
         sun_stage = stage.sun(when)
         # the Earth's shadow; the Sun's strength set at 1 AU, scaled to the date's distance
-        shine = sunlight_approx(stage.origin, stage.axes @ sun_stage) * sun_irradiance(when)
+        shine = stage.sunlight(when)
         model.light_dir[sun_id] = -sun_stage
         map_path = None
         if server:  # the Earth's light for this step's state

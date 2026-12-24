@@ -93,6 +93,19 @@ class StageFrame:
         """Unit vector to the Sun in the stage at `when` (UTC)."""
         return self.axes.T @ sun_direction(as_utc(when), "ecef")
 
+    def sunlight(self, when):
+        """The Sun's light (3,) at the stage's origin, relative to its value at 1 AU: on the date,
+        dimmed and reddened by the Earth's shadow (`eclipse.sunlight_approx`)."""
+        from .eclipse import sunlight_approx
+        from .frames import sun_irradiance
+
+        return sunlight_approx(self.origin, self.axes @ self.sun(when)) * sun_irradiance(when)
+
+    @staticmethod
+    def from_eci(when):
+        """The rotation (3 x 3) from ECI to the body's fixed frame at `when`."""
+        return eci_to_ecef(when)
+
     def nadir(self):
         """Unit vector to the Earth's centre in the stage (the Earth's direction)."""
         return self.axes.T @ (-self.origin / np.linalg.norm(self.origin))

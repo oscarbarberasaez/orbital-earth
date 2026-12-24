@@ -134,19 +134,37 @@ def local_path(path):
 
 
 def serve(globe, patch=None, tiles=None, vram=None, backend="auto", quality="exact",
-          tiled_px=None, handover="prefetch", reuse="none", reanchor="spread"):
+          tiled_px=None, handover="prefetch", reuse="none", reanchor="spread",
+          sky_earth=None):  # fmt: skip
     """Serve the requests of standard input. `backend`: the renderer's (EarthRenderer; by
     default the warp kernel where it can run, else PyTorch); `quality`: the warp backend's;
     `tiled_px`: the side of the patch assembled from `tiles` and `handover`: how the next
     patch is got; `reuse` and `reanchor`: the samples reused from frame to frame
-    (EarthRenderer's; no reuse where the backend is PyTorch's)."""
+    (EarthRenderer's; no reuse where the backend is PyTorch's). `sky_earth`: under the Moon, the
+    global product of the Earth in its sky (none: a plain disc)."""
     from ._host import ask_full_speed
+    from .moon import is_product
     from .render import EarthRenderer
 
     ask_full_speed()
     reply_to = sys.stdout.buffer
     requests = sys.stdin.buffer
     sys.stdout = sys.stderr  # the protocol alone on the standard output
+    if is_product(local_path(globe)):  # the Moon: the same requests, "ecef" its fixed frame
+        from .moon.render import MoonRenderer
+
+        renderer = MoonRenderer(local_path(globe), vram_gb=vram,
+                                earth=sky_earth and local_path(sky_earth))  # fmt: skip
+        print("orbital-earth server: the Moon, warp backend", file=sys.stderr, flush=True)
+        Session(renderer).run(requests, reply_to)
+        return
+    if is_product(local_path(globe), "mars"):
+        from .mars.render import MarsRenderer
+
+        renderer = MarsRenderer(local_path(globe), vram_gb=vram)
+        print("orbital-earth server: Mars, warp backend", file=sys.stderr, flush=True)
+        Session(renderer).run(requests, reply_to)
+        return
     renderer = EarthRenderer(local_path(globe), patch and local_path(patch),
                              tiles=tiles and local_path(tiles), vram_gb=vram, backend=backend,
                              quality=quality, tiled_px=tiled_px, handover=handover,

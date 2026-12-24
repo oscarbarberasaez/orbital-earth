@@ -1,0 +1,262 @@
+"""The sources of Mars's product, read (rasterio and netCDF4 are needed here alone), and
+`build_mars`, which makes the product from a folder of them:
+
+- relief: the blend of HRSC's and MOLA's models at 200 m (Fergason et al. 2018), heights over the
+  areoid (over the ellipsoid here: its distance to the areoid, up to some km over thousands, is
+  left out);
+- how bright: TES's albedo (Christensen et al. 2001; 8 texels/deg), carried to the radiance factor
+  at 620 nm with the spectra of Erard and Calvin 1997, and on it the finer contrasts of HRSC's
+  mosaic (Michael et al. 2025, 2 km) and of the Viking's (MDIM 2.1, 232 m, its shading taken out);
+- its colour: the ratios of the channels by the brightness, of the same spectra, with HRSC's local
+  ones; and the ice of the caps, HRSC's;
+- the dust in the air: Montabone et al. 2015, Mars year 33.
+
+The maps' latitudes are planetocentric; the product's rows are even in the latitude over the
+sphere the ellipsoid is stretched to (frames.STRETCH)."""
+
+from pathlib import Path
+
+import numpy as np
+
+from ..moon.sources import Equirect, bilinear
+from .frames import MARS_RADIUS, POLAR_RADIUS
+
+USGS = "https://planetarymaps.usgs.gov/mosaic/"
+DLR = "https://hrscteam.dlr.de/public/data/global_mosaic/extra/"
+ASU = "http://ms-mars.mars.asu.edu/TES_Lambert_Albedo_numeric"
+# (the LMD's server is not always up: the Internet Archive's copy)
+LMD = "https://web.archive.org/web/2026id_/https://www-mars.lmd.jussieu.fr/mars/dust_climatology/"
+FILES = {
+    "dem200.tif": USGS + "Mars/HRSC_MOLA_Blend/Mars_HRSC_MOLA_BlendDEM_Global_200mp_v2.tif",
+    "mdim232.tif": USGS + "Mars_Viking_MDIM21_Mosaic_global_232m.tif",
+    "00-nd-eqc.tif": DLR + "00-nd-eqc.tif", "01-re-eqc.tif": DLR + "01-re-eqc.tif",
+    "02-gr-eqc.tif": DLR + "02-gr-eqc.tif", "03-bl-eqc.tif": DLR + "03-bl-eqc.tif",
+    "tes_albedo.vic": ASU + "?SERVICE=WMS&REQUEST=GetMap&FORMAT=image/vicar&WIDTH=2880&HEIGHT=1440"
+    "&SRS=JMARS:4&BBOX=-180,-90,180,90&STYLES=&VERSION=1.1.1&LAYERS=TES_Lambert_Albedo_numeric",
+    "dust_my33.nc": LMD + "dataset_v2/dustscenario_MY33_v2-1.nc",
+}  # fmt: skip
+
+STEP = 1.0  # m, of the heights
+BASE = 0.77  # the albedo kept over the red factor (the ice's within its codes)
+COLOUR_ROWS = 2048
+# the red factor at (30, 0, 30) deg by TES's albedo, and the green and blue over it
+RED, GREEN, BLUE = (0.055, 0.545), (0.598, -0.49), (0.378, -0.45)
+ICE_SCALE = 1.07  # the ice's factor over HRSC's
+
+
+def _raw(path):
+    """An uncompressed GeoTIFF as an array on disk (what is written to it stays in memory)."""
+    import rasterio
+
+    with rasterio.open(path) as d:
+        first, last = (int(d.get_tag_item(f"BLOCK_OFFSET_0_{n}", "TIFF", bidx=1))
+                       for n in (0, d.height - 1))  # fmt: skip
+        kind, shape = np.dtype(d.dtypes[0]), d.shape
+    if last - first != (shape[0] - 1) * shape[1] * kind.itemsize:
+        raise ValueError(f"{path}: its rows are not one after another")
+    return np.memmap(path, kind, "c", offset=first, shape=shape)
+
+
+def closed(a, hole=-32768):
+    """The map with its last column, the antimeridian's, closed where it has no data (USGS's
+    relief of 200 m, in most of its rows): between its neighbours."""
+    last = np.array(a[:, -1])
+    if (last == hole).any():
+        between = (a[:, -2].astype(np.float64) + a[:, 0]) / 2
+        a[:, -1] = np.where(last == hole, between, last)
+    return a
+
+
+def _blur(x, sigma):
+    import cv2
+
+    return cv2.GaussianBlur(x, (0, 0), sigma, borderType=cv2.BORDER_REPLICATE)
+
+
+def _strips(rows, size, margin):
+    """(first, last, first with its margin, last with it) over the rows."""
+    for r in range(0, rows, size):
+        n = min(rows, r + size)
+        yield r, n, max(0, r - margin), min(rows, n + margin)
+
+
+def fine_texture(raw, log=print, sigma=9.0, window=110.0):
+    """The logarithm of the Viking's mosaic without what is wider than HRSC's texel (`sigma`, in
+    its texels) and without the relief's shading, in 1/200 (int8, on disk). The shading: the
+    regression, over `window` texels (its images' Sun changes from one to the next), on the
+    slopes of the relief to the east and to the north."""
+    import cv2
+
+    target = Path(raw) / "decoded" / "mdim_texture.i8"
+    source = _raw(Path(raw) / "mdim232.tif")
+    if target.exists():
+        return np.memmap(target, np.int8, "r", shape=source.shape)
+    dem = closed(_raw(Path(raw) / "dem200.tif"))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    part = target.with_suffix(".part")
+    out = np.memmap(part, np.int8, "w+", shape=source.shape)
+    h, w = source.shape
+    ppd = w / 360
+    before = after = 0.0
+
+    def one(strip):
+        r, n, r0, n0 = strip
+        img = np.float32(source[r0:n0])
+        hole = img < 1
+        img[hole] = 128.0
+        x = np.log(img + 8)
+        x -= _blur(x, sigma)
+        lat = 90 - (np.arange(r0, n0) + 0.5) / ppd
+        scale = dem.shape[1] / w
+        # (in halves: cv2.remap takes 32767 texels a side)
+        rows = ((90 - lat) * dem.shape[0] / 180 - 0.5)[:, None]
+        z = np.empty_like(x)
+        for c in range(0, w, w // 5):
+            cols = (np.arange(c, min(c + w // 5, w)) + 0.5) * scale - 0.5
+            z[:, c : c + len(cols)] = bilinear(dem, np.repeat(rows, len(cols), 1),
+                                               np.repeat(cols[None], len(rows), 0))  # fmt: skip
+        z -= _blur(z, 4 * sigma)
+        zx = (np.roll(z, -1, 1) - np.roll(z, 1, 1)) / np.maximum(
+            np.cos(np.radians(lat)), 0.05)[:, None]  # fmt: skip
+        zy = np.gradient(z, axis=0)
+        zx, zy = (np.float32(g - _blur(np.float32(g), sigma)) for g in (zx, zy))
+        small = lambda a: cv2.resize(a, None, fx=1 / 16, fy=1 / 16,  # noqa: E731
+                                     interpolation=cv2.INTER_AREA)  # fmt: skip
+        mean = lambda a: _blur(small(a), window / 16)  # noqa: E731
+        xx, yy, xy = mean(zx * zx) + 0.5, mean(zy * zy) + 0.5, mean(zx * zy)
+        ax, ay = mean(zx * x), mean(zy * x)
+        det = xx * yy - xy * xy
+        kx, ky = (ax * yy - ay * xy) / det, (ay * xx - ax * xy) / det
+        kx, ky = (cv2.resize(k, (w, n0 - r0), interpolation=cv2.INTER_LINEAR) for k in (kx, ky))
+        left = x - kx * zx - ky * zy
+        left[hole] = 0
+        s = slice(r - r0, n - r0)
+        out[r:n] = np.rint(np.clip(200 * left[s], -127, 127))
+        return float(np.var(x[s])), float(np.var(left[s]))
+
+    margin = int(4 * window)
+    strips = list(_strips(h, 3072, margin))
+    for i, strip in enumerate(strips):
+        a, b = one(strip)
+        before, after = before + a / len(strips), after + b / len(strips)
+        log(f"texture {i + 1}/{len(strips)}")
+    log(f"the Viking's contrast (rms): {before**0.5:.3f}, {after**0.5:.3f} without the shading")
+    out.flush()
+    out = None  # (closed: Windows does not move an open file)
+    part.replace(target)
+    return np.memmap(target, np.int8, "r", shape=source.shape)
+
+
+def _tes(raw):
+    """TES's albedo (1440 x 2880, 90 N, 180 W first)."""
+    data = (Path(raw) / "tes_albedo.vic").read_bytes()
+    a = np.frombuffer(data[11520 : 11520 + 4 * 1440 * 2880], "<f4").reshape(1440, 2880)
+    return np.roll(a, 1440, 1)
+
+
+def surface(raw, log=print):
+    """(5334, 10668, 3) float32: the ground's factor at (30, 0, 30) deg in the camera's channels,
+    from 90 N and 180 W, a texel of 2 km."""
+    import cv2
+    import rasterio
+
+    bands = []
+    for name in ("01-re", "02-gr", "03-bl"):
+        with rasterio.open(Path(raw) / f"{name}-eqc.tif") as d:
+            a = d.read(1)
+        a[a < 0] = np.nan
+        a = np.where(np.isnan(a), np.nanmedian(a), a)
+        bands.append(cv2.resize(a, (10668, 5334), interpolation=cv2.INTER_AREA))
+    red, green, blue = bands
+    ppd = 10668 / 360
+    tes = cv2.resize(_tes(raw), (10668, 5334), interpolation=cv2.INTER_CUBIC)
+    # TES's level; finer than ~0.7 deg, HRSC's contrasts (at a scale of 1 - 4 deg one follows the
+    # other with a slope of 1: docs/mars.md)
+    wide = 0.5 * ppd
+    detail = lambda a: np.log(a) - _blur(np.log(a), wide)  # noqa: E731
+    albedo = np.clip(_blur(tes, wide) * np.exp(np.clip(detail(red), -0.7, 0.7)), 0.05, 0.36)
+    out = np.empty((*albedo.shape, 3), np.float32)
+    out[..., 0] = RED[0] + RED[1] * albedo
+    for k, (band, (a, b)) in enumerate(((green, GREEN), (blue, BLUE)), 1):
+        local = detail(band) - detail(red)
+        out[..., k] = out[..., 0] * (a + b * albedo) * np.exp(np.clip(local, -0.3, 0.3))
+    # the caps' ice: what is not red there
+    # (nearer the equator the mosaic has frosts and clouds of its days)
+    lat = 90 - (np.arange(5334) + 0.5)[:, None] / ppd
+    x = np.clip((_blur(blue, 1.0) - 0.115) / 0.075, 0, 1)
+    x = x * np.clip(np.maximum(lat - 72, -lat - 66) / 4, 0, 1)
+    x = (x * x * (3 - 2 * x))[..., None]
+    ice = np.clip(ICE_SCALE * np.stack([0.5 * red + 0.5 * green, 0.7 * green + 0.3 * red * 0.8,
+                                        blue], -1), 0.05, 0.8)  # fmt: skip
+    log(f"ice over {100 * float((x[..., 0] * np.cos(np.radians(lat))).mean() * np.pi / 2):.1f} %")
+    return np.float32((1 - x) * out + x * ice)
+
+
+def dust(raw):
+    """(the Ls (deg) of each sol, the maps (sols, 60, 120) from 90 N and 0 E): the absorption at
+    9.3 um at 610 Pa, of every third sol."""
+    import netCDF4
+
+    with netCDF4.Dataset(Path(raw) / "dust_my33.nc") as d:
+        ls, maps = np.array(d["Ls"][:]), np.array(d["cdod610"][:])
+    # (its columns' centres are at 180 W, 177 W, ...: moved half a texel to the product's)
+    maps = np.roll(maps, 60, 2)
+    maps = 0.5 * (maps + np.roll(maps, -1, 2))
+    n = len(ls) // 3
+    return (np.float32(ls[: 3 * n].reshape(n, 3).mean(1)),
+            np.float16(maps[: 3 * n].reshape(n, 3, 60, 120).mean(1)))  # fmt: skip
+
+
+def planetocentric(lat):
+    """The planetocentric latitude (deg) of a row of the product."""
+    s = np.sign(lat)
+    x = np.radians(np.minimum(np.abs(lat), 89.9999))
+    return s * np.degrees(np.arctan(POLAR_RADIUS / MARS_RADIUS * np.tan(x)))
+
+
+def build_mars(raw, out, workers=8, log=print):
+    """The product at `out` from the sources in `raw` (`FILES`: docs/mars.md)."""
+    from ..moon.product import ROWS, Grid, build
+    from . import optics
+
+    raw, out = Path(raw), Path(out)
+    levels = Grid(ROWS, MARS_RADIUS).levels
+    log("texture")
+    texture = Equirect(fine_texture(raw, log), -180.0, levels, 1 / 200, north=90.0)
+    log("surface")
+    ground = surface(raw, log)
+    red = Equirect(np.ascontiguousarray(ground[..., 0]), -180.0, levels, north=90.0)
+    log("relief")
+    relief = Equirect(closed(_raw(raw / "dem200.tif")), -180.0, levels, north=90.0)
+
+    def height(lat, lon, level):
+        return relief(planetocentric(lat), lon, level)
+
+    def albedo(lat, lon, level):
+        at = planetocentric(lat)
+        # (the map's 2 km are the third or fourth level's texel)
+        return BASE * red(at, lon, max(level - 3, 0)) * np.exp(texture(at, lon, level))
+
+    def colour(lat, lon):
+        # (the texel's mean: 0.09 deg over the map's 0.034)
+        soft = [_blur(np.ascontiguousarray(ground[..., k]), 1.2) for k in range(3)]
+        x = [bilinear(a, (90 - planetocentric(lat)) * 5334 / 180 - 0.5,
+                      ((lon + 180) % 360) * 10668 / 360 - 0.5) for a in soft]  # fmt: skip
+        return np.stack(x, -1) / x[0][..., None] / BASE
+
+    log("blocks")
+    out.mkdir(parents=True, exist_ok=True)
+    import cv2
+
+    around = np.roll(cv2.resize(ground, (360, 180), interpolation=cv2.INTER_AREA), 180, 1)
+    np.savez(out / "around.npz", cv2.GaussianBlur(around, (0, 0), 1.0))
+    ls, maps = dust(raw)
+    np.savez(out / "dust.npz", ls=ls, maps=maps)
+    log("air")
+    optics.field(out)
+    build(out, height, albedo, colour, workers=workers, log=log, body="mars",
+          radius=MARS_RADIUS, step=STEP, colour_rows=COLOUR_ROWS,
+          meta={"maps": ["around", "dust"],
+                "relief": "HRSC and MOLA blended, 200 m",
+                "reflectance": "TES 8/deg, HRSC 2 km, Viking MDIM 2.1 232 m",
+                "dust": "Montabone et al. 2015, Mars year 33 (CC BY-SA 3.0)"})  # fmt: skip

@@ -132,7 +132,7 @@ class EarthServer:
     @classmethod
     def start(cls, globe, python="python3", tiles=None, vram=None, wsl=None, transport=None,
               quality=None, tiled_px=None, handover=None, reuse=None,
-              reanchor=None):  # fmt: skip
+              reanchor=None, sky_earth=None):  # fmt: skip
         """Serve `globe` (and `tiles`: paths as the server sees them) with `python`: through WSL
         on Windows (`wsl` default True there), else a local subprocess. `transport` (default:
         "auto" through WSL, else "pipe"): see the class. `quality`: the warp backend's
@@ -141,7 +141,8 @@ class EarthServer:
         how the server gets the next patch, "prefetch" (its default) or "single" (see
         EarthRenderer). `reuse`: the server's reuse of the Earth's samples from frame to frame,
         "none" (its default) or "world" (see EarthRenderer); `reanchor`: how its lattice is
-        anchored again, "spread" (its default) or "whole" (see EarthRenderer)."""
+        anchored again, "spread" (its default) or "whole" (see EarthRenderer). `sky_earth`:
+        with the Moon's product as `globe`, the Earth's for its disc in the sky."""
         _check_quality(quality)
         _check_handover(handover)
         _check_reuse(reuse)
@@ -152,7 +153,7 @@ class EarthServer:
         if wsl:
             return cls(cls.wsl_command(python, globe, tiles=tiles, vram=vram, quality=quality,
                                        tiled_px=tiled_px, handover=handover, reuse=reuse,
-                                       reanchor=reanchor),
+                                       reanchor=reanchor, sky_earth=sky_earth),
                        transport)  # fmt: skip
         command = [python, "-m", "orbital_earth", "serve", "--globe", str(globe)]
         command += ["--tiles", str(tiles)] if tiles else []
@@ -162,6 +163,7 @@ class EarthServer:
         command += ["--handover", handover] if handover else []
         command += ["--reuse", reuse] if reuse else []
         command += ["--reanchor", reanchor] if reanchor else []
+        command += ["--sky-earth", str(sky_earth)] if sky_earth else []
         return cls(command, transport)
 
     def _connect_tcp(self, timeout=1.5):
@@ -205,7 +207,7 @@ class EarthServer:
 
     @staticmethod
     def wsl_command(python, globe, repo=None, tiles=None, vram=None, quality=None,
-                    tiled_px=None, handover=None, reuse=None, reanchor=None):
+                    tiled_px=None, handover=None, reuse=None, reanchor=None, sky_earth=None):
         """The command line that serves from WSL, for an engine on Windows: `python` the WSL
         Python with orbital-earth's requirements, `globe` (and `tiles`) WSL paths, `repo` this
         repository (default: where this module is, as WSL sees it), `quality`, `tiled_px`,
@@ -233,6 +235,8 @@ class EarthServer:
             serve += f" --reuse {reuse}"
         if reanchor:
             serve += f" --reanchor {reanchor}"
+        if sky_earth:
+            serve += f" --sky-earth {sky_earth}"
         return ["wsl", "bash", "-lc", f"cd {repo} && {serve}"]
 
     # the protocol: a JSON line, then `payload` bytes if it says so; answers the same way
