@@ -11,9 +11,10 @@ Its amount: the daily maps of Montabone et al. 2015 (`product`).
 
 The light: along a ray, the light scattered once is integrated by the kernels with the spherical
 planet's sunlight and the phase function as it is; what is scattered more times is tabulated here
-(`Field`) from the plane-parallel transfer equation, solved by discrete ordinates with the
-spherical beam as its source: the same split as DISORT's (delta-M scaling, Wiscombe 1977, and the
-correction of the single scattering of Nakajima and Tanaka 1988). Checks: docs/mars.md.
+(`field`), from the transfer equation solved over the sphere for the dust and the clouds
+together (`sphere`): the same split as DISORT's (delta-M scaling, Wiscombe 1977, and the correction
+of the single scattering of Nakajima and Tanaka 1988). What is diffracted ahead more than once
+broadens the peak around the Sun: `widened`. Checks: docs/mars.md.
 
 Units: a white Lambertian panel square to the Sun has radiance 1 (the irradiance is pi)."""
 
@@ -53,14 +54,20 @@ LOW, HIGH = -9_000.0, 110_000.0  # m, the heights of the tables
 TOPS = np.linspace(20e3, 90e3, 8)  # m, the tops of the dust tabulated
 HEIGHTS = np.linspace(LOW, HIGH, 239)  # every 500 m
 
-STREAMS, ORDERS = 8, 8  # a hemisphere's directions, and the azimuthal modes kept
-MOMENTS = 2 * STREAMS
-# the ground's dust depth, or the cloud's (its light is no straight line between them)
-TAUS = np.array([0.02, 0.05, 0.1, 0.17, 0.25, 0.35, 0.5, 0.7, 1.0, 1.4, 2.0, 2.8, 4.0, 5.6, 8.0])
-LEVELS = 24  # of the column over the ground
-SUNS = np.concatenate([[-0.30, -0.24, -0.19, -0.15, -0.115, -0.085, -0.06, -0.04, -0.02],
-                       [0.0, 0.02, 0.045, 0.075, 0.11, 0.155, 0.21, 0.28, 0.37, 0.47, 0.58, 0.7,
-                        0.8, 0.9, 1.0]])  # fmt: skip
+STREAMS = 16  # a hemisphere's directions, vertical
+MOMENTS = 2 * STREAMS  # of the phase functions
+SUNS = np.concatenate([[-0.30, -0.25, -0.21, -0.18, -0.155, -0.135, -0.115, -0.1, -0.085, -0.07,
+                        -0.055, -0.04, -0.027, -0.013],
+                       [0.0, 0.025, 0.06, 0.12, 0.2, 0.32, 0.5, 0.75, 1.0]])  # fmt: skip
+# m over the ground: the heights of the scattered light
+LEVELS = np.concatenate([[0, 2e3], np.arange(4.5e3, 50e3, 2.5e3), np.arange(52e3, 77e3, 5e3)])
+AWAY_SUN, ROUND = 21, 9  # its directions about the Sun's
+# m, the deviations of the tables' clouds (`atmosphere.ICE_DEEP`)
+DEEPS = (5e3, 7.5e3, 11e3)
+# What the scattered light is tabulated for: the tops of the dust (m), its depth over the ground,
+# the clouds' depth and their height (m)
+AXES = {"tops": (20e3, 30e3, 40e3, 60e3, 80e3), "dusts": (0.05, 0.15, 0.35, 0.8, 1.8, 4.0),
+        "ices": (0.0, 0.05, 0.14, 0.35, 0.8, 1.6), "heights": (10e3, 16e3, 24e3, 36e3)}  # fmt: skip
 
 
 @lru_cache(maxsize=1)
@@ -84,19 +91,69 @@ def ice_moments():
 
 
 def ice():
-    """(the share f of the ice's light in its forward peak, that goes on with the beam and out of
-    its depth; the share of that scaled depth that dims the beam for what lies under the cloud:
-    what it scatters but little out of its way is still the Sun's, by the mean cosine of its
-    turns)."""
-    chi = ice_moments()
-    f = chi[MOMENTS]
-    return f, 1 - (chi[1] - f) / (1 - f)
+    """The share f of the ice's light in its forward peak, that goes on with the beam and out of
+    its depth."""
+    return ice_moments()[MOMENTS]
 
 
 def phases(n=721):
     """(n, 4): the dust's phase function by channel, and the ice's over its scaled depth."""
     x = np.linspace(0, math.pi, n)
-    return np.concatenate([phase(n)[1], (np.interp(x, *ice_phase()) / (1 - ice()[0]))[:, None]], 1)
+    return np.concatenate([phase(n)[1], (np.interp(x, *ice_phase()) / (1 - ice()))[:, None]], 1)
+
+
+WIDEST, WIDTHS, AWAY = 12.0, 25, 121  # the axes of `widened`
+
+
+@lru_cache(maxsize=1)
+def widened(orders=700, n=7201):
+    """(WIDTHS, AWAY, 4): what the light scattered once is multiplied by for the turns in the
+    forward peak before and after it, by the depth X of those turns (even in its root, to WIDEST)
+    and the angle (even in its root, to pi): the dust's three channels, the ice.
+
+    The scaling (`scaled`) lets the light in the peak go on with the beam, and the light scattered
+    once has the whole phase function, P = (1 - f) P' + f F: F the peak, whose moments F_l are 1
+    under MOMENTS and chi_l / f from there on. A turn of P' is no broader for those of F, all of
+    whose moments that it has are 1. The turns of F alone are, all together, exp(-X) (exp(X F_l) -
+    1) and not X F_l (the first of them is what Nakajima and Tanaka 1988 correct)."""
+    t = np.linspace(0, math.pi, n)
+    p = np.concatenate([phase(n)[1], np.interp(t, *ice_phase())[:, None]], 1)
+    f = np.append(moments()[MOMENTS], ice())
+    weight = p * np.sin(t)[:, None]
+    away = np.linspace(0, 1, AWAY) ** 2 * math.pi
+    x = np.linspace(0, 1, WIDTHS)[1:, None] ** 2 * WIDEST
+    out = np.zeros((WIDTHS, AWAY, 4))
+    before, here, b0, b1 = 0 * t, 1 + 0 * t, 0 * away, 1 + 0 * away
+    c, c1 = np.cos(t), np.cos(away)
+    for k in range(orders):
+        peak = f if k < MOMENTS else 0.5 * _integral(weight * here[:, None], t, axis=0)
+        q = peak / f
+        change = f * (np.exp(-x) * np.expm1(x * q) / x - q)
+        out[1:] += (2 * k + 1) * change[:, None] * b1[:, None]
+        before, here = here, ((2 * k + 1) * c * here - k * before) / (k + 1)
+        b0, b1 = b1, ((2 * k + 1) * c1 * b1 - k * b0) / (k + 1)
+    whole = np.stack([np.interp(away, t, y) for y in p.T], 1)
+    return np.clip(1 + out / whole, 0.02, 5.0)
+
+
+LAYER_LOW, LAYER_STEP = -6.0, 0.125  # the first height of `layer` and between two
+
+
+def layer(n=153, cosines=41):
+    """What a ray crosses of a gaussian layer over the sphere, of depth 1 and deviation D: the
+    logarithm of its depth times sqrt(mu^2 + D / R), by the height of the layer's middle over the
+    ray's start (in D, `LAYER_STEP` apart) and by m / (1 + m), m = mu sqrt(R / D), mu its cosine
+    there. A ray's height is z + mu s + s^2 / 2 R, and with s in sqrt(R D) nothing else is left."""
+    u = LAYER_LOW + LAYER_STEP * np.arange(n)[:, None, None]
+    x = np.linspace(0, 1, cosines)[:-1]
+    m = (x / (1 - x))[:, None]
+    w = np.linspace(0, 1, 2001) * np.sqrt(np.maximum(u, 0) + 8)  # (the root of the height)
+    y = np.exp(-0.5 * (w * w - u) ** 2) / math.sqrt(2 * math.pi)
+    # 2 w / sqrt(m^2 + 2 w^2) dw is ds
+    with np.errstate(invalid="ignore"):
+        way = np.where(w + m > 0, 2 * w / np.sqrt(m * m + 2 * w * w), math.sqrt(2))
+    out = _integral(y * way, w) * np.sqrt(1 + m[:, 0] ** 2)
+    return np.log(np.concatenate([out, _integral(y * 2 * w, w)], 1) + 1e-12)
 
 
 def _integral(y, x, axis=-1):
@@ -132,17 +189,6 @@ def moments():
     legendre = np.polynomial.legendre.legvander(np.cos(t), MOMENTS)
     return 0.5 * _integral(legendre[..., None] * p[:, None] * np.sin(t)[:, None, None], t,
                            axis=0)  # fmt: skip
-
-
-def spread(n=181):
-    """`phase` after a turn in a cloud: the two one after the other, by the product of their
-    moments."""
-    order = np.arange(MOMENTS + 1)
-    f = ice()[0]
-    turned = (ice_moments() - f) / (1 - f)
-    legendre = np.polynomial.legendre.legvander(np.cos(np.linspace(0, math.pi, n)), MOMENTS)
-    out = np.maximum(legendre @ (((2 * order + 1) * turned)[:, None] * moments()), 0.0)
-    return np.concatenate([out, 0 * out[:, :1]], 1)
 
 
 def scaled():
@@ -212,177 +258,82 @@ def _gauss():
     x, w = np.polynomial.legendre.leggauss(STREAMS)
     return (x + 1) / 2, w / 2  # (0, 1)
 
-
-def _legendre(mu, m, count):
-    """The associated Legendre functions Pbar_l^m(mu) for l = m .. count - 1, normalised so that
-    P_l(cos Theta) = sum_m (2 - d_m0) Pbar_l^m(a) Pbar_l^m(b) cos(m phi): (count, len(mu))."""
-    mu = np.asarray(mu, np.float64)
-    out = np.zeros((count, len(mu)))
-    start = np.ones_like(mu)
-    for k in range(1, m + 1):
-        start = start * np.sqrt((2 * k - 1) / (2 * k)) * np.sqrt(np.maximum(1 - mu * mu, 0))
-    if m < count:
-        out[m] = start
-    if m + 1 < count:
-        out[m + 1] = math.sqrt(2 * m + 1) * mu * start
-    for n in range(m + 2, count):
-        a = (2 * n - 1) * mu * out[n - 1] - math.sqrt((n - 1) ** 2 - m * m) * out[n - 2]
-        out[n] = a / math.sqrt(n * n - m * m)
-    return out
+THIN = 0.3  # between them the source goes as the logarithm of the ice and this
 
 
-def _lambda(tau, mu):
-    """The formal solution: the intensity at the levels `tau` (from the top) in the direction whose
-    vertical cosine is `mu` (> 0 up) of a source linear between them: (levels, levels)."""
-    n = len(tau)
-    out = np.zeros((n, n))
-    order = range(n - 2, -1, -1) if mu > 0 else range(1, n)
-    for i in order:
-        j = i + 1 if mu > 0 else i - 1  # the level the light comes from
-        d = abs(tau[j] - tau[i]) / abs(mu)
-        t = math.exp(-d)
-        # the weights of the source at i and at j: int_0^d S e^-s ds
-        far = (1 - t * (1 + d)) / d if d > 1e-3 else d / 2 - d * d / 3
-        here = (1 - t) - far
-        out[i] = t * out[j]
-        out[i, i] += here
-        out[i, j] += far
-    return out
+def away_axis():
+    """The angles from the Sun's direction of the source's: finer about it."""
+    return np.linspace(0, 1, AWAY_SUN) ** 1.5 * math.pi
 
 
-def slant(x, mu_s):
-    """The column of dust towards the Sun over the vertical one of the ground, from where the share
-    `x` of it is above: exponential air over the sphere (inf: the Sun is behind the planet)."""
-    x = np.maximum(np.asarray(x, np.float64), 1e-9)
-    z = -SCALE_HEIGHT * np.log(x)
-    r = MARS_RADIUS + z
-    if mu_s < 0:
-        low = r * math.sqrt(1 - mu_s * mu_s) - MARS_RADIUS
-        whole = 2 * slant(np.exp(-np.maximum(low, 0) / SCALE_HEIGHT), 0.0)
-        return np.where(low > 0, whole - slant(x, -mu_s), np.inf)
-    s = np.linspace(0, 1, 400)[:, None] ** 2 * (-r * mu_s + np.sqrt((r * mu_s) ** 2 + 2 * r * 15e4))
-    h = np.sqrt(r * r + s * s + 2 * r * s * mu_s) - MARS_RADIUS
-    f = np.exp(-h / SCALE_HEIGHT) / SCALE_HEIGHT
-    return ((f[1:] + f[:-1]) / 2 * np.diff(s, axis=0)).sum(0)
+FLOOR = 1e-7  # the least of a source: its logarithm is kept
+_PARTS = ("source", "ground", "flux", "back", "deep")
 
 
-VIEWS = 25  # the views' vertical cosines
-
-
-def view_axis():
-    """The cosines of the views in the tables: even in the angle over the horizontal."""
-    return np.sin(np.linspace(-1, 1, VIEWS) * math.pi / 2)
-
-
-def level_axis():
-    """The share of the column over each level."""
-    return np.linspace(0, 1, LEVELS) ** 2
-
-
-_KINDS = ("dust_", "ice_")
-_PARTS = ("source", "flux", "ground", "back", "up", "out")
-
-
-def field(folder=None):
-    """(`solve` for the dust, for the ice), kept in `folder` (a product's) if given. They are made
-    in a process of its own with one thread: their many small systems take 5 s there and a minute
-    with a thread a core."""
-    import os
-    import subprocess
-    import sys
-    import tempfile
+def field(folder=None, device="cpu", axes=AXES):
+    """The light scattered more than once, `sphere.Solver.solve` for each of `axes`: a dict of them
+    and of its tables, whose first axis is `slots`'s: `Solver.solve`'s for a cloud of the middle one
+    of `DEEPS`, the source as its logarithm; and `deep`, how much the other two's is over it at
+    `stretched`: (LEVELS, SUNS, 2 x 2, 3), a share for all directions and one that goes as `ahead`.
+    Kept in `folder` (a product's) if given, and there it is taken with the axes it has. Two minutes
+    on a GPU; hours on a CPU."""
     from pathlib import Path
 
-    key = repr((MOMENTS, ORDERS, VIEWS, LEVELS, TAUS.tolist(), SUNS.tolist(), OMEGA.tolist(),
+    key = repr((MOMENTS, AWAY_SUN, ROUND, LEVELS.tolist(), SUNS.tolist(), DEEPS, OMEGA.tolist(),
                 EXTINCTION.tolist(), _LOG_P, SCALE_HEIGHT, ice_moments().round(6).tolist(),
-                "3"))  # fmt: skip
+                "9"))  # fmt: skip
+    names = (*axes, *_PARTS)
     path = None if folder is None else Path(folder) / "air.npz"
     if path is not None and path.exists():
         with np.load(path) as f:
             if str(f["key"]) == key:
-                return tuple(tuple(f[kind + n] for n in _PARTS) for kind in _KINDS)
-    one = {n: "1" for n in ("OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "OMP_NUM_THREADS")}
-    root = str(Path(__file__).resolve().parents[2])
-    env = {**os.environ, **one, "PYTHONPATH": root}
-    code = ("import sys, numpy; from orbital_earth.mars import optics as o; "
-            "numpy.savez(sys.argv[1], **{k + n: x for k, dust in zip(o._KINDS, (True, False)) "
-            "for n, x in zip(o._PARTS, o.solve(dust))})")  # fmt: skip
-    with tempfile.TemporaryDirectory() as tmp:
-        made = Path(tmp) / "air.npz"
-        subprocess.run([sys.executable, "-c", code, str(made)], env=env, check=True)
-        with np.load(made) as f:
-            out = {n: np.float32(f[n]) for n in f.files}
+                return {n: f[n] for n in names}
+    from .sphere import Solver
+
+    solver = Solver(device)
+    parts = []
+    for top, dust, ice, at in slots(axes):
+        light, *rest = solver.solve(top, dust, ice, at, DEEPS[1])
+        source, deep = np.log(np.maximum(light, FLOOR)), np.zeros((len(LEVELS), len(SUNS), 4, 3))
+        for k in range(2 if ice > 0 else 0):
+            other = solver.solve(top, dust, ice, at, DEEPS[2 * k], alone=True)
+            other = np.log(np.maximum(other, FLOOR))
+            x = np.interp(stretched(LEVELS, at, DEEPS[2 * k]), LEVELS, np.arange(len(LEVELS)))
+            i = np.minimum(x.astype(int), len(LEVELS) - 2)
+            x = (x - i)[:, None, None, None, None]
+            same = source[i] * (1 - x) + source[i + 1] * x
+            deep[:, :, 2 * k : 2 * k + 2] = thicker(other - same)
+        parts.append((np.float16(source), *rest, np.float32(deep)))
+    out = dict(zip(_PARTS, (np.array(x) for x in zip(*parts, strict=True)), strict=True))
+    out |= {n: np.array(x) for n, x in axes.items()}
     if path is not None:
         np.savez(path, key=key, **out)
-    return tuple(tuple(out[kind + n] for n in _PARTS) for kind in _KINDS)
+    return out
 
 
-def solve(dust=True):
-    """The light scattered more than once in a column of dust, by its depth at the ground, or in a
-    cloud of ice (its three channels the same), by its scaled depth:
+def stretched(z, at, deep):
+    """The heights that are to a cloud `at` a height of the middle of `DEEPS` as `z` are to one of
+    `deep`: as many deviations from it, up to three over it; the ground at the ground."""
+    x, k = z - at, DEEPS[1] / deep
+    y, low = -x / at, min(k, 1.9)
+    return np.where(x > 0, at + x + (k - 1) * np.minimum(x, 3 * deep),
+                    at * (1 - y * (low + (1 - low) * y)))  # fmt: skip
 
-    - source (taus, levels, suns, views, orders, 3): the source function's azimuthal modes (cos m
-      phi, phi 0 the way the Sun's light goes), over the scaled extinction, without the light the
-      ground gives back;
-    - flux (taus, suns, 3): the scattered irradiance on the ground, over pi (the direct one of the
-      scaled beam not in it);
-    - ground (taus, levels, views, 3): the source for a ground of radiance 1;
-    - back (taus, 3): the irradiance that ground gets back from the air, over pi;
-    - up (taus, suns, 3): what leaves the top of the air as `flux`, and out (taus, 3), what leaves
-      it of that ground's light."""
-    node, weight = _gauss()
-    mu = np.concatenate([node, -node])
-    w = np.concatenate([weight, weight])
-    n, levels, views = len(mu), level_axis(), view_axis()
-    if dust:
-        f, keep = scaled()
-        chi = (moments()[:MOMENTS] - f) / (1 - f)
-        omega = OMEGA * (1 - f) / keep
-        columns = np.array([slant(np.maximum(levels, 1e-4), s) for s in SUNS])
-        over = keep * EXTINCTION
-    else:
-        f = ice()[0]
-        chi = np.repeat((ice_moments()[:MOMENTS, None] - f) / (1 - f), 3, 1)
-        omega = over = np.ones(3)
-        columns = levels / np.maximum(SUNS, 0.045)[:, None]  # (a layer's: `clouds_to_sun`)
-    source = np.zeros((len(TAUS), LEVELS, len(SUNS), VIEWS, ORDERS, 3))
-    flux = np.zeros((len(TAUS), len(SUNS), 3))
-    ground = np.zeros((len(TAUS), LEVELS, VIEWS, 3))
-    back, out = np.zeros((2, len(TAUS), 3))
-    up = np.zeros_like(flux)
-    degree = 2 * np.arange(MOMENTS) + 1
-    for a, depth in enumerate(TAUS):
-        for c in range(3 if dust else 1):
-            tau = depth * over[c] * levels
-            beam = np.exp(-np.minimum(columns * tau[-1], 700.0))  # (suns, levels)
-            step = np.array([_lambda(tau, x) for x in mu])  # (directions, levels, levels)
-            for m in range(ORDERS):
-                at, to = _legendre(mu, m, MOMENTS), _legendre(views, m, MOMENTS)
-                sun = _legendre(-SUNS, m, MOMENTS)
-                b = degree * chi[:, c] * omega[c]
-                # J_i = 1/2 sum_j P_ij w_j I_j + the beam's: with pi of irradiance, omega P / 4
-                inner = 0.5 * (at.T * b) @ at * w
-                first = 0.25 * (2 - (m == 0)) * (at.T * b) @ sun  # (directions, suns)
-                # (I - inner Lambda) J = first
-                a_ = np.einsum("ij,jkl->ikjl", inner, step).reshape(n * LEVELS, n * LEVELS)
-                rhs = (first[:, None, :] * beam.T[None]).reshape(n * LEVELS, -1)
-                if m == 0:
-                    rise = np.exp(-(tau[-1] - tau)[None] / node[:, None])
-                    lit = np.concatenate([rise, 0 * rise])  # the ground's own light
-                    rhs = np.concatenate([rhs, (inner @ lit).reshape(-1, 1)], 1)
-                j = np.linalg.solve(np.eye(n * LEVELS) - a_, rhs).reshape(n, LEVELS, -1)
-                light = np.einsum("jkl,jls->jks", step, j)
-                outer = 0.5 * (to.T * b) @ at * w
-                many = np.einsum("ij,jks->iks", outer, light)
-                source[a, :, :, :, m, c] = np.moveaxis(many[..., : len(SUNS)], 0, 2)
-                if m == 0:
-                    ground[a, ..., c] = (many[..., -1] + outer @ lit).T
-                    down = 2 * (weight * node) @ light[STREAMS:, -1]
-                    flux[a, :, c], back[a, c] = down[:-1], down[-1]
-                    light[:STREAMS, 0, -1] += rise[:, 0]
-                    leaves = 2 * (weight * node) @ light[:STREAMS, 0]
-                    up[a, :, c], out[a, c] = leaves[:-1], leaves[-1]
-    if not dust:
-        for x in (source, flux, ground, back, up, out):
-            x[...] = x[..., :1]
-    return source, flux, ground, back, up, out
+
+def ahead(c):
+    """How the light under and in a cloud changes with its deviation by the cosine from the Sun."""
+    return ((1 + c) / 2) ** 6
+
+
+def thicker(more):
+    """(LEVELS, SUNS, 2, 3): the least squares' `deep` of a change of the source's logarithm."""
+    x = ahead(np.cos(np.linspace(0, 1, AWAY_SUN) ** 1.5 * math.pi))
+    y = more.reshape(*more.shape[:2], AWAY_SUN, ROUND * 2, 3).mean(3)
+    return np.einsum("ka,lsac->lskc", np.linalg.pinv(np.stack([1 + 0 * x, x], 1)), y)
+
+
+def slots(axes):
+    """The (top, dust, ice, height) of each solution, in the tables' order: with no cloud, one for
+    all the heights."""
+    return [(t, d, i, h) for t in axes["tops"] for d in axes["dusts"] for i in axes["ices"]
+            for h in (axes["heights"] if i > 0 else axes["heights"][:1])]  # fmt: skip

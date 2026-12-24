@@ -488,7 +488,9 @@ def build_mars(raw, out, workers=8, log=print):
     ls, maps = dust(raw)
     np.savez(out / "dust.npz", ls=ls, maps=maps)
     log("air")
-    optics.field(out)
+    import warp as wp
+
+    optics.field(out, "cuda" if wp.is_cuda_available() else "cpu")
     build_weather(raw, out, workers, log)
     build(out, height, albedo, colour, workers=workers, log=log, body="mars",
           radius=MARS_RADIUS, step=STEP, colour_rows=COLOUR_ROWS,

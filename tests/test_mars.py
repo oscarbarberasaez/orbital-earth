@@ -4,6 +4,8 @@
 import io
 import json
 import math
+import shutil
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -95,32 +97,112 @@ def test_photometry():
     assert 1.2 < photometry.hemisphere() < 1.5
 
 
+def tables(name, **axes):
+    """A folder with the tables of the scattered light of some columns of air: half a minute each on
+    a CPU, so that they are kept from a run to the next (`optics.field` makes them again if what
+    they come from changes)."""
+    pytest.importorskip("warp")
+    pytest.importorskip("torch")
+    import tempfile
+
+    folder = Path(tempfile.gettempdir()) / "orbital-earth-tests" / name
+    folder.mkdir(exist_ok=True, parents=True)
+    optics.field(folder, axes=axes)
+    return folder
+
+
 @pytest.fixture(scope="session")
-def field(tmp_path_factory):
-    return optics.field(tmp_path_factory.getbasetemp())
+def air():
+    return tables("dust-and-ice", tops=(60e3,), dusts=(0.2, 0.5, 1.5), ices=(0.0, 0.6),
+                  heights=(24e3,))  # fmt: skip
 
 
-def test_scattered_light_is_disorts(field):
+@pytest.fixture(scope="session")
+def other_air():
+    return tables("tops", tops=(40e3, 80e3), dusts=(0.35, 2.4), ices=(0.0,), heights=(24e3,))
+
+
+def test_scattered_light_is_disorts(air):
     """The light on the ground (the scattered and the scaled beam) over pi: PythonicDISORT 2.0.3
     with 48 streams, for a plane atmosphere, omega and phase as here."""
     pytest.importorskip("PythonicDISORT")
     from PythonicDISORT import pydisort
 
-    _, flux, *_ = field[0]
+    field = optics.field(air)
     t, p = optics.phase()
     legendre = np.polynomial.legendre.legvander(np.cos(t), 80)
     _, keep = optics.scaled()
-    for tau in (0.5, 1.0):
+    for tau in (0.5, 1.5):
+        a = optics.slots({n: field[n].tolist() for n in optics.AXES}).index((60e3, tau, 0, 24e3))
         for m in (0.7, 1.0):  # (high Suns: the sphere's path is the plane's to 0.3 %)
+            b = int(np.argmin(np.abs(optics.SUNS - m)))
+            m = float(optics.SUNS[b])
             for c in range(3):
                 chi = 0.5 * optics._integral(legendre * (p[:, c] * np.sin(t))[:, None], t, axis=0)
                 depth = tau * optics.EXTINCTION[c]
                 fluxes = pydisort(depth, optics.OMEGA[c], chi, m, math.pi, 0.0, 32, f_arr=chi[32])
                 want = sum(fluxes[2](depth)) / math.pi
-                a = list(optics.TAUS).index(tau)
-                b = int(np.argmin(np.abs(optics.SUNS - m)))
-                got = flux[a, b, c] + m * math.exp(-depth * keep[c] / m)
+                got = field["flux"][a, b, c] + m * math.exp(-depth * keep[c] / m)
                 assert got == pytest.approx(want, rel=0.01)
+
+
+@pytest.mark.gpu
+def test_the_scattered_light_is_the_same_on_a_gpu(air):
+    field = optics.field(air)
+    pytest.importorskip("torch").cuda.is_available() or pytest.skip("no GPU")
+    from orbital_earth.mars import sphere
+
+    source, ground, flux, back = sphere.Solver("cuda").solve(60e3, 0.5, 0.6, 24e3, optics.DEEPS[1])
+    a = optics.slots({n: field[n].tolist() for n in optics.AXES}).index((60e3, 0.5, 0.6, 24e3))
+    lit = source > 1e-3 * source.max()
+    assert np.exp(np.float32(field["source"][a]))[lit] == pytest.approx(source[lit], rel=0.01)
+    for name, x in (("ground", ground), ("flux", flux), ("back", back)):
+        assert np.abs(field[name][a] - x).max() < 1e-3 * x.max()
+
+
+def test_between_the_tables_columns():
+    """What is linear in the axes comes back as it was from the tables, wherever it is asked."""
+    wp = pytest.importorskip("warp")
+    from orbital_earth.mars import kernels as k
+
+    a = {"tops": [2.0, 3, 5], "dusts": [0.1, 0.5, 2, 4], "ices": [0, 0.2, 1], "heights": [1.0, 3]}
+    f, of = k.Field(), lambda x, t=float: wp.array(np.float32(x), dtype=t, device="cpu")
+    f.tops, f.dusts = of(a["tops"]), of(np.log(a["dusts"]))
+    f.ices, f.heights = of(np.log(np.add(a["ices"], optics.THIN))), of(a["heights"])
+    f.suns = of([-1.0, 1.0])
+    line = lambda t, d, i, h: 0.3 * t + np.log(d) + 2 * np.log(i + optics.THIN)  # noqa: E731
+    x = np.array([line(*s) for s in optics.slots(a)])
+    f.flux = of(np.zeros((len(x), 2, 3)), wp.vec3)
+    f.deep, f.deeps = of(np.zeros((len(x), 1, 2, 4, 3)), wp.vec3), wp.vec3(*optics.DEEPS)
+    f.back = of(np.repeat(x[:, None], 3, 1), wp.vec3)
+
+    rng = np.random.default_rng(0)
+    q = np.stack([rng.uniform(v[0], v[-1], 500) for v in a.values()], 1)
+    out = wp.zeros(500, dtype=wp.vec3, device="cpu")
+    wp.launch(_between_k(wp, k), dim=500, inputs=[f, of(q, wp.vec4), out], device="cpu")
+    assert out.numpy()[:, 0] == pytest.approx(line(*q.T), abs=0.01)
+
+
+def _between_k(wp, k):
+    @wp.kernel
+    def between_k(f: k.Field, q: wp.array(dtype=wp.vec4), out: wp.array(dtype=wp.vec3)):
+        i = wp.tid()
+        slot, share, _high, _thin = k.slots(f, q[i][0], q[i][1], q[i][2], q[i][3])
+        _sky, back = k.ground_flux(f, slot, share, 6.0e3, 0.0)
+        out[i] = back
+
+    return between_k
+
+
+def test_the_forward_peak_broadens():
+    """`optics.widened`: nothing with no other turn; with them, less light ahead and more beside
+    it, and what is far from the Sun as it was."""
+    w = optics.widened()
+    away = np.degrees(np.linspace(0, 1, optics.AWAY) ** 2 * math.pi)
+    assert (w[0] == 1).all()
+    assert (np.diff(w[:, 0], axis=0) < 0).all()
+    assert w[10, (away > 6) & (away < 8)].min() > 1.02
+    assert np.abs(w[:8, away > 60] - 1).max() < 0.05
 
 
 def test_the_antimeridian_is_closed():
@@ -223,9 +305,9 @@ def test_the_ices_phase():
     assert 0.5 * optics._integral(p * np.sin(t), t) == pytest.approx(1, abs=1e-6)
     assert np.interp(np.radians([30, 90, 150]), t, p) == pytest.approx([2.01, 0.162, 0.338],
                                                                        rel=0.01)  # fmt: skip
-    f, soft = optics.ice()
+    f = optics.ice()
     assert optics.phases()[360, 3] == pytest.approx(0.162 / (1 - f), rel=0.01)
-    assert 0.2 < f < 0.45 and 0.3 < soft < 0.6
+    assert 0.1 < f < 0.45
 
 
 # --- a synthetic product --------------------------------------------------------------------------
@@ -233,7 +315,8 @@ def test_the_ices_phase():
 FACTOR = 0.15
 
 
-def make(out, relief, tau):
+def make(out, relief, tau, air):
+    shutil.copy(air / "air.npz", out / "air.npz")
     build(out, relief, lambda lat, lon, level: 0 * lat + FACTOR,
           lambda lat, lon: np.ones((*lat.shape, 3)), rows=6, log=lambda *_: None, body="mars",
           radius=frames.MARS_RADIUS, step=1.0,
@@ -245,8 +328,8 @@ def make(out, relief, tau):
 
 
 @pytest.fixture(scope="session")
-def smooth(tmp_path_factory):
-    return make(tmp_path_factory.mktemp("mars"), lambda lat, lon, level: 0 * lat, 0.5)
+def smooth(tmp_path_factory, air):
+    return make(tmp_path_factory.mktemp("mars"), lambda lat, lon, level: 0 * lat, 0.5, air)
 
 
 def renderer_of(folder, device="cpu"):
@@ -276,12 +359,13 @@ MONTE_CARLO = [
 ]  # fmt: skip
 
 
-def limb(renderer, case, monkeypatch):
+def limb(renderer, case, monkeypatch, top=4, depth=0.5):
     """The render's (red, blue) of a case of `MONTE_CARLO`."""
     from orbital_earth.frames import Camera
 
-    monkeypatch.setattr(atmosphere, "dust_tops",
-                        lambda when: np.full(181, optics.TOPS[4]))  # fmt: skip
+    monkeypatch.setattr(atmosphere, "dust_tops", lambda when: np.full(181, optics.TOPS[top]))
+    monkeypatch.setattr(atmosphere, "dust_map",
+                        lambda *_: np.full((60, 120), depth, np.float32))  # fmt: skip
     renderer._hour = None
     zenith, azimuth, height = case[:3]
     radius, origin = frames.MARS_RADIUS, np.array([frames.MARS_RADIUS + 224e3, 0, 0])
@@ -309,6 +393,35 @@ def limb(renderer, case, monkeypatch):
 def test_limb_is_the_monte_carlos(renderer, case, monkeypatch):
     monkeypatch.setattr(atmosphere, "ice_map", lambda *_: np.zeros((60, 120), np.float32))
     assert limb(renderer, case, monkeypatch) == pytest.approx(case[3:], rel=0.085)
+
+
+# Another Monte Carlo of the sphere (2 million paths, errors of 0.1 %), with the Sun low or set: the
+# dust's top (of optics.TOPS: 40, 60 and 80 km), its depth, the zenith angle, the azimuth, the
+# height; red and blue. Those of 40 and 80 km were seen by nothing while the tables were made
+LOW_SUN = [
+    (4, 0.2, 88, 180, 15, 0.05767, 0.04808), (4, 0.5, 90, 30, 25, 0.3049, 0.2098),
+    (4, 0.5, 92, 0, 25, 3.436, 4.600), (4, 0.5, 92, 180, 15, 0.04362, 0.03275),
+    (4, 0.5, 94, 30, 15, 0.02111, 0.01456), (4, 1.5, 92, 30, 25, 0.04100, 0.02854),
+    (4, 1.5, 96, 180, 25, 0.01483, 0.01106), (2, 0.35, 91, 120, 20, 0.03122, 0.02536),
+    (2, 0.35, 95, 0, 20, 0.5961, 0.6689), (2, 0.35, 95, 20, 20, 0.07809, 0.05883),
+    (2, 2.4, 91, 180, 20, 0.05069, 0.03607), (6, 0.35, 87, 0, 10, 4.699, 5.905),
+    (6, 0.35, 95, 60, 20, 0.01406, 0.009482), (6, 2.4, 91, 20, 20, 0.0314, 0.0224),
+    (6, 2.4, 95, 120, 30, 0.0126, 0.008636),
+]  # fmt: skip
+
+
+@pytest.fixture(scope="module", params=["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
+def other_renderer(other_air, tmp_path_factory, request):
+    folder = make(tmp_path_factory.mktemp("tops"), lambda lat, lon, level: 0 * lat, 0.5, other_air)
+    return renderer_of(folder, request.param)
+
+
+@pytest.mark.parametrize("case", LOW_SUN)
+def test_twilight_is_the_monte_carlos(renderer, other_renderer, case, monkeypatch):
+    renderer = renderer if case[0] == 4 else other_renderer
+    monkeypatch.setattr(atmosphere, "ice_map", lambda *_: np.zeros((60, 120), np.float32))
+    out = limb(renderer, case[2:], monkeypatch, *case[:2])
+    assert out == pytest.approx(case[5:], rel=0.09)
 
 
 # The same Monte Carlo, plane, with a cloud of ice of a depth of 0.6 about 24 km (deviation, 6 km)
@@ -344,13 +457,14 @@ def test_a_cloud_is_the_monte_carlos(renderer, case, monkeypatch):
     assert out[[0, 2]] / frames.sun_irradiance(UTC) == pytest.approx(case[3:], rel=0.12)
 
 
-# And the sphere's (20 000 paths; errors of 1 - 5 %) with that cloud, as MONTE_CARLO: grazing and
-# twilight, where the sunlight crosses the clouds twice. (2 deg off the Sun's direction, (92, 0,
-# 35), the light diffracted more than once is broader than here: half as bright again)
+# And the sphere's, as LOW_SUN, with that cloud: grazing and twilight, where the sunlight crosses
+# the clouds twice
 CLOUDY_LIMB = [
-    (85, 0, 15, 2.0629, 2.0269), (85, 0, 25, 7.5435, 7.7236), (85, 180, 25, 0.2222, 0.1979),
-    (90, 180, 25, 0.1378, 0.1355), (92, 0, 35, 5.0848, 5.3302), (92, 0, 50, 0.4501, 0.5654),
-    (92, 180, 25, 0.0987, 0.0899), (94, 0, 35, 0.6960, 0.7517),
+    (85, 0, 15, 2.017, 2.060), (85, 0, 25, 7.462, 7.611),
+    (85, 180, 25, 0.2034, 0.1940), (90, 180, 25, 0.1339, 0.1286),
+    (92, 0, 25, 0.0268, 0.0277), (92, 0, 35, 5.165, 5.367),
+    (92, 8, 35, 0.6158, 0.6108), (92, 0, 50, 0.4513, 0.5645),
+    (92, 180, 25, 0.0925, 0.0892), (94, 0, 35, 0.7674, 0.8005),
 ]  # fmt: skip
 
 
@@ -360,7 +474,7 @@ def test_a_cloud_at_the_limb_is_the_monte_carlos(renderer, case, monkeypatch):
     monkeypatch.setattr(atmosphere, "ice_heights",
                         lambda when: (np.full(181, 24e3), np.full(181, 6e3)))  # fmt: skip
     out = limb(renderer, case, monkeypatch)
-    assert out == pytest.approx(case[3:], rel=0.5 if min(case[3:]) > 2 else 0.3)
+    assert out == pytest.approx(case[3:], rel=0.1)
 
 
 def test_a_cloud_throws_its_shadow_and_frost_is_bright(renderer, monkeypatch):
@@ -476,7 +590,7 @@ def test_the_glows_grid_is_not_seen(renderer, monkeypatch):
     coarse = renderer.render(cam, UTC, sun=at(dip + 0.1))
     monkeypatch.setattr(module, "MOST", 1)
     fine = renderer.render(cam, UTC, sun=at(dip + 0.1))
-    assert fine.max() > 0.05 and np.abs(coarse - fine).max() < 0.06 * fine.max()
+    assert fine.max() > 0.05 and np.abs(coarse - fine).max() < 0.03 * fine.max()
 
 
 def test_the_ice_is_lit_once(renderer, monkeypatch):

@@ -15,6 +15,9 @@ python examples/moon_mars_orbit.py --globe ~/mars/product --body mars --output r
 The build maps the sources in memory: 40 GB of it free, or it is slower. A product made before the
 clouds and the frost gets them alone, in a minute, with `mars-build --weather`.
 
+The first renderer of a product makes the tables of the light its air scatters more than once
+(`air.npz`, 0.9 GB): two minutes on a GPU, hours on a CPU.
+
 ## With an engine
 
 - The stage is `orbital_earth.mars.MarsStage` in place of `StageFrame` (same methods), and
@@ -37,8 +40,10 @@ clouds and the frost gets them alone, in a minute, with `mars-build --weather`.
   peak are those of the same kind of model of the grains (Vincendon et al. 2015), not measured;
   the amount from daily maps of a year without a global storm, the height of its top by season and
   latitude. Its light: what is scattered once, integrated along the ray through a spherical air; what
-  is scattered again, from tables of the full transfer equation (8 streams, 8 azimuthal orders,
-  delta-M); the light between ground and sky; and the Sun reddened on its way down.
+  is scattered again, from tables of the full transfer equation solved over the sphere, the dust and
+  the clouds together (32 streams, delta-M): 630 columns of air, by the height of the dust's top, its
+  depth and the clouds' depth and height, and each cloud with three thicknesses; the light between
+  ground and sky; and the Sun reddened on its way down. What the grains diffract more than once broadens the glow around the Sun.
 - **CO2**: Rayleigh's scattering, small beside the dust (some thousandths of an optical depth).
 - **Refraction**: the Sun's disc is lifted at the limb; the ray itself moves 12 m at its lowest point
   over a horizon 1200 km away, below a pixel, and is left straight.
@@ -51,8 +56,8 @@ clouds and the frost gets them alone, in a minute, with `mars-build --weather`.
   at the limb by season and latitude (Smith et al. 2013), over the volcanoes' tops. They take no
   light; how they spread it is the phase function their maps were made with (droxtals of 3 um, the
   same paper's Fig. 9), like the one seen from orbit in the visible (Clancy et al. 2003), with the
-  peak of what they diffract; their light scattered more than once is from the same tables as the dust's, and they throw
-  a soft shadow, light the ground and are lit by it. With the Sun under the horizon its light
+  peak of what they diffract; their light scattered more than once is the dust's tables', and they
+  throw a soft shadow, light the ground and are lit by it. With the Sun under the horizon its light
   crosses them twice.
   What the maps have over the ground's ice and within 2 deg of it is left out: beside the caps their
   depth falls from 0.2 - 0.7 to a tenth in that distance, at both poles and in all seasons, and that is
@@ -81,31 +86,30 @@ the Sun's own reflection in a foil or a panel burns, as in a photograph.
 ## Speed
 
 RTX 5080, 1920 x 1080 a camera, 2 x 2 rays, the server's composition included
-(`examples/moon_mars_orbit.py --body mars --no-images --panel`): 69 steps a second with one camera,
-37 with two, 25 with three, 19 with four.
+(`examples/moon_mars_orbit.py --body mars --no-images --panel`): 64 steps a second with one camera,
+31 with two, 21 with three, 16 with four.
 
 ## Checked
 
 | What | Against | Result |
 |---|---|---|
 | Sun, axis and season | JPL Horizons, 4 dates from 2018 to 2030 | 0.012 deg |
-| Light on the ground through the dust | DISORT, 0.1 - 2 of depth | within 0.45 % |
-| Light sent up by the dust | DISORT | 1.5 % rms, 7 % at worst |
-| Limb and nadir through a spherical air | a Monte Carlo written apart, depth 0.5 | +-5 %, 7 % at worst |
-| The same with depths of 0.2 and 1.5 | the same | +-5 % (one very faint point 19 %), -1 to -10 % |
-| Limb with the Sun 2 deg under the horizon | the same | -15 to -24 %: too dark |
+| Light scattered by the dust, plane | DISORT | within 1 % |
+| Limb by day through a spherical air | a Monte Carlo written apart, depths of 0.2 - 1.5 | 3 % rms, 9 % at worst |
+| Limb with the Sun on the horizon or up to 6 deg under it | the same | 4 % rms, -13 to +6 % |
+| The limb with a cloud of 0.2, 0.6 and 1.5 | the same | 5 - 6 % rms by day, 7 - 10 % in twilight; single faint points up to 45 % too bright |
+| The same in eleven other airs: dust of several depths and tops, clouds of 0.04 - 1.2, 10 - 33 km high and of several thicknesses | the same | 3 - 6 % rms by day, 4 - 10 % in twilight; the eleventh, below, 10 and 18 %; single points up to 28 % off in the ten |
 | The limb against the Sun, on the coarse grid | a ray of it by the pixel, 4 times the steps | 0.2 % rms of its brightest, 2 % at worst |
-| A cloud over the dust, depth 0.2, 0.6, 1.5 | a Monte Carlo written apart, 15 geometries, red and blue | 5, 5, 8 % rms; 23 % at worst, a low view against a low Sun through 1.5 |
-| The limb with that cloud of 0.6, the Sun at 85, 90, 92 and 94 deg | a Monte Carlo of the sphere | +-25 %, but against the Sun at 15 and 25 km -27 to +79 %, and at 35 km, 2 deg off the Sun, +47 % |
-| The same without a cloud | the same | 5 % rms, 12 % at worst |
-| Limb by day at 10 - 30 km, red | HRSC (Stenzel et al. 2011, Fig. 4b), I/F of 0.16 - 0.21 | 0.09 - 0.19 from Ls 190 to 270, 0.03 - 0.17 at Ls 40 |
-| The same at 60 km | the same, 0.03 | 0.002: the high haze is missing |
-| Limb against the Sun, phase of 173.5 deg | CaSSIS (Thomas et al. 2025), brightest at 34 - 35 km, I/F ~1 | 33.3 km, 0.6 |
-| A whole view, 24 Feb 2007 | Rosetta's OSIRIS photograph, from Horizons' position | the same places, the south's cap and the north's hood in theirs; over the disc, aligned and smoothed, a correlation of 0.98 in red and 0.80 in blue |
+| A cloud of 0.6 over the dust, plane | the plane Monte Carlo, red and blue | within 12 % |
+| Limb by day at 10 - 30 km, red | HRSC (Stenzel et al. 2011, Fig. 4b), I/F of 0.16 - 0.21 | 0.07 - 0.18 from Ls 190 to 270, 0.05 - 0.15 at Ls 40 |
+| The same at 60 km | the same, 0.03 | 0.003: the high haze is missing |
+| Limb against the Sun, phase of 173.5 deg | CaSSIS (Thomas et al. 2025), brightest at 34 - 35 km, I/F ~1 | 33.5 km, 0.6 |
+| A whole view, 24 Feb 2007 | Rosetta's OSIRIS photograph, from Horizons' position | the same places, the south's cap and the north's hood in theirs; over the disc, aligned and smoothed, a correlation of 0.97 in red and 0.79 in blue |
 
-HRSC's, CaSSIS's and Rosetta's were not used to fit anything. The Monte Carlo is a program apart,
-but one factor was fitted to it, at a depth of 0.5: what weakens, high over the ground, the light
-scattered more than once. DISORT's comparison runs with `PythonicDISORT` installed (extra `table`).
+HRSC's, CaSSIS's and Rosetta's were not used to fit anything. The Monte Carlo is a program apart
+(errors of 0.1 %) and no factor is fitted to it; but the tables' columns, and how they are read
+between them, were chosen looking at these same airs. DISORT's comparison runs with `PythonicDISORT` installed
+(extra `table`).
 
 ## Limits
 
@@ -113,12 +117,10 @@ scattered more than once. DISORT's comparison runs with `PythonicDISORT` install
   date's, they do not move, and a map stands for 10 deg of season (some 19 days; that
   of 280 - 290 is of 291 - 295: there are no maps before).
   Nothing under ~7 km has a shape. The polar night was not seen: a hood ends in a guess.
-- Within some 3 deg of the Sun a thick cloud is up to half as bright again as it is: what it diffracts
-  more than once is broader than here. With crystals of 1.5 um and not 3 the maps' depths would be a
-  third too great (Wolff et al. 2019). With the Sun 4 deg or more under the horizon a cloud's light
-  is wrong by a quarter to a half. And
-  the ten steps of a ray see a thin, high layer (30 km and over, 5 km deep) up to a tenth thicker or
-  thinner than it is.
+- A cloud opaque, thin and high at once (a depth of 1.2, 5 km thick, at 33 km) is up to a third off,
+  at the limb and in twilight. With the Sun 4 deg or more under the horizon, what is left of the
+  light under a cloud, some ten thousandths of the limb's, is up to 1.8 times too bright.
+- With crystals of 1.5 um and not 3 the maps' depths would be a third too great (Wolff et al. 2019).
 - The dust is a typical year's, not the date's: no map exists for dates to come, nor global storms.
 - Over ~50 km the air is that of most days, almost clear: in half of CRISM's profiles there is next
   to nothing up there, and in one of six a thin haze, as in HRSC's above, that is not here.
@@ -127,7 +129,6 @@ scattered more than once. DISORT's comparison runs with `PythonicDISORT` install
   OMEGA's in the near infrared. It is one brightness all over, and the same all summer.
 - The relief has the seams of its source: straight steps of some metres between HRSC's strips and
   MOLA, and spikes within 2 deg of the poles, where MOLA has no tracks. A low Sun shows them.
-- The deep twilight is up to a quarter too dark (the tables are of a flat air).
 - Heights are over the areoid and drawn over the ellipsoid: up to some km apart over thousands.
 
 ## Sources

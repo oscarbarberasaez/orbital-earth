@@ -67,10 +67,17 @@ class MarsRenderer(MoonRenderer):
         return wp.array(np.ascontiguousarray(np.float32(x)), dtype=dtype,
                         device=self.atlas.wp_device)  # fmt: skip
 
-    def _field(self, parts):
-        t, (source, *rest) = k.Field(), parts
-        t.source = self._array(source.reshape(*source.shape[:3], -1, 3), wp.vec3)
-        t.flux, t.ground, t.back, t.up, t.out = (self._array(x, wp.vec3) for x in rest)
+    def _field(self, x):
+        t, ices = k.Field(), np.log(x["ices"] * (1 - optics.ice()) + optics.THIN)
+        t.tops, t.dusts, t.ices, t.heights, t.levels, t.suns = (self._array(a) for a in (
+            x["tops"], np.log(x["dusts"]), ices, x["heights"], optics.LEVELS, optics.SUNS))
+        t.away, t.round = optics.AWAY_SUN, optics.ROUND
+        source = np.ascontiguousarray(x["source"].reshape(*x["source"].shape[:3], -1, 3))
+        t.source = wp.array(source, dtype=wp.vec3h, device=self.atlas.wp_device)
+        t.ground, t.back = (self._array(x[n], wp.vec3) for n in ("ground", "back"))
+        t.flux = self._array(np.log(np.maximum(x["flux"], optics.FLOOR)), wp.vec3)
+        t.deep = self._array(x["deep"], wp.vec3)
+        t.deeps = wp.vec3(*optics.DEEPS)
         return t
 
     def _tables(self):
@@ -80,16 +87,16 @@ class MarsRenderer(MoonRenderer):
         a.top0, a.top1 = float(optics.TOPS[0]), float(optics.TOPS[1] - optics.TOPS[0])
         a.low, a.rise = float(optics.HEIGHTS[0]), float(optics.HEIGHTS[1] - optics.HEIGHTS[0])
         a.towards = self._array(np.log(optics.sunlit_columns() + 1e-12), wp.vec2)
-        a.taus, a.suns = self._array(optics.TAUS), self._array(optics.SUNS)
-        a.orders = optics.ORDERS
-        a.dusts, a.clouds = (self._field(x) for x in optics.field(self.globe.folder))
+        a.many = self._field(optics.field(self.globe.folder, str(self.atlas.wp_device)))
         a.phase = self._array(optics.phases(), wp.vec4)
-        a.spread = self._array(optics.spread(), wp.vec4)
-        _, keep = optics.scaled()
+        f, keep = optics.scaled()
+        a.widened, a.widest = self._array(optics.widened(), wp.vec4), optics.WIDEST
+        cloud = optics.ice()
+        a.peak = wp.vec4(*(optics.OMEGA * f / keep), cloud / (1 - cloud))
         a.single = wp.vec3(*(optics.OMEGA / keep))
+        a.layer = self._array(optics.layer())
         a.extinct = wp.vec3(*(optics.EXTINCTION * keep))
         a.rayleigh, a.scale = wp.vec3(*optics.RAYLEIGH), optics.SCALE_HEIGHT
-        a.ice_soft = optics.ice()[1]
         a.frosty = wp.vec3(*photometry.FROST)
         a.fit = wp.vec4(*photometry.gamma_fit())
         a.hemisphere = photometry.hemisphere()
@@ -119,7 +126,7 @@ class MarsRenderer(MoonRenderer):
             a = self.air
             a.dust = self._array(atmosphere.dust_map(self.globe.dust, hour))
             a.tops = self._array(atmosphere.dust_tops(hour))
-            a.ice = self._array(atmosphere.ice_map(self.globe.folder, hour) * (1 - optics.ice()[0]))
+            a.ice = self._array(atmosphere.ice_map(self.globe.folder, hour) * (1 - optics.ice()))
             a.ice_at = self._array(np.stack(atmosphere.ice_heights(hour), 1), wp.vec2)
             cover = atmosphere.frost_map(self.globe.folder, hour)
             a.frost = self._array(cover)
@@ -148,11 +155,14 @@ class MarsRenderer(MoonRenderer):
             i = np.minimum(np.arange(rows) * every, height - 1)
             d = rays[i][:, np.minimum(np.arange(cols) * every, view.width - 1)]
         glow, device = k.Glow(), self.atlas.wp_device
-        glow.rows, glow.cols, glow.every = rows, cols, float(every)
+        glow.rows, glow.cols, glow.every, glow.corners = rows, cols, float(every), 8
         n = 2 * k.RUNGS * rows * cols
-        if self._glow is None or self._glow.shape[1] < n:
-            self._glow = torch.empty((2, n, 4), device=self.device)
-        glow.light, glow.air = (wp.from_torch(x, dtype=wp.vec4) for x in self._glow)
+        if self._glow is None or self._glow.shape[0] < 14 * n:
+            self._glow = torch.empty(14 * n, device=self.device)
+        light, air, wide, dust = self._glow[: 14 * n].split([4 * n, 4 * n, 4 * n, 2 * n])
+        glow.light, glow.air, glow.wide = (
+            wp.from_torch(x.view(-1, 4), dtype=wp.vec4) for x in (light, air, wide))
+        glow.dust = wp.from_torch(dust.view(-1, 2), dtype=wp.vec2)
         wp.launch(k.glow_k, dim=rows * cols, inputs=[
             s, self.air, view, glow, self._array(d.reshape(-1, 3), wp.vec3),
         ], device=device, stream=stream_of(self.device))  # fmt: skip
