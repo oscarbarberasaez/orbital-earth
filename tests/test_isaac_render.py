@@ -3,7 +3,7 @@ direct (app updates, the latency measured at the start; --preset iterate and 1 s
 Replicator's (one orchestrator step a capture). The built-in target jumps sideways and turns
 every step; each frame's alpha must cover the box of the target's corners projected for its own
 step's pose, not the step before's. Needs Isaac Sim (C:\\isaacsim\\python.bat, or
-ORBITAL_EARTH_ISAAC: its python.bat or python.sh); its first start takes a few minutes. Run it
+ORBITAL_WORLDS_ISAAC: its python.bat or python.sh); its first start takes a few minutes. Run it
 on a free GPU:
 
     python -m pytest tests/test_isaac_render.py
@@ -19,13 +19,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from orbital_earth.frames import as_utc, eci_to_ecef
-from orbital_earth.stage import StageFrame, circular_orbit, look_at_gl
-from orbital_earth.steps import Step, matrix_to_quaternion
+from orbital_worlds.frames import as_utc, eci_to_ecef
+from orbital_worlds.stage import StageFrame, circular_orbit, look_at_gl
+from orbital_worlds.steps import Step, matrix_to_quaternion
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT = Path(r"C:\isaacsim\python.bat")
-ISAAC = os.environ.get("ORBITAL_EARTH_ISAAC") or (str(DEFAULT) if DEFAULT.exists() else None)
+ISAAC = os.environ.get("ORBITAL_WORLDS_ISAAC") or (str(DEFAULT) if DEFAULT.exists() else None)
 pytestmark = pytest.mark.skipif(ISAAC is None, reason="needs Isaac Sim")
 
 W, H, HFOV = 480, 270, 50.0

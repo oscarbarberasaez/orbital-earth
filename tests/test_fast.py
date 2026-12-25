@@ -1,4 +1,4 @@
-"""The renderer's backends (torch, and the Warp kernel of orbital_earth.fast) and the tiled
+"""The renderer's backends (torch, and the Warp kernel of orbital_worlds.fast) and the tiled
 patch's independence of its box."""
 
 import importlib.util
@@ -10,10 +10,10 @@ import numpy as np
 import pytest
 import torch
 
-from orbital_earth import Camera, CameraModel, EarthRenderer
-from orbital_earth._core import EARTH_RADIUS, drop_cuda_graphs
-from orbital_earth.atmosphere import Atmosphere
-from orbital_earth.globe import Globe, Texture
+from orbital_worlds import Camera, CameraModel, EarthRenderer
+from orbital_worlds._core import EARTH_RADIUS, drop_cuda_graphs
+from orbital_worlds.atmosphere import Atmosphere
+from orbital_worlds.globe import Globe, Texture
 
 WHEN = "2026-09-22T12:00:00Z"
 SUN = (0.8, 0.6, 0.0)  # the Sun over 0 N 37 E (ECEF)
@@ -69,14 +69,14 @@ def _renderer(device, backend="torch", aod=False, **kwargs):
         globe.aod = torch.tensor(np.tile(0.03 + 0.3 * (lon + 180) / 360, (90, 1)),
                                  dtype=torch.float32, device=atm.device)  # fmt: skip
     if fractions:
-        from orbital_earth.globe import Texture
+        from orbital_worlds.globe import Texture
 
         share = np.zeros((90, 180, 3), np.float32)
         share[:, :90, 0] = np.linspace(0.0, 1.0, 90)[None, :]
         share[:, 90:, 1] = np.linspace(1.0, 0.0, 90)[:, None]
         globe.fractions = Texture.from_linear(share, atm.device, torch.uint8)
     if lights:
-        from orbital_earth.globe import Texture
+        from orbital_worlds.globe import Texture
 
         codes = np.zeros((90, 180, 1), np.uint8)
         codes[::2, 90::2] = 255
@@ -132,8 +132,8 @@ def test_warp_matches_torch_on_a_synthetic_globe(device, aod):
 def test_the_metering_in_one_kernel_is_the_torch_one(device, target):
     # one pixel in 2 x 2 of a frame with the ground, the air alone, space and a target: the same
     # kinds, the luminance and the Sun's cosine to the rounding of single precision, one white
-    from orbital_earth import look
-    from orbital_earth.fast.look import meter_samples
+    from orbital_worlds import look
+    from orbital_worlds.fast.look import meter_samples
 
     r, ref = _renderer(device, backend="warp"), _renderer(device)
     w, h = 961, 541
@@ -160,10 +160,10 @@ def test_the_metering_in_one_kernel_is_the_torch_one(device, target):
 
 
 @needs_warp
-@pytest.mark.skipif("ORBITAL_EARTH_GLOBE" not in os.environ,
-                    reason="set ORBITAL_EARTH_GLOBE to a global product")  # fmt: skip
+@pytest.mark.skipif("ORBITAL_WORLDS_GLOBE" not in os.environ,
+                    reason="set ORBITAL_WORLDS_GLOBE to a global product")  # fmt: skip
 def test_warp_matches_torch_on_the_global_product():
-    globe = os.environ["ORBITAL_EARTH_GLOBE"]
+    globe = os.environ["ORBITAL_WORLDS_GLOBE"]
     ref = EarthRenderer(globe, backend="torch")
     fast = EarthRenderer(globe, backend="warp", jitter="exact")
     for name, cam in _views(96, 64).items():
@@ -208,7 +208,7 @@ def _tiled_product(folder):
 def _with_tiles(r, folder):
     """`r` drawing the tiled product in `folder` (as EarthRenderer(tiles=...) does), patches of
     2 x 2 blocks."""
-    from orbital_earth.tiled import TiledLayer
+    from orbital_worlds.tiled import TiledLayer
 
     r.tiled = TiledLayer(folder, r.atmosphere, r.globe.g)
     r.tiled_deg = 2 * r.tiled.block_deg
@@ -225,7 +225,7 @@ def test_the_realtime_air_tables_converge_to_the_march(device):
     # quality "realtime" reads the air's marches and the airglow from tables of the exact march
     # made per frame: the same image from call to call, near the exact quality's and nearer
     # with finer tables; with the camera inside the air (no tables) the exact quality's image
-    from orbital_earth.fast import RealtimeOptions
+    from orbital_worlds.fast import RealtimeOptions
 
     r = _renderer(device, backend="warp")
     fast = r._fast
@@ -260,7 +260,7 @@ def test_the_realtime_air_tables_take_the_days_aerosol(device, aod):
     # each ray its aerosol's transmittance exactly and its light linearly between the profile's
     # and none: near the exact march, and the map changes the image; with its continental
     # share, the phase mixed the same in both
-    from orbital_earth.fast import RealtimeOptions
+    from orbital_worlds.fast import RealtimeOptions
 
     r = _renderer(device, backend="warp", aod=aod)
     plain = _renderer(device, backend="warp", aod=aod == "mix")  # the step before
@@ -283,7 +283,7 @@ def test_the_realtime_air_tables_take_the_days_aerosol(device, aod):
 def test_the_realtime_environment_reads_the_air_tables_near_the_march(device):
     # quality "realtime": an environment map above the air reads the air and the airglow
     # from tables over every direction (nadir to space, every azimuth), near the exact map
-    from orbital_earth.fast import RealtimeOptions
+    from orbital_worlds.fast import RealtimeOptions
 
     r = _renderer(device, backend="warp")
     fast = r._fast
@@ -310,7 +310,7 @@ def test_the_realtime_cloud_march_is_nearer_the_converged_one(tmp_path, device, 
     # stretches, the image that the exact march converges to (nothing of a cloud left out); with
     # its own, nearer to it over the views than the exact march of all the globe's steps, and
     # in none much farther (the one straight down has the fewest stretches)
-    from orbital_earth.fast import RealtimeOptions
+    from orbital_worlds.fast import RealtimeOptions
 
     r = _renderer(device, "warp")
     fast = r._fast
@@ -352,7 +352,7 @@ def test_the_realtime_cloud_march_keeps_the_clouds_where_a_patch_fades(tmp_path,
     # where a tiled patch fades into the global layer the march mixes both layers' heights, a
     # clear one's too: the patch's clouds at 9-10 km over a clear global layer (its heights
     # those of low clouds) are at every height between; pixel by pixel, not one is lost
-    from orbital_earth.fast import RealtimeOptions
+    from orbital_worlds.fast import RealtimeOptions
 
     r = _with_tiles(_renderer(device, "warp"), _tiled_product(tmp_path))
     r._tiled_need = lambda view, camera: (10.0, 12.0, 23.0, 28.0)  # (fading to 1.5 deg around)
@@ -379,7 +379,7 @@ def test_the_bounds_of_a_patchs_clouds_hold_every_cloud_near_each_block(columns)
     # every cloudy texel within half the samples' spacing of any of its points
     from types import SimpleNamespace as Space
 
-    from orbital_earth.fast.renderer import _bounds
+    from orbital_worlds.fast.renderer import _bounds
 
     rng = np.random.default_rng(7)
     rows, deg = 256, 0.005
@@ -412,7 +412,7 @@ def test_the_adaptive_supersampling_is_the_whole_frames_where_it_refines(device)
     # where they differ in a display (or a neighbour's do): those pixels are the whole
     # supersampled frame's to the bit, the others near it (nearer than one ray a pixel);
     # every pixel refined (a threshold under 0): the whole frame; the same frame twice
-    from orbital_earth.fast import RealtimeOptions
+    from orbital_worlds.fast import RealtimeOptions
 
     r = _renderer(device, backend="warp", quality="realtime")
     fast = r._fast
@@ -541,7 +541,7 @@ def test_the_subtexel_cumulus_keep_each_texels_cloud_in_the_mean():
     # c r / r_c of it: the cloud's reflectance c r in the mean over the ground, the cumulus
     # whole (cover 0 or 1) but on their edges, none where the texel has no cloud; their domes
     # from a tenth of the column's height at the edge to all of it, a full texel flat
-    from orbital_earth.patch import subtexel_cover, subtexel_params
+    from orbital_worlds.patch import subtexel_cover, subtexel_params
 
     sub = {"ell_m": 400.0, "r_c": 0.4, "width": 0.08, "dome": 0.2, "seed": 7919}
     params = subtexel_params(sub, "cpu")
@@ -568,7 +568,7 @@ def test_the_subtexel_cumulus_keep_each_texels_cloud_in_the_mean():
 def test_the_patch_with_subtexel_cumulus_keeps_the_relief_and_dims_by_share():
     # on loading, the coverage becomes the cloudy share (cover x r / r_c below r_c), the optical
     # depth the cumulus' (that of r_c); a texel brighter than r_c keeps its own
-    from orbital_earth.patch import patch_from_arrays
+    from orbital_worlds.patch import patch_from_arrays
 
     atm = Atmosphere({"multiple_scattering": False}, "cpu")
     own = np.zeros((4, 4, 3), np.uint8)
@@ -623,9 +623,9 @@ def test_the_frame_does_not_depend_on_the_patch_box(tmp_path, backend, device):
 @needs_warp
 def test_the_veil_kernels_by_bands_are_the_whole_maps_to_the_bit(monkeypatch):
     # a patch assembled aside runs them by bands of rows (the frames' kernels go in between)
-    from orbital_earth import patch
-    from orbital_earth._core import paced
-    from orbital_earth.fast import veil
+    from orbital_worlds import patch
+    from orbital_worlds._core import paced
+    from orbital_worlds.fast import veil
 
     gen = torch.Generator(device="cuda").manual_seed(5)
     rows, cols = 300, 400
@@ -651,7 +651,7 @@ def test_what_the_kernels_need_of_a_patch_is_made_once_and_goes_with_it(tmp_path
     # freed with it
     import gc
 
-    from orbital_earth.fast import renderer
+    from orbital_worlds.fast import renderer
 
     r = _with_tiles(_renderer(device, "warp"), _tiled_product(tmp_path))
     r._prefetch_box(SWEEP[-1])
@@ -675,7 +675,7 @@ def test_the_veil_kernels_match_their_torch_code():
     # the cirrus veil's streaks (patch._lic) and fibres (patch.filaments) as Warp kernels: the
     # same maths as the PyTorch code, up to rounding (the noises are read at global texel
     # coordinates of thousands: their float32 rounding moves a few fibres a little)
-    from orbital_earth import patch
+    from orbital_worlds import patch
 
     gen = torch.Generator(device="cuda").manual_seed(3)
     rows, cols = 300, 400
@@ -707,7 +707,7 @@ def test_the_veil_kernels_match_their_torch_code():
 def test_the_host_day_test_never_misses_ground_at_night():
     # FastRenderer._all_day may skip the night gate and the Moon's pass only where no ground
     # point in view has the Sun's cosine to its vertical below 0.05 (kernels.dark_flags)
-    from orbital_earth.fast.renderer import _all_day
+    from orbital_worlds.fast.renderer import _all_day
 
     rng = np.random.default_rng(3)
     said_day = 0
@@ -757,7 +757,7 @@ def test_a_patch_given_up_is_let_go_before_the_next_is_assembled(tmp_path, hando
     # assembly: two patches in the GPU's memory where one was meant (2.5 GB more at 7168 px)
     import weakref
 
-    from orbital_earth.render import EarthRenderer
+    from orbital_worlds.render import EarthRenderer
 
     r = _with_tiles(_renderer(device, "warp", handover=handover), _tiled_product(tmp_path))
     assemble, alive = r._assemble, []
@@ -814,8 +814,8 @@ def test_letting_the_patch_go_leaves_the_frames_as_they_were_to_the_bit(tmp_path
     # the same sweep with the patch given up as before (the renderer's reference alone, the
     # warp backend's kept): the same frames and the same patches; with a single patch the
     # patches change where the margin runs out
-    from orbital_earth.fast.renderer import FastRenderer
-    from orbital_earth.render import EarthRenderer
+    from orbital_worlds.fast.renderer import FastRenderer
+    from orbital_worlds.render import EarthRenderer
 
     product = _tiled_product(tmp_path)
     runs = []

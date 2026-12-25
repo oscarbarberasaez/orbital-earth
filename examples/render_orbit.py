@@ -22,9 +22,9 @@ into orbit.mp4 at the end without encoding again. `--encoder`: libx264 (default,
 `--x264-preset`) or NVIDIA's encoder (h264_nvenc, hevc_nvenc; `--qp`), much faster on the CPU.
 `--video end`: as before, the video encoded from the saved images once they are all there.
 `--images none` (with `--video stream`): only the video (a run then works in whole segments).
-`--renderer fast`: the monolithic GPU kernel (orbital_earth.fast) for the frames and the
+`--renderer fast`: the monolithic GPU kernel (orbital_worlds.fast) for the frames and the
 metering, instead of the PyTorch renderer; `--quality realtime` with it: its real-time tier
-(`orbital_earth.fast.RealtimeOptions`).
+(`orbital_worlds.fast.RealtimeOptions`).
 """
 
 import argparse
@@ -44,8 +44,8 @@ import cv2
 import numpy as np
 import torch
 
-from orbital_earth import Camera, EarthRenderer, look
-from orbital_earth.frames import as_utc, eci_to_ecef
+from orbital_worlds import Camera, EarthRenderer, look
+from orbital_worlds.frames import as_utc, eci_to_ecef
 
 MU = 3.986004418e14  # m^3 s^-2
 EQUATORIAL_RADIUS = 6378137.0
@@ -355,7 +355,7 @@ def main():
                    help="rays at this fraction of the resolution, resampled up (render's scale)")
     p.add_argument("--renderer", choices=("exact", "fast"), default="exact",
                    help="exact: the PyTorch renderer; fast: its monolithic GPU kernel "
-                   "(orbital_earth.fast, needs NVIDIA Warp)")
+                   "(orbital_worlds.fast, needs NVIDIA Warp)")
     p.add_argument("--quality", choices=("exact", "realtime"), default="exact",
                    help="with --renderer fast: its estimator, exact or realtime")
     p.add_argument("--images", choices=("jpg", "png", "none"), default="jpg",

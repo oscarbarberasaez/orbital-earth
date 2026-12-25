@@ -1,5 +1,5 @@
 """Several vehicles in examples/isaac_render_target.py, the scene in REAL USD: isaac_vehicles
-builds it on an in-memory stage with pxr, in a Python that has it (ORBITAL_EARTH_ISAAC: Isaac
+builds it on an in-memory stage with pxr, in a Python that has it (ORBITAL_WORLDS_ISAAC: Isaac
 Sim's python.bat or python.sh; else C:\\isaacsim\\python.bat when it exists; else this Python
 if it imports pxr). No Kit, no renderer, no GPU: what is checked is what RTX is given
 (prototypes shared, instances, poses composed with the models' own root transforms, the
@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from orbital_earth.steps import crossing_steps, matrix_to_quaternion
+from orbital_worlds.steps import crossing_steps, matrix_to_quaternion
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT = Path(r"C:\isaacsim\python.bat")
@@ -25,7 +25,7 @@ MARK = "ISAAC_USD_RESULT "
 
 
 def usd_python():
-    given = os.environ.get("ORBITAL_EARTH_ISAAC")
+    given = os.environ.get("ORBITAL_WORLDS_ISAAC")
     if given:
         return given
     if os.name == "nt" and DEFAULT.is_file():
@@ -35,7 +35,7 @@ def usd_python():
 
 PYTHON = usd_python()
 pytestmark = pytest.mark.skipif(PYTHON is None, reason="needs pxr (Isaac Sim's Python: set "
-                                "ORBITAL_EARTH_ISAAC)")  # fmt: skip
+                                "ORBITAL_WORLDS_ISAAC)")  # fmt: skip
 
 DRIVER = r'''
 import json, sys
@@ -44,7 +44,7 @@ root, config_path = sys.argv[1:3]
 sys.path[:0] = [root, root + "/examples"]
 import isaac_vehicles as iv
 from pxr import Usd, UsdGeom, UsdShade
-from orbital_earth.steps import ObjectRoster, Step
+from orbital_worlds.steps import ObjectRoster, Step
 
 PROXIES = Usd.TraverseInstanceProxies(Usd.PrimDefaultPredicate)
 TIME = Usd.TimeCode.Default()
@@ -460,7 +460,7 @@ def test_every_part_is_at_pose_x_root_x_part_and_hidden_when_inactive(usd, scene
                                            else {})}  # fmt: skip
     for oid, initial in out["initial"].items():
         assert initial == ["invisible"], oid  # hidden at the start: the calibrations alone
-    from orbital_earth.steps import ObjectRoster, Step
+    from orbital_worlds.steps import ObjectRoster, Step
 
     steps = [Step.from_dict(d, i) for i, d in enumerate(usd["steps"])]
     roster = ObjectRoster(steps[0])

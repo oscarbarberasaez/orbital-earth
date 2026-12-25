@@ -1,7 +1,7 @@
 [project]
-name = "orbital-earth"
+name = "orbital-worlds"
 dynamic = ["version"]
-description = "A physically based Earth seen from orbit (real VIIRS clouds, atmosphere, Sun) to compose behind Blender, MuJoCo and Isaac Sim renders"
+description = "A physically based Earth, Moon and Mars seen from orbit (real VIIRS clouds, atmosphere, Sun) to compose behind Blender, MuJoCo and Isaac Sim renders"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
@@ -13,7 +13,7 @@ dependencies = [
     "pillow>=9.0",
     "torch>=2.1",
 ]
-keywords = ["earth", "rendering", "atmosphere", "clouds", "space", "blender", "mujoco", "isaac-sim", "synthetic-data"]
+keywords = ["earth", "moon", "mars", "rendering", "atmosphere", "clouds", "space", "blender", "mujoco", "isaac-sim", "synthetic-data"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Topic :: Scientific/Engineering :: Atmospheric Science",
@@ -22,40 +22,43 @@ classifiers = [
 
 [project.optional-dependencies]
 data = ["scipy>=1.10", "sgp4>=2.20", "eccodes>=2.30", "h5py>=3.8"]
-# the warp backend of the renderer (EarthRenderer(backend="warp"), orbital_earth.fast)
+# the warp backend of the renderer (EarthRenderer(backend="warp"), orbital_worlds.fast)
 fast = ["warp-lang>=1.19"]
-# building the Moon's product from its sources (orbital_earth/moon/sources.py)
+# building the Moon's product from its sources (orbital_worlds/moon/sources.py)
 moon = ["rasterio>=1.3", "imagecodecs>=2023.1"]
-# building Mars's (orbital_earth/mars/sources.py)
+# building Mars's (orbital_worlds/mars/sources.py)
 mars = ["rasterio>=1.3", "netCDF4>=1.6"]
-# rebuilding the clouds' reflectance table (orbital_earth/data/cloud_table.py; shipped built)
+# rebuilding the clouds' reflectance table (orbital_worlds/data/cloud_table.py; shipped built)
 table = ["miepython>=3.0", "PythonicDISORT>=2.0"]
 # the checks of validation/ (with "table" for the clouds')
 validation = ["pyerfa>=2.0"]
 
 [project.urls]
-Homepage = "https://github.com/oscarbarberasaez/orbital-earth"
-Repository = "https://github.com/oscarbarberasaez/orbital-earth"
-Issues = "https://github.com/oscarbarberasaez/orbital-earth/issues"
-Documentation = "https://github.com/oscarbarberasaez/orbital-earth/tree/main/docs"
-Changelog = "https://github.com/oscarbarberasaez/orbital-earth/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/oscarbarberasaez/orbital-worlds"
+Repository = "https://github.com/oscarbarberasaez/orbital-worlds"
+Issues = "https://github.com/oscarbarberasaez/orbital-worlds/issues"
+Documentation = "https://github.com/oscarbarberasaez/orbital-worlds/tree/main/docs"
+Changelog = "https://github.com/oscarbarberasaez/orbital-worlds/blob/main/CHANGELOG.md"
 
 [project.scripts]
-orbital-earth = "orbital_earth.cli:main"
+orbital-worlds = "orbital_worlds.cli:main"
+# the name until 2.0.0
+orbital-earth = "orbital_worlds.cli:main"
 
 [build-system]
 requires = ["hatchling>=1.26"]
 build-backend = "hatchling.build"
 
 [tool.hatch.version]
-path = "orbital_earth/__init__.py"
+path = "orbital_worlds/__init__.py"
 
 [tool.hatch.build.targets.sdist]
 # the videos stay in the repository (the README plays them from GitHub)
 exclude = ["docs/media"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["orbital_earth"]
+# orbital_earth: the name until 2.0.0, an alias that warns
+packages = ["orbital_worlds", "orbital_earth"]
 
 [dependency-groups]
 dev = ["pytest>=8.0", "ruff>=0.6", "scipy>=1.10", "sgp4>=2.20"]
@@ -63,7 +66,7 @@ dev = ["pytest>=8.0", "ruff>=0.6", "scipy>=1.10", "sgp4>=2.20"]
 [tool.ruff]
 target-version = "py310"
 line-length = 100
-src = ["orbital_earth", "tests", "examples"]
+src = ["orbital_worlds", "orbital_earth", "tests", "examples"]
 
 [tool.ruff.lint]
 select = ["E", "W", "F", "I", "B", "UP", "SIM"]
@@ -71,21 +74,21 @@ select = ["E", "W", "F", "I", "B", "UP", "SIM"]
 [tool.ruff.lint.per-file-ignores]
 # Warp kernels: a variable a branch assigns is declared by a call (float(0.0)), and their ifs
 # stay as the kernel compiles them
-"orbital_earth/fast/kernels.py" = ["SIM102", "SIM108", "UP018"]
-"orbital_earth/fast/veil.py" = ["SIM102", "SIM108", "UP018"]
-"orbital_earth/fast/reuse.py" = ["SIM102", "SIM108", "UP018"]
-"orbital_earth/fast/advect.py" = ["SIM102", "SIM108", "UP018"]
-"orbital_earth/fast/look.py" = ["SIM102", "SIM108", "UP018"]
-"orbital_earth/moon/kernels.py" = ["SIM102", "SIM108", "UP018"]
-"orbital_earth/mars/kernels.py" = ["SIM102", "SIM108", "UP018"]
+"orbital_worlds/fast/kernels.py" = ["SIM102", "SIM108", "UP018"]
+"orbital_worlds/fast/veil.py" = ["SIM102", "SIM108", "UP018"]
+"orbital_worlds/fast/reuse.py" = ["SIM102", "SIM108", "UP018"]
+"orbital_worlds/fast/advect.py" = ["SIM102", "SIM108", "UP018"]
+"orbital_worlds/fast/look.py" = ["SIM102", "SIM108", "UP018"]
+"orbital_worlds/moon/kernels.py" = ["SIM102", "SIM108", "UP018"]
+"orbital_worlds/mars/kernels.py" = ["SIM102", "SIM108", "UP018"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"
 markers = [
     "gpu: needs a CUDA GPU",
-    "data: needs the downloaded inputs or built products (ORBITAL_EARTH_DATA, ORBITAL_EARTH_GLOBE)",
+    "data: needs the downloaded inputs or built products (ORBITAL_WORLDS_DATA, ORBITAL_WORLDS_GLOBE)",
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["orbital_earth"]
+known-first-party = ["orbital_worlds", "orbital_earth"]

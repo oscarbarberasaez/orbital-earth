@@ -139,12 +139,12 @@ the others'. If the engine needs the card: first `tiled_px` 4096, then `reuse="n
 
 ## What is shared
 
-(`orbital_earth/cameras.py`, `orbital_earth/fast/turn.py`, `orbital_earth/fast/reuse.py`)
+(`orbital_worlds/cameras.py`, `orbital_worlds/fast/turn.py`, `orbital_worlds/fast/reuse.py`)
 
 - *The image*, where the background is nearly the same. Metres apart and hundreds of km up, what
   arrives along a direction is the same light at both cameras: the second one's Earth is the first
   one's, turned, with the step between them corrected for on the ground
-  (`orbital_earth/fast/turn.py`). What the first did not draw (its border, what its vehicle hides)
+  (`orbital_worlds/fast/turn.py`). What the first did not draw (its border, what its vehicle hides)
   has the second one's own rays; from the next step on the first draws what its vehicle hides too.
   - *Cameras that look the same way* (a stereo pair, sensors side by side): the image alone, with
     any settings. Nothing is lost: the pixels fall on the other's.

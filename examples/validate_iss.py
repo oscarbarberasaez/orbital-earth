@@ -42,8 +42,8 @@ import cv2
 import numpy as np
 import torch
 
-from orbital_earth import Camera, EarthRenderer, look
-from orbital_earth.frames import enu_axes, geodetic_to_ecef
+from orbital_worlds import Camera, EarthRenderer, look
+from orbital_worlds.frames import enu_axes, geodetic_to_ecef
 
 SENSOR_WIDTH_MM = {"NIKON Z 9": 35.9, "NIKON D5": 35.9, "NIKON D850": 35.9}
 

@@ -1,4 +1,4 @@
-"""The server's second protocol (orbital_earth.server, orbital_earth.client.EarthServer) on a
+"""The server's second protocol (orbital_worlds.server, orbital_worlds.client.EarthServer) on a
 small synthetic Earth (tests/test_render.py's): every new way of asking for a frame gives the
 first protocol's frame to the bit."""
 
@@ -14,8 +14,8 @@ import pytest
 torch = pytest.importorskip("torch")
 cv2 = pytest.importorskip("cv2")
 
-from orbital_earth.client import EarthServer, covered_box  # noqa: E402
-from orbital_earth.stage import StageFrame, look_at_gl  # noqa: E402
+from orbital_worlds.client import EarthServer, covered_box  # noqa: E402
+from orbital_worlds.stage import StageFrame, look_at_gl  # noqa: E402
 
 TESTS = Path(__file__).resolve().parent
 WHEN = "2026-09-22T12:00:00Z"
@@ -28,7 +28,7 @@ SERVER = """
 import sys
 sys.path[:0] = [{repo!r}, {tests!r}]
 from test_render import renderer
-from orbital_earth.server import Session
+from orbital_worlds.server import Session
 out = sys.stdout.buffer
 sys.stdout = sys.stderr
 Session(renderer({device!r})).run(sys.stdin.buffer, out)
@@ -142,7 +142,7 @@ def test_more_frames_in_flight_than_the_shared_memory_holds_all_get_their_answer
                                                                                  monkeypatch):
     """Several cameras' frames sent before any image is collected: the ring's slots used again,
     and the ring made anew for a larger frame, while answers are owed."""
-    from orbital_earth import client
+    from orbital_worlds import client
 
     monkeypatch.setattr(client, "_SHM_MIN_SLOT", 64)  # (each larger frame makes it anew)
     server = start(tmp_path)
@@ -172,7 +172,7 @@ def test_a_sequence_follows_the_metering_of_the_frame_before(device):
     import math
 
     sys.path.insert(0, str(TESTS))
-    from orbital_earth.server import Session
+    from orbital_worlds.server import Session
     from test_render import renderer
 
     r = renderer(device)
@@ -213,7 +213,7 @@ def test_a_live_sequence_is_followed_by_steps(device):
     import math
 
     sys.path.insert(0, str(TESTS))
-    from orbital_earth.server import Session
+    from orbital_worlds.server import Session
     from test_render import renderer
 
     r = renderer(device)
@@ -254,7 +254,7 @@ def test_an_earth_without_what_the_target_hid_gives_the_same_frames(device):
     # as rendering everything, the target moving, gone, back, with a map between and with
     # two earths sent before their composes (the first then rendered again, whole)
     sys.path.insert(0, str(TESTS))
-    from orbital_earth.server import Session
+    from orbital_worlds.server import Session
     from test_render import renderer
 
     r = renderer(device)
@@ -310,7 +310,7 @@ def test_the_requests_bytes_on_their_way_are_not_overwritten():
     import io
 
     sys.path.insert(0, str(TESTS))
-    from orbital_earth.server import Session
+    from orbital_worlds.server import Session
     from test_render import renderer
 
     session = Session(renderer("cuda"))
@@ -333,7 +333,7 @@ def test_the_requests_bytes_on_their_way_are_not_overwritten():
 def test_the_pixels_seen_again_counted_on_the_host_are_the_devices(dtype, margin):
     # what the target hid (eroded) and hides no more, from the frames' bytes alone: the pixels
     # Session's masks give, whichever way the target's box moved, one emptied included
-    from orbital_earth.server import Session, _eroded, _opaque, _seen
+    from orbital_worlds.server import Session, _eroded, _opaque, _seen
 
     rng = np.random.default_rng(3)
     size, session = (40, 56), Session.__new__(Session)
@@ -369,7 +369,7 @@ def test_the_images_made_behind_the_answers_are_the_ones_in_them(tmp_path, devic
     # requests going on (more frames than its ring holds): each file its own frame's image, as
     # an answer brings it, and the same exposure
     sys.path.insert(0, str(TESTS))
-    from orbital_earth.server import Session
+    from orbital_worlds.server import Session
     from test_render import renderer
 
     r = renderer(device)
@@ -409,8 +409,8 @@ def test_the_work_behind_the_answers_is_not_during_a_capture(tmp_path, exposure)
     # the image (and the "frame" metering) made in a thread waits while a CUDA graph is
     # captured, which work from another thread invalidates; not while a patch is assembled
     sys.path.insert(0, str(TESTS))
-    from orbital_earth._core import GPU_SHORT_LOCK, GPU_THREADS_LOCK
-    from orbital_earth.server import Session
+    from orbital_worlds._core import GPU_SHORT_LOCK, GPU_THREADS_LOCK
+    from orbital_worlds.server import Session
     from test_render import renderer
 
     r = renderer("cuda")
@@ -448,12 +448,12 @@ def test_supersampled_where_the_earth_is_seen_grazing():
 
     import torch.nn.functional as F
 
-    from orbital_earth import CameraModel, EarthRenderer
-    from orbital_earth import server as srv
-    from orbital_earth.atmosphere import Atmosphere
-    from orbital_earth.constants import EARTH_RADIUS
-    from orbital_earth.globe import Globe, Texture
-    from orbital_earth.server import Session
+    from orbital_worlds import CameraModel, EarthRenderer
+    from orbital_worlds import server as srv
+    from orbital_worlds.atmosphere import Atmosphere
+    from orbital_worlds.constants import EARTH_RADIUS
+    from orbital_worlds.globe import Globe, Texture
+    from orbital_worlds.server import Session
 
     if importlib.util.find_spec("warp") is None:
         pytest.skip("pixels left out: the warp backend")
@@ -562,7 +562,7 @@ def test_the_files_are_all_written_when_the_server_quits(tmp_path):
 
 
 def test_an_environment_map_in_the_answer_and_its_files_written_behind_it(tmp_path):
-    from orbital_earth.stage import read_hdr
+    from orbital_worlds.stage import read_hdr
 
     server = start(tmp_path)
     try:
@@ -616,7 +616,7 @@ def test_tcp_carries_the_same_frames_as_the_pipe(tmp_path):
 
 
 def test_no_tcp_connection_leaves_the_pipe(tmp_path, monkeypatch):
-    import orbital_earth.client as client
+    import orbital_worlds.client as client
 
     def refuse(*args, **kwargs):
         raise OSError("refused")

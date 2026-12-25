@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to orbital-earth. The format follows
+All notable changes to orbital-worlds. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [semantic versioning](https://semver.org/).
 
@@ -32,6 +32,11 @@ All notable changes to orbital-earth. The format follows
 
 ### Changed
 
+- **The project is now orbital-worlds** (it was orbital-earth): the package is `orbital_worlds`, the
+  command `orbital-worlds`. `import orbital_earth` (it warns), `python -m orbital_earth`, the
+  `orbital-earth` command and the variables `ORBITAL_EARTH_COMPILE` and `ORBITAL_EARTH_CUDA_GRAPHS`
+  still work. A simulation that reads the engine examples' answers itself must look for
+  `ORBITAL_WORLDS_REPLY`, not `ORBITAL_EARTH_REPLY` (`orbital_worlds.steps.REPLY`).
 - **The server's composition no longer waits for the GPU**: the next frame's Earth is launched
   while this one is still being drawn, and the GPU idles less (+10-20 % frames per second with
   MuJoCo, and with Blender but for `iterate` in closed loop; none measured in Isaac's `iterate`).
@@ -258,5 +263,5 @@ First public release:
 - the camera's exposure checked against 35 ISS photographs;
 - the Blender, MuJoCo and Isaac Sim examples.
 
-[2.0.0]: https://github.com/oscarbarberasaez/orbital-earth/compare/v1.0.0...v2.0.0
-[1.0.0]: https://github.com/oscarbarberasaez/orbital-earth/releases/tag/v1.0.0
+[2.0.0]: https://github.com/oscarbarberasaez/orbital-worlds/compare/v1.0.0...v2.0.0
+[1.0.0]: https://github.com/oscarbarberasaez/orbital-worlds/releases/tag/v1.0.0

@@ -29,8 +29,8 @@ from importlib import metadata
 import numpy as np
 import torch
 
-from orbital_earth import Camera, EarthRenderer
-from orbital_earth.frames import enu_axes, geodetic_to_ecef
+from orbital_worlds import Camera, EarthRenderer
+from orbital_worlds.frames import enu_axes, geodetic_to_ecef
 
 DAY = "2026-09-22T22:30:00Z"
 NIGHT = "2026-09-22T10:30:00Z"
@@ -39,7 +39,7 @@ NIGHT = "2026-09-22T10:30:00Z"
 def environment():
     """The machine and software that measured: GPU and driver, Python, the packages."""
     env = {"python": sys.version.split()[0], "platform": platform.platform(), "packages": {}}
-    for name in ("orbital-earth", "torch", "warp-lang", "numpy"):
+    for name in ("orbital-worlds", "torch", "warp-lang", "numpy"):
         with contextlib.suppress(metadata.PackageNotFoundError):
             env["packages"][name] = metadata.version(name)
     try:

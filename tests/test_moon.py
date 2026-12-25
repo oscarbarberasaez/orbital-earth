@@ -8,8 +8,8 @@ import math
 import numpy as np
 import pytest
 
-from orbital_earth.moon import frames, is_product, photometry
-from orbital_earth.moon.product import Grid, Product, albedo_code, albedo_value, build
+from orbital_worlds.moon import frames, is_product, photometry
+from orbital_worlds.moon.product import Grid, Product, albedo_code, albedo_value, build
 
 UTC = "2026-09-22T12:00:00Z"
 # JPL Horizons, the Moon from the geocentre: the sub-observer and the sub-solar points (east
@@ -42,7 +42,7 @@ def test_sun_and_earth_match_horizons(when):
 def test_eclipses_fall_on_their_date(greatest, gamma):
     from datetime import timedelta
 
-    from orbital_earth.frames import as_utc
+    from orbital_worlds.frames import as_utc
 
     minutes = np.arange(-20, 20.1, 0.25)
     off = []
@@ -67,7 +67,7 @@ def test_earth_shadow():
     stage = frames.MoonStage.enu(0, 0, 114e3)
     assert stage.sunlight(when).max() < 1e-2
     # from the axis out: never darker outwards, and the whole Sun at the edge
-    from orbital_earth.moon import eclipse
+    from orbital_worlds.moon import eclipse
 
     theta, light = eclipse.profile(3.8e8, 1.49e11)
     lum = light @ np.array([0.2126, 0.7152, 0.0722])
@@ -164,13 +164,13 @@ def renderer(product, request):
     torch = pytest.importorskip("torch")
     if request.param == "cuda" and not torch.cuda.is_available():
         pytest.skip("no GPU")
-    from orbital_earth.moon.render import MoonRenderer
+    from orbital_worlds.moon.render import MoonRenderer
 
     return MoonRenderer(product, device=request.param)
 
 
 def camera(lat, lon, altitude, to=None, width=96, height=64, fov=50.0):
-    from orbital_earth.frames import Camera
+    from orbital_worlds.frames import Camera
 
     p = frames.spherical_to_moon(lat, lon, altitude)
     q = frames.spherical_to_moon(*(to or (lat, lon)))
@@ -193,7 +193,7 @@ def test_rays_meet_the_relief(renderer, place):
     """The distance along a camera's axis against bisection on the analytic relief."""
     import warp as wp
 
-    from orbital_earth.moon import kernels as k
+    from orbital_worlds.moon import kernels as k
 
     @wp.kernel
     def reach_k(s: k.Scene, view: k.View, rays: wp.array(dtype=wp.vec3),
@@ -231,7 +231,7 @@ def test_rays_meet_the_relief(renderer, place):
 def test_shadows_match_a_dense_march(renderer):
     import warp as wp
 
-    from orbital_earth.moon import kernels as k
+    from orbital_worlds.moon import kernels as k
 
     rng = np.random.default_rng(1)
     sun = unit(98.5, 1.0)  # low over the craters at 5 N 10 E
@@ -259,7 +259,7 @@ def test_shadows_match_a_dense_march(renderer):
 
 def test_wide_map_is_read_at_the_pole():
     """A map wider than what cv2.remap takes, under a block that goes around the pole."""
-    from orbital_earth.moon.sources import Equirect
+    from orbital_worlds.moon.sources import Equirect
 
     width = 40000
     lat = np.radians(90 - (np.arange(300)[:, None] + 0.5) * 360 / width)
@@ -276,7 +276,7 @@ def test_latitude_holds_at_the_poles(renderer):
     """To a metre on the ground, where an arcsine in single precision is off by hundreds."""
     import warp as wp
 
-    from orbital_earth.moon import kernels as k
+    from orbital_worlds.moon import kernels as k
 
     colatitude = np.geomspace(1e-4, 30, 200)
     lat = np.radians(np.concatenate([90 - colatitude, colatitude - 90]))
@@ -291,7 +291,7 @@ def test_latitude_holds_at_the_poles(renderer):
 def test_kernel_hapke_is_the_reference(renderer):
     import warp as wp
 
-    from orbital_earth.moon import kernels as k
+    from orbital_worlds.moon import kernels as k
 
     rng = np.random.default_rng(2)
     i, e, psi = rng.uniform(0.02, 1.5, 500), rng.uniform(0.02, 1.4, 500), rng.uniform(0, 3.1, 500)
@@ -325,7 +325,7 @@ def test_seas_send_more_light_back():
 
 
 def test_image_depends_on_nothing_before(renderer, product):
-    from orbital_earth.moon.render import MoonRenderer
+    from orbital_worlds.moon.render import MoonRenderer
 
     cam, other = camera(5, 10, 114e3, to=(3, 14)), camera(-20, 200, 114e3)
     sun = unit(60, 10)
@@ -374,7 +374,7 @@ def test_night_side_has_earthlight_alone(renderer):
 
 def test_earth_in_the_sky(renderer):
     """The Earth's disc in its place, of its size and its light (a Lambert sphere here)."""
-    from orbital_earth.frames import EARTH_RADIUS, Camera
+    from orbital_worlds.frames import EARTH_RADIUS, Camera
 
     when = "2026-12-09T00:52:00Z"  # full
     towards, distance = frames.earth_from_moon(when)
@@ -409,7 +409,7 @@ def test_eclipse_on_the_ground(renderer):
 def test_a_satellite_keeps_its_light_under_the_white():
     pytest.importorskip("warp")
     pytest.importorskip("torch")
-    from orbital_earth.moon.render import sequence_white
+    from orbital_worlds.moon.render import sequence_white
 
     ground = np.full(5000, 0.05)
     alone = sequence_white(ground, 0.7)
@@ -424,7 +424,7 @@ def test_a_satellite_keeps_its_light_under_the_white():
 def test_an_atlas_too_small_is_refused(product):
     pytest.importorskip("warp")
     pytest.importorskip("torch")
-    from orbital_earth.moon.render import MoonRenderer
+    from orbital_worlds.moon.render import MoonRenderer
 
     with pytest.raises(ValueError, match="coarsest"):
         MoonRenderer(product, device="cpu", slots=4)
@@ -433,8 +433,8 @@ def test_an_atlas_too_small_is_refused(product):
 def test_the_exposure_opens_to_the_earthlight():
     pytest.importorskip("warp")
     pytest.importorskip("torch")
-    from orbital_earth import look
-    from orbital_earth.moon.render import moon_white, sequence_white
+    from orbital_worlds import look
+    from orbital_worlds.moon.render import moon_white, sequence_white
 
     night = np.full(5000, 3e-6)
     white = sequence_white(night, 0.0)
@@ -450,7 +450,7 @@ def test_the_exposure_opens_to_the_earthlight():
 
 
 def test_steps_around_the_moon():
-    from orbital_earth.steps import Step, demo_steps
+    from orbital_worlds.steps import Step, demo_steps
 
     for i, d in enumerate(demo_steps(UTC, 5.0, 10.0, 114.0, seconds=1.0, fps=2.0, body="moon")):
         d = json.loads(json.dumps(d))
@@ -465,8 +465,8 @@ def test_steps_around_the_moon():
 
 
 def test_server_serves_the_moon(renderer):
-    from orbital_earth.frames import latlong_directions
-    from orbital_earth.server import Session
+    from orbital_worlds.frames import latlong_directions
+    from orbital_worlds.server import Session
 
     stage = frames.MoonStage.enu(5, 10, 114e3)
     pose = np.eye(4)  # an OpenGL camera looks along -Z: the nadir

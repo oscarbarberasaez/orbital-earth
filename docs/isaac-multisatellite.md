@@ -1,7 +1,7 @@
 # Several vehicles in Isaac Sim
 
 [`examples/isaac_render_target.py`](../examples/isaac_render_target.py) draws the steps'
-`objects` (the format is in the docstring of `orbital_earth/steps.py`) besides the target. All
+`objects` (the format is in the docstring of `orbital_worlds/steps.py`) besides the target. All
 the vehicles are in **one** RTX scene: the renderer decides which hides which and casts their
 shadows on one another, and each step gives **one** RGBA, composed **once** over the Earth. A
 step without objects renders exactly as before, with the same options, presets, capture,
@@ -9,7 +9,7 @@ calibration and light. The vehicles' code is in
 [`examples/isaac_vehicles.py`](../examples/isaac_vehicles.py).
 
 ```
-python -m orbital_earth.steps --crossing 3 --seconds 2 --fps 10 > crossing.jsonl
+python -m orbital_worlds.steps --crossing 3 --seconds 2 --fps 10 > crossing.jsonl
 C:\isaacsim\python.bat examples\isaac_render_target.py --output runs\isaac-crossing ^
     --steps crossing.jsonl
 ```
@@ -44,7 +44,7 @@ stage (see the materials below).
 
 - Before Isaac Sim starts (the first step is read first): a local `asset` that is not
   `"builtin"` nor a USD file (an `.obj`, an MJCF), a missing file, a folder, an empty file;
-  the same for `--target-usd`; a step that is not valid (orbital_earth.steps); no steps at
+  the same for `--target-usd`; a step that is not valid (orbital_worlds.steps); no steps at
   all. A URI is not opened then (no network before Kit): as `--target-usd` took it before the
   objects, it is kept as written, not made a local path, and checked in the next stage. A
   Windows drive (`C:/`, `C:\`) is a local path, not a URI.
@@ -66,8 +66,8 @@ renderer's default). Keep the model's materials under its default prim; checked 
 kept), not rendered.
 
 An uncaught error is answered on the standard output as
-`ORBITAL_EARTH_REPLY {"error": "<type>: <message>", "name": <the step, when one was being
-rendered>}`, which `orbital_earth.client.EngineSession.render` raises; the run's files
+`ORBITAL_WORLDS_REPLY {"error": "<type>: <message>", "name": <the step, when one was being
+rendered>}`, which `orbital_worlds.client.EngineSession.render` raises; the run's files
 (run.json with the frames written before), the Earth's light loop and its server and Kit are
 closed, and the process ends with code 1. Wrong arguments still end with argparse's code 2.
 

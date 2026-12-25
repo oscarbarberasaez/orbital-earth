@@ -1,4 +1,4 @@
-"""Several vehicles in one step (orbital_earth.steps: "objects"), with NumPy alone."""
+"""Several vehicles in one step (orbital_worlds.steps: "objects"), with NumPy alone."""
 
 import json
 import subprocess
@@ -8,9 +8,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from orbital_earth import steps as steps_module
-from orbital_earth.frames import eci_to_ecef
-from orbital_earth.steps import (
+from orbital_worlds import steps as steps_module
+from orbital_worlds.frames import eci_to_ecef
+from orbital_worlds.steps import (
     MAX_OBJECTS,
     OBJECT_FRAMES,
     ObjectRoster,
@@ -318,11 +318,11 @@ def test_crossing_steps_takes_the_orbits_altitude():
 
 
 def test_the_command_line_crossing_uses_every_option():
-    """python -m orbital_earth.steps --crossing: --altitude-km is not ignored; N >= 1."""
+    """python -m orbital_worlds.steps --crossing: --altitude-km is not ignored; N >= 1."""
     root = Path(__file__).resolve().parents[1]
 
     def cli(*args):
-        return subprocess.run([sys.executable, "-m", "orbital_earth.steps", "--seconds", "0.2",
+        return subprocess.run([sys.executable, "-m", "orbital_worlds.steps", "--seconds", "0.2",
                                "--fps", "5", *args], capture_output=True, text=True, cwd=root,
                               timeout=120)  # fmt: skip
 

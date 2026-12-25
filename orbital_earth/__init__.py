@@ -1,49 +1,41 @@
-"""orbital-earth: a physically based Earth seen from orbit, to compose behind renders.
-
-    from orbital_earth import Camera, EarthRenderer
-
-    renderer = EarthRenderer("data/globe-2026-09-22", patch="data/patch-scene")
-    camera = Camera.over(20.0, -157.0, 420e3, 19.0, -155.5, 1920, 1080, 60.0)
-    radiance = renderer.render(camera, "2026-09-22T21:30:00Z")
-    image = renderer.to_srgb(radiance, camera, "2026-09-22T21:30:00Z")
-"""
+"""The name of orbital_worlds until 2.0.0: `orbital_earth` and its modules are those of
+`orbital_worlds`, the same objects, and importing it warns."""
 
 import importlib
+import importlib.abc
+import importlib.util
+import sys
+import warnings
 
-# imported when first used (PEP 562): `orbital_earth.frames` (the Sun, the frames, cameras) then
-# needs NumPy alone, as in the Python of Blender, MuJoCo or Isaac Sim; the renderer needs PyTorch
-_LAZY = {
-    "Atmosphere": "atmosphere",
-    "Camera": "frames", "eci_to_ecef": "frames", "enu_axes": "frames", "look_at": "frames",
-    "spherical_to_ecef": "frames", "sun_direction": "frames", "sun_irradiance": "frames",
-    "CameraModel": "radiometry", "fit_k_rgb": "radiometry",
-    "EarthRenderer": "render", "composite_hdr": "render", "composite_ldr": "render",
-    "sunlight": "render", "write_hdr": "render",
-}  # fmt: skip
+import orbital_worlds
+from orbital_worlds import __all__, __version__  # noqa: F401
+
+warnings.warn("orbital_earth is now orbital_worlds: import that; the old name will be removed",
+              FutureWarning, stacklevel=2)  # fmt: skip
+
+
+class _Renamed(importlib.abc.MetaPathFinder, importlib.abc.Loader):
+    """`orbital_earth.x` is the module `orbital_worlds.x`, not a second copy of it."""
+
+    def find_spec(self, name, path=None, target=None):
+        if not name.startswith("orbital_earth.") or name == "orbital_earth.__main__":
+            return None
+        new = "orbital_worlds" + name[len("orbital_earth"):]
+        if importlib.util.find_spec(new) is None:
+            return None
+        return importlib.util.spec_from_loader(name, self)
+
+    def create_module(self, spec):
+        module = importlib.import_module("orbital_worlds" + spec.name[len("orbital_earth"):])
+        spec.loader_state = module.__spec__  # (the import puts its own in the module)
+        return module
+
+    def exec_module(self, module):
+        module.__spec__ = module.__spec__.loader_state
+
+
+sys.meta_path.insert(0, _Renamed())
 
 
 def __getattr__(name):
-    if name in _LAZY:
-        value = getattr(importlib.import_module(f".{_LAZY[name]}", __name__), name)
-        globals()[name] = value
-        return value
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-__version__ = "2.0.0"
-__all__ = [
-    "Atmosphere",
-    "Camera",
-    "CameraModel",
-    "EarthRenderer",
-    "composite_hdr",
-    "composite_ldr",
-    "sunlight",
-    "eci_to_ecef",
-    "enu_axes",
-    "fit_k_rgb",
-    "look_at",
-    "spherical_to_ecef",
-    "sun_direction",
-    "sun_irradiance",
-    "write_hdr",
-]
+    return getattr(orbital_worlds, name)

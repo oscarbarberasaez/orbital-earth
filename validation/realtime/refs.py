@@ -19,8 +19,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from orbital_earth import Camera, look
-from orbital_earth.frames import as_utc
+from orbital_worlds import Camera, look
+from orbital_worlds.frames import as_utc
 
 F16_MAX = 60000.0  # below float16's largest finite value (65504)
 

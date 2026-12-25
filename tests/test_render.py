@@ -8,12 +8,12 @@ import numpy as np
 import pytest
 import torch
 
-from orbital_earth import Camera, CameraModel, EarthRenderer, composite_hdr, composite_ldr
-from orbital_earth.atmosphere import Atmosphere
-from orbital_earth.clouds import profile, profile_integral
-from orbital_earth.frames import as_utc, spherical_to_ecef, sun_irradiance
-from orbital_earth.globe import Globe, Texture
-from orbital_earth.patch import load_patch
+from orbital_worlds import Camera, CameraModel, EarthRenderer, composite_hdr, composite_ldr
+from orbital_worlds.atmosphere import Atmosphere
+from orbital_worlds.clouds import profile, profile_integral
+from orbital_worlds.frames import as_utc, spherical_to_ecef, sun_irradiance
+from orbital_worlds.globe import Globe, Texture
+from orbital_worlds.patch import load_patch
 
 OCEAN = (2, 18, 60)  # sRGB codes of a clear ocean (~0.001, 0.006, 0.045)
 LAND = (150, 120, 80)
@@ -69,8 +69,8 @@ def test_the_metering_in_two_halves_is_the_metering(device):
     # the image changed meanwhile: the white of the pixels' own percentiles and mean cosine
     from concurrent.futures import ThreadPoolExecutor
 
-    from orbital_earth import look
-    from orbital_earth._core import EARTH_RADIUS, pixel_rays, ray_sphere
+    from orbital_worlds import look
+    from orbital_worlds._core import EARTH_RADIUS, pixel_rays, ray_sphere
 
     r = renderer(device)
     cam = nadir_camera(0.0, -20.0, size=(48, 32), fov=100.0, altitude=3000e3)  # the limb too
@@ -261,7 +261,7 @@ def _map_irradiance(env, normal):
     """Irradiance on a plate of unit `normal` (map axes) from an environment map."""
     import math as m
 
-    from orbital_earth.frames import latlong_directions
+    from orbital_worlds.frames import latlong_directions
 
     height, width = env.shape[:2]
     d = latlong_directions(width)
@@ -339,7 +339,7 @@ def test_the_environment_map_points_each_part_of_the_earth_where_it_is():
 def test_the_environment_map_leaves_out_the_solar_disc():
     # the Sun exactly on a pixel centre of the map, above the Earth's horizon: that pixel,
     # with no air, is black (the Sun is a light of the scene, not of its dome)
-    from orbital_earth.frames import latlong_directions
+    from orbital_worlds.frames import latlong_directions
 
     r, _ = _grey_airless_earth()
     position = spherical_to_ecef(0.0, 0.0, 400e3)
@@ -351,8 +351,8 @@ def test_the_environment_map_leaves_out_the_solar_disc():
 def test_the_environment_map_at_night_holds_the_city_lights():
     # the Sun behind the Earth, lights at their saturation everywhere: a plate facing the Earth
     # receives pi L (R / (R + h))^2 from the uniformly glowing cap of radiance L
-    from orbital_earth.globe import empty_pyramid, fill_pyramid
-    from orbital_earth.render import NIGHT_LIGHTS_COLOUR, NIGHT_LIGHTS_RADIANCE
+    from orbital_worlds.globe import empty_pyramid, fill_pyramid
+    from orbital_worlds.render import NIGHT_LIGHTS_COLOUR, NIGHT_LIGHTS_RADIANCE
 
     r, _ = _grey_airless_earth()
     atlas, levels = empty_pyramid(90, 180, torch.float32, "cpu", channels=1)
@@ -413,8 +413,8 @@ def test_the_sunlit_earth_follows_the_earth_sun_distance_and_the_night_does_not(
 
 
 def test_the_night_side_lights_and_airglow():
-    from orbital_earth.globe import empty_pyramid, fill_pyramid
-    from orbital_earth.render import AIRGLOW_ZENITH, NIGHT_LIGHTS_RADIANCE
+    from orbital_worlds.globe import empty_pyramid, fill_pyramid
+    from orbital_worlds.render import AIRGLOW_ZENITH, NIGHT_LIGHTS_RADIANCE
 
     atm = Atmosphere({"multiple_scattering": False, "steps": 8, "sun_steps": 4}, "cpu")
     globe = synthetic_globe(atm)
@@ -451,8 +451,8 @@ def test_the_geodetic_latitude_stays_at_its_pole_in_float32():
 
     import torch
 
-    from orbital_earth._core import POLAR_RADIUS, earth_shape, geodetic
-    from orbital_earth.frames import EARTH_RADIUS
+    from orbital_worlds._core import POLAR_RADIUS, earth_shape, geodetic
+    from orbital_worlds.frames import EARTH_RADIUS
 
     beta = torch.arcsin(torch.tensor([1.0, -1.0, 0.999999, 0.5], dtype=torch.float32))
     with earth_shape(EARTH_RADIUS / POLAR_RADIUS):
@@ -465,8 +465,8 @@ def test_the_geodetic_latitude_stays_at_its_pole_in_float32():
 def test_the_airglow_colours_are_their_lines_brought_into_the_gamut():
     # each airglow colour: its spectral line in linear sRGB, mixed with white until no channel
     # is negative (the hue kept), luminance 1
-    from orbital_earth.radiometry import LUMA, XYZ_TO_SRGB, cie1931
-    from orbital_earth.render import AIRGLOW_COLOUR, AIRGLOW_RED_COLOUR
+    from orbital_worlds.radiometry import LUMA, XYZ_TO_SRGB, cie1931
+    from orbital_worlds.render import AIRGLOW_COLOUR, AIRGLOW_RED_COLOUR
 
     for wavelength, colour in ((557.7, AIRGLOW_COLOUR), (630.0, AIRGLOW_RED_COLOUR)):
         line = XYZ_TO_SRGB @ cie1931(np.array([wavelength]))[0]
@@ -480,8 +480,8 @@ def test_the_airglow_colours_are_their_lines_brought_into_the_gamut():
 def test_the_march_shell_of_a_ray_reaches_a_lone_tower_near_its_path():
     # low clouds everywhere (1 km) and one 12 km tower: a grazing ray passing over the tower
     # marches up to it; a ray far from it marches only through a low shell
-    from orbital_earth._core import EARTH_RADIUS
-    from orbital_earth.clouds import _shell
+    from orbital_worlds._core import EARTH_RADIUS
+    from orbital_worlds.clouds import _shell
 
     atm = Atmosphere(device="cpu")
     grey = np.full((90, 180, 3), 149, np.uint8)
@@ -520,7 +520,7 @@ def test_the_march_shell_of_a_ray_reaches_a_lone_tower_near_its_path():
 def test_the_multiple_scattering_ground_is_the_local_one():
     # a dark sea in the west half, a bright desert in the east half, a cloud deck of own
     # reflectance 0.5 over the desert's northern half
-    from orbital_earth.globe import ms_albedo_map
+    from orbital_worlds.globe import ms_albedo_map
 
     h, w = 64, 128
     image = np.zeros((h, w, 3), np.uint8)
@@ -538,7 +538,7 @@ def test_the_multiple_scattering_ground_is_the_local_one():
 
 
 def test_the_memory_plan_degrades_in_order_and_fits_its_budget(tmp_path):
-    from orbital_earth import memory
+    from orbital_worlds import memory
 
     globe, patch = tmp_path / "globe", tmp_path / "patch"
     globe.mkdir()
@@ -562,7 +562,7 @@ def test_the_memory_plan_degrades_in_order_and_fits_its_budget(tmp_path):
 
 
 def test_8_bit_textures_hold_the_srgb_codes_and_their_pyramid():
-    from orbital_earth._core import texel_load, texel_store
+    from orbital_worlds._core import texel_load, texel_store
 
     codes = torch.arange(256, dtype=torch.uint8)
     assert torch.equal(texel_store(texel_load(codes), torch.uint8), codes)  # exact round trip
@@ -584,7 +584,7 @@ def test_8_bit_textures_hold_the_srgb_codes_and_their_pyramid():
 
 
 def look_decode_table():
-    from orbital_earth._core import srgb_decode_table
+    from orbital_worlds._core import srgb_decode_table
 
     return srgb_decode_table()
 
@@ -615,8 +615,8 @@ def _tiled_folder(tmp, shift_deg=0.0):
 
 def _needed_box_by_all_points(view, k, width, height, globe_texel_m, max_deg):
     """tiled.needed_box from the angles of every point, sorted by footprint."""
-    from orbital_earth._core import EARTH_RADIUS, SHAPE
-    from orbital_earth.tiled import _sample_rays
+    from orbital_worlds._core import EARTH_RADIUS, SHAPE
+    from orbital_worlds.tiled import _sample_rays
 
     rays = _sample_rays(tuple(map(tuple, k)), width, height, 48) @ view["frame_from_optical"].T
     rays = rays / np.linalg.norm(rays, axis=1)[:, None]
@@ -643,7 +643,7 @@ def _needed_box_by_all_points(view, k, width, height, globe_texel_m, max_deg):
 def test_the_box_a_view_needs_is_that_of_all_its_points():
     # needed_box takes the angles of the extreme points alone where they tell the box: the poles
     # in view, the antimeridian and boxes cut at the size included
-    from orbital_earth.tiled import needed_box
+    from orbital_worlds.tiled import needed_box
 
     rng = np.random.default_rng(11)
     cut = full = none = 0
@@ -675,7 +675,7 @@ def test_the_box_a_view_needs_is_that_of_all_its_points():
 
 
 def test_a_tiled_product_assembles_and_moves_its_blocks(tmp_path):
-    from orbital_earth.tiled import TiledLayer
+    from orbital_worlds.tiled import TiledLayer
 
     atm = Atmosphere({"multiple_scattering": False, "steps": 8}, "cpu")
     still = TiledLayer(_tiled_folder(tmp_path), atm, 0.85)
@@ -703,7 +703,7 @@ def test_a_tiled_product_assembles_and_moves_its_blocks(tmp_path):
 def test_a_patch_reads_again_only_the_blocks_its_neighbour_did_not_have(tmp_path, joined,
                                                                         monkeypatch):  # fmt: skip
     # a cache smaller than a patch gave each block up before the next patch asked for it
-    from orbital_earth import tiled
+    from orbital_worlds import tiled
 
     atm = Atmosphere({"multiple_scattering": False, "steps": 8}, "cpu")
     layer = tiled.TiledLayer(_tiled_folder(tmp_path), atm, 0.85, cache_blocks=2)
@@ -724,7 +724,7 @@ def test_a_patch_reads_again_only_the_blocks_its_neighbour_did_not_have(tmp_path
 def test_tiled_clouds_move_by_whole_texels_unless_bilinear(tmp_path):
     # a move of 1.4 texels east: "nearest" (default) reads the texel one west, the colours
     # unmixed; "bilinear" mixes the two texels 1 and 2 west (the earlier blur of the clouds)
-    from orbital_earth.tiled import TiledLayer
+    from orbital_worlds.tiled import TiledLayer
 
     folder = _tiled_folder(tmp_path, 1.4 * 5.625)
     lut = torch.tensor(look_decode_table())
@@ -745,7 +745,7 @@ def test_tiled_clouds_move_by_whole_texels_unless_bilinear(tmp_path):
 
 
 def test_npz_files_read_as_numpy_reads_them(tmp_path):
-    from orbital_earth.tiled import load_npz
+    from orbital_worlds.tiled import load_npz
 
     rng = np.random.default_rng(0)
     arrays = {"own": rng.integers(0, 255, (5, 7, 3), np.uint8),
@@ -769,7 +769,7 @@ def test_npz_files_read_as_numpy_reads_them(tmp_path):
 
 
 def test_a_product_on_a_network_path_is_prefetched_by_more_readers():
-    from orbital_earth.tiled import BACKGROUND_READERS, BACKGROUND_READERS_REMOTE, _remote
+    from orbital_worlds.tiled import BACKGROUND_READERS, BACKGROUND_READERS_REMOTE, _remote
 
     assert BACKGROUND_READERS_REMOTE > BACKGROUND_READERS
     for remote in (r"\\wsl.localhost\Ubuntu-24.04\home\me\tiles", "//server/share/tiles"):
@@ -780,10 +780,10 @@ def test_a_product_on_a_network_path_is_prefetched_by_more_readers():
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA GPU")
 def test_graphed_loops_match_direct_calls_and_reuse_their_graphs(monkeypatch):
-    from orbital_earth import _core
+    from orbital_worlds import _core
 
-    monkeypatch.setenv("ORBITAL_EARTH_COMPILE", "1")
-    monkeypatch.setenv("ORBITAL_EARTH_CUDA_GRAPHS", "1")
+    monkeypatch.setenv("ORBITAL_WORLDS_COMPILE", "1")
+    monkeypatch.setenv("ORBITAL_WORLDS_CUDA_GRAPHS", "1")
     _core.set_cuda_graphs(True)
     grid = torch.linspace(0, 1, 4096, device="cuda")  # a map: read where it lies
 
@@ -816,10 +816,10 @@ def test_graphed_loops_match_direct_calls_and_reuse_their_graphs(monkeypatch):
 def test_a_map_given_up_is_freed_once_its_graphs_are_dropped(monkeypatch):
     # a renderer that changes its tiled patch drops the graphs that read the old one: kept,
     # they held every patch given up (~1.3 GB each) until the server ran out of memory
-    from orbital_earth import _core
+    from orbital_worlds import _core
 
-    monkeypatch.setenv("ORBITAL_EARTH_COMPILE", "1")
-    monkeypatch.setenv("ORBITAL_EARTH_CUDA_GRAPHS", "1")
+    monkeypatch.setenv("ORBITAL_WORLDS_COMPILE", "1")
+    monkeypatch.setenv("ORBITAL_WORLDS_CUDA_GRAPHS", "1")
     _core.set_cuda_graphs(True)
 
     def loop(x, table):
@@ -844,7 +844,7 @@ def test_a_map_given_up_is_freed_once_its_graphs_are_dropped(monkeypatch):
 def test_the_cirrus_veil_is_a_function_of_the_place_not_of_the_patch():
     # two patches over the same ground (offset by 1536 texels) draw the same veil where they
     # overlap, away from their edges: a tiled product's patches replace each other unseen
-    from orbital_earth.patch import cirrus_veil
+    from orbital_worlds.patch import cirrus_veil
 
     atm = Atmosphere(device="cuda")
     gen = torch.Generator(device="cuda").manual_seed(3)
@@ -875,7 +875,7 @@ def test_a_need_no_patch_holds_is_not_assembled_again_every_frame():
     # for every frame (~1.7 s each at 4096 px): now once, then kept, and nothing prefetched
     import types
 
-    from orbital_earth.render import EarthRenderer
+    from orbital_worlds.render import EarthRenderer
 
     r = EarthRenderer.__new__(EarthRenderer)
     r.tiled = types.SimpleNamespace(block_deg=4.5, rows=40)
@@ -898,7 +898,7 @@ def _tiled_stub(events, handover=None):
     its products: its assemblies and the warp backend's releases recorded in `events`."""
     import types
 
-    from orbital_earth.render import EarthRenderer
+    from orbital_worlds.render import EarthRenderer
 
     r = EarthRenderer.__new__(EarthRenderer)
     if handover is not None:
@@ -924,7 +924,7 @@ def test_a_single_patch_is_drawn_to_its_margin_and_given_up_before_the_next(hand
     # released), never two at once. Without a prefetch (the default when the renderer waits)
     # the next is assembled when the view leaves the patch's box; with a single patch only
     # when it leaves the margin too: one change instead of three here
-    from orbital_earth.render import EarthRenderer
+    from orbital_worlds.render import EarthRenderer
 
     events = []
     r = _tiled_stub(events, handover)
@@ -981,7 +981,7 @@ def test_the_patch_handed_over_is_released_by_the_warp_backend_too():
 
 
 def test_the_handover_is_prefetch_or_single(monkeypatch):
-    import orbital_earth.render as render
+    import orbital_worlds.render as render
 
     with pytest.raises(ValueError):
         EarthRenderer("no-globe", handover="double")
@@ -1001,7 +1001,7 @@ def test_a_patch_given_up_goes_back_to_the_gpu_before_the_next_and_its_temporari
     import types
     from concurrent.futures import Future
 
-    import orbital_earth.render as render
+    import orbital_worlds.render as render
 
     events = []
     monkeypatch.setattr(render, "drop_cuda_graphs", lambda: events.append("graphs"))
@@ -1077,7 +1077,7 @@ def test_the_glint_is_weighted_by_the_texels_share_of_open_water(tmp_path):
     """With the product's fractions.png the glint is the open water's share of the texel's
     (a coast, a lake) instead of all or nothing from the albedo's colour; all water gives the
     albedo's own decision back, no water no glint."""
-    from orbital_earth.globe import _fractions_texture
+    from orbital_worlds.globe import _fractions_texture
 
     atm = Atmosphere({"multiple_scattering": False, "steps": 8, "sun_steps": 8}, "cpu")
     globe = synthetic_globe(atm)
@@ -1103,7 +1103,7 @@ def test_the_lights_bspline_read_keeps_their_flux_and_draws_no_texel_square():
     # one lit texel among dark ones, magnified 64 times: bilinearly a pyramid with creases at
     # the texel centres (its second difference a spike there); with the cubic B-spline a smooth
     # bump of the same integral (the mean over the map is kept) and never negative
-    from orbital_earth._core import prefiltered
+    from orbital_worlds._core import prefiltered
 
     height, width = 16, 32
     image = np.zeros((height, width, 1), np.float32)
@@ -1136,7 +1136,7 @@ def test_the_lights_bspline_read_keeps_their_flux_and_draws_no_texel_square():
 def test_the_cirrus_halo_stays_a_smooth_sheet_without_fibres():
     # the halo alone (no retrieved cirrus, no visible cirrus texels): the veil is the halo's
     # smooth sheet, no fibres nor frayed edges; on the retrieval's cirrus the fibres stay
-    from orbital_earth.patch import cirrus_veil
+    from orbital_worlds.patch import cirrus_veil
 
     atm = Atmosphere(device="cpu")
     n = 192

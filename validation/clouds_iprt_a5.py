@@ -1,4 +1,4 @@
-"""The cloud table's radiative transfer (DISORT, as orbital_earth.data.cloud_table calls it)
+"""The cloud table's radiative transfer (DISORT, as orbital_worlds.data.cloud_table calls it)
 against MYSTIC in the IPRT intercomparison case A5.
 
 Case A5 of the IPRT intercomparison, phase A (https://www.libradtran.org/iprt): one layer of
@@ -24,7 +24,7 @@ import numpy as np
 from _common import fetch, report
 
 IPRT = "https://www.libradtran.org/iprt/lib/exe/fetch.php?media=intercomparisons:phase_a:"
-NQUAD = 128  # orbital_earth.data.cloud_table.NQUAD
+NQUAD = 128  # orbital_worlds.data.cloud_table.NQUAD
 
 
 def read_mie(path):

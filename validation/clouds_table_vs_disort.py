@@ -1,8 +1,8 @@
-"""The shipped cloud table (orbital_earth/cloud_table.npz, read by orbital_earth.cloud_optics)
+"""The shipped cloud table (orbital_worlds/cloud_table.npz, read by orbital_worlds.cloud_optics)
 against DISORT at geometries that are not nodes of it, and the earlier two-stream model at
 the same points.
 
-1. Mie again (orbital_earth.data.cloud_table.channel_optics): the phase functions must be the
+1. Mie again (orbital_worlds.data.cloud_table.channel_optics): the phase functions must be the
    table's (the table is what the builder makes).
 2. DISORT, as the builder calls it, at 60 random (τ, Sun) pairs × 12 random views each × 3
    channels = 2160 points: log2 τ uniform in [-4, 9], the Sun's and the view's zenith angles
@@ -36,13 +36,13 @@ SOLVES = CACHE / "clouds_table_vs_disort.npz"
 
 
 def _solve(args):
-    from orbital_earth.data import cloud_table
+    from orbital_worlds.data import cloud_table
 
     return cloud_table._solve(args)[0]
 
 
 def solve(workers):
-    from orbital_earth.data import cloud_table
+    from orbital_worlds.data import cloud_table
 
     phase, chis = cloud_table.channel_optics(workers)
     rng = np.random.default_rng(SEED)
@@ -71,7 +71,7 @@ def solve(workers):
 def compare(device):
     import torch
 
-    from orbital_earth.cloud_optics import CloudOptics
+    from orbital_worlds.cloud_optics import CloudOptics
 
     z = np.load(SOLVES)
     optics = CloudOptics(device)

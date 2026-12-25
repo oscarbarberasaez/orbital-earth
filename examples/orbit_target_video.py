@@ -47,7 +47,7 @@ Resumable: the steps are written once (steps.jsonl, with the shot's parameters i
 different shot in the same folder is refused), Blender runs with --resume (the steps whose
 frame and composed image exist are skipped), and once every frame is there ffmpeg encodes
 <output>/composed/frame%05d.png into <output>/video.mp4, copied to --video. Run the same
-command again after an interruption. run.json (the run contract of orbital_earth.stage) holds
+command again after an interruption. run.json (the run contract of orbital_worlds.stage) holds
 the provenance: the command, the commit, the asset's hash, the shot and the video.
 """
 
@@ -67,8 +67,8 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from orbital_earth.frames import as_utc, eci_to_ecef  # noqa: E402
-from orbital_earth.steps import matrix_to_quaternion  # noqa: E402
+from orbital_worlds.frames import as_utc, eci_to_ecef  # noqa: E402
+from orbital_worlds.steps import matrix_to_quaternion  # noqa: E402
 
 MU = 3.986004418e14  # m^3 s^-2, as examples/render_orbit.py
 EQUATORIAL_RADIUS = 6378137.0
@@ -125,7 +125,7 @@ def camera_path(shot, i):
 
 
 def shot_steps(shot):
-    """The steps (dicts, orbital_earth.steps; "frame": "stage", the target's state in ECI) of
+    """The steps (dicts, orbital_worlds.steps; "frame": "stage", the target's state in ECI) of
     the shot: one a frame."""
     start = as_utc(shot["start"])
     radius = EQUATORIAL_RADIUS + 1000.0 * shot["altitude_km"]
@@ -189,7 +189,7 @@ def main():
     p.add_argument("--asset-scale", type=float, default=1.0)
     p.add_argument("--globe", required=True, help="the global product, as the server sees it")
     p.add_argument("--tiles", help="the tiled product, as the server sees it")
-    p.add_argument("--server-python", required=True, help="the Python of `orbital-earth serve`")
+    p.add_argument("--server-python", required=True, help="the Python of `orbital-worlds serve`")
     p.add_argument("--blender", default=BLENDER)
     p.add_argument("--server-vram", type=float, default=None,
                    help="the Earth server's GPU budget, GB, passed to Blender only when given "
@@ -253,7 +253,7 @@ def main():
                     rate = (time.time() - t0) / count
                     print(f"{line.split()[0]}: {count} steps in {time.time() - t0:.0f} s "
                           f"({rate:.2f} s a step)", flush=True)  # fmt: skip
-            elif not line.startswith("ORBITAL_EARTH_REPLY") and (
+            elif not line.startswith("ORBITAL_WORLDS_REPLY") and (
                     "resuming" in line or "all the steps" in line or "Error" in line
                     or "Traceback" in line or "k_rgb" in line or line.startswith("warning")):
                 print(line.rstrip(), flush=True)

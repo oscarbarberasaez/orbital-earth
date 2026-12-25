@@ -3,8 +3,8 @@ import math
 import numpy as np
 import pytest
 
-from orbital_earth.constants import EARTH_RADIUS
-from orbital_earth.eclipse import sunlight_approx
+from orbital_worlds.constants import EARTH_RADIUS
+from orbital_worlds.eclipse import sunlight_approx
 
 
 def test_full_sun_on_the_day_side_and_none_behind_the_earth():
@@ -21,8 +21,8 @@ def test_full_sun_on_the_day_side_and_none_behind_the_earth():
 def _grazing(rng, altitude, height):
     """A point at `altitude` above the ellipsoid, at a random place, and a Sun direction whose
     line from it passes the (stretched) Earth at about `height` above it."""
-    from orbital_earth.constants import POLAR_RADIUS
-    from orbital_earth.frames import geodetic_to_ecef
+    from orbital_worlds.constants import POLAR_RADIUS
+    from orbital_worlds.frames import geodetic_to_ecef
 
     lat, lon = rng.uniform(-80, 80), rng.uniform(-180, 180)
     p = np.asarray(geodetic_to_ecef(lat, lon, altitude), np.float64)
@@ -40,7 +40,7 @@ def _grazing(rng, altitude, height):
 
 def test_the_table_follows_the_full_model_through_the_penumbra():
     pytest.importorskip("torch")
-    from orbital_earth.render import sunlight
+    from orbital_worlds.render import sunlight
 
     rng = np.random.default_rng(3)
     worst = 0.0

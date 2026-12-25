@@ -16,7 +16,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from orbital_earth.steps import Step, demo_steps  # noqa: E402
+from orbital_worlds.steps import Step, demo_steps  # noqa: E402
 
 
 def example():
@@ -115,7 +115,7 @@ def test_the_single_render_is_the_three_renders_frame_to_the_bit():
 
 def reference_irradiance(radiance, normals):
     """The irradiance as the example first computed it, a normal at a time."""
-    from orbital_earth.frames import latlong_directions
+    from orbital_worlds.frames import latlong_directions
 
     h, w = radiance.shape[:2]
     dirs = latlong_directions(w)
@@ -142,7 +142,7 @@ def test_the_earthshine_lights_are_the_first_ways_to_the_rounding():
 
     pytest.importorskip("mujoco")
     ex = example()
-    from orbital_earth.frames import latlong_directions
+    from orbital_worlds.frames import latlong_directions
 
     dirs = latlong_directions(64)
     broad = np.clip(-dirs[..., 2:3], 0, None) * np.array([0.3, 0.32, 0.35], np.float32)

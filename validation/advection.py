@@ -1,4 +1,4 @@
-"""The clouds' advection (orbital_earth.data.advect) against what a second satellite saw:
+"""The clouds' advection (orbital_worlds.data.advect) against what a second satellite saw:
 NOAA-21's clouds moved to the times NOAA-20 saw the same clouds (44-56 min later or earlier).
 
 Six regions (tropics, northern mid-latitudes, the southern jet) of 2026-09-22 on a grid of
@@ -20,7 +20,7 @@ moved 9 h, the raw field folds 17-28 % outside the tropics, the smoothed one 0.4
 
 Data: GIBS VIIRS true colour of NOAA-20 and NOAA-21 (level 7, 2 x 1251 tiles, ~120 MB) and
 the day's GFS winds (`data.winds`: downloading them is ~6 MB, decoding needs `eccodes`), into
-validation/cache/advection unless `--data` names an orbital-earth data folder that has them.
+validation/cache/advection unless `--data` names an orbital-worlds data folder that has them.
 The two-line elements are CelesTrak's of 2026-11-17, those of the docs' run, written below:
 CelesTrak serves only the current ones, and propagated back months they move the passes'
 times and seams enough to change which tiles qualify. The cloud tops and thicknesses come
@@ -42,8 +42,8 @@ import cv2
 import numpy as np
 from _common import CACHE, report
 
-from orbital_earth.data import advect, celestrak, gibs, patch, seams
-from orbital_earth.data import winds as W
+from orbital_worlds.data import advect, celestrak, gibs, patch, seams
+from orbital_worlds.data import winds as W
 
 DAY = "2026-09-22"
 SIZE = 64  # px per 2.25-deg tile: 0.0352 deg, ~3.9 km
@@ -295,7 +295,7 @@ def main():
         "--data",
         type=Path,
         default=CACHE / "advection",
-        help="an orbital-earth data folder (gibs/, tle/, gfs/); default the cache",
+        help="an orbital-worlds data folder (gibs/, tle/, gfs/); default the cache",
     )
     a = p.parse_args()
     t0 = time.time()

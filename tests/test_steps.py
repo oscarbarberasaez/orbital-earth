@@ -2,9 +2,9 @@ import json
 
 import numpy as np
 
-from orbital_earth.frames import eci_to_ecef
-from orbital_earth.stage import StageFrame, circular_orbit
-from orbital_earth.steps import (
+from orbital_worlds.frames import eci_to_ecef
+from orbital_worlds.stage import StageFrame, circular_orbit
+from orbital_worlds.steps import (
     Step,
     demo_steps,
     matrix_to_quaternion,

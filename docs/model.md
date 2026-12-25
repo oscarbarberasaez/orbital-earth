@@ -1,6 +1,6 @@
 # The model
 
-orbital-earth traces one or more rays per pixel from the camera against the WGS84
+orbital-worlds traces one or more rays per pixel from the camera against the WGS84
 ellipsoid, on the GPU with PyTorch, or with one NVIDIA Warp kernel per frame (the optional warp
 backend of the README). The works cited below by author and year are in
 [`references.bib`](references.bib).
@@ -240,8 +240,8 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   clean* aerosol at 80 % relative humidity (Hess, Koepke & Schult 1998, Tables 3 and 4: water
   soluble 1500, sea salt accumulation 20 and coarse 3.2·10⁻³ cm⁻³, an external mixture, Sec. 3c and 5a;
   the Mie optics of OPAC 4.0's data files): its phase function tabulated per channel from 0° to
-  180° every 0.25° (`orbital_earth/aerosol_table.json`, made by
-  `orbital_earth/data/aerosol_table.py` from the OPAC archive, SHA-256 checked), averaged over
+  180° every 0.25° (`orbital_worlds/aerosol_table.json`, made by
+  `orbital_worlds/data/aerosol_table.py` from the OPAC archive, SHA-256 checked), averaged over
   each channel's band (R 590–650, G 510–570, B 440–490 nm) and normalised as the renderer reads
   it (linearly in the angle). Asymmetry g = 0.772 at 550 nm (Table 3: 0.772), single-scattering
   albedo 0.9975 (0.997), Ångström exponent 0.09 between the channels (0.08 between 0.5 and
@@ -312,7 +312,7 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
   2.90 and 0.295 × 10⁻²¹ cm² in R, G and B (vertical optical depths 0.0316, 0.0234, 0.00238):
   the 293 K cross sections of Serdyuchenko et al. 2014 (the University of Bremen's file, every
   0.01 nm) averaged over each channel's response weighted by the Sun's spectrum
-  (`orbital_earth/data/ozone.py`). The response is the camera's own, the row of the XYZ to
+  (`orbital_worlds/data/ozone.py`). The response is the camera's own, the row of the XYZ to
   linear sRGB matrix times the CIE 1931 functions, without its negative lobes, and the Sun the
   5772 K blackbody of `radiometry`; with the negative lobes the blue channel's cross section
   comes out negative (−0.13 × 10⁻²¹ cm²), as no absorber's is. Plain means over 580–680,
@@ -556,8 +556,8 @@ has no phase function: no forward peak, no glory or cloudbow, and a thin cloud t
 brighten at a low Sun. Each ray's cloud light is multiplied by K = I(τ̄, μ0, μ, φ)/(μ0 ρm(τ̄, μ0,
 μ)), so that a uniform slab sends what a radiative-transfer solution gives for it:
 
-- I = μ0 ρ from a table (`orbital_earth/cloud_table.npz`, built by
-  `orbital_earth.data.cloud_table`): liquid water droplets, Mie scattering by a gamma size
+- I = μ0 ρ from a table (`orbital_worlds/cloud_table.npz`, built by
+  `orbital_worlds.data.cloud_table`): liquid water droplets, Mie scattering by a gamma size
   distribution (effective radius 10 µm, effective variance 0.1, as in the IPRT case A5 of Emde et
   al. 2015; Hansen & Travis 1974, eq. 2.56; water index of Hale & Querry 1973, Table I, p. 557),
   three wavelengths per camera channel; a non-absorbing slab over a black surface solved with DISORT
@@ -1141,7 +1141,7 @@ else the version installed where the runs were made, else `pyproject.toml`'s low
 | Library | Used for | Reference | Version |
 |---|---|---|---|
 | PyTorch | the renderer (`backend="torch"`) | Paszke et al. 2019 (`paszke2019`); PyTorch's CITATION.cff now prefers Ansel et al. 2024 (`ansel2024`) | 2.9.1 (WSL2), 2.11.0 (Windows), CUDA 12.8 |
-| NVIDIA Warp | the fast renderer (`backend="warp"`, `orbital_earth.fast`) | Macklin 2022 (`macklin2022`) | 1.19.0 (WSL2), 1.20.1 (Windows) |
+| NVIDIA Warp | the fast renderer (`backend="warp"`, `orbital_worlds.fast`) | Macklin 2022 (`macklin2022`) | 1.19.0 (WSL2), 1.20.1 (Windows) |
 | NumPy | throughout | Harris et al. 2020 (`harris2020`) | 2.5.5 |
 | SciPy | the data (`data` extra) and some checks | Virtanen et al. 2020 (`virtanen2020`) | 1.18.1 |
 | OpenCV | image resampling and filters | Bradski 2000 (`bradski2000`) | 5.1.0.95 (opencv-python-headless) |
@@ -1150,5 +1150,5 @@ else the version installed where the runs were made, else `pyproject.toml`'s low
 | PyERFA / ERFA | the reference of `validation/frames_vs_erfa.py` | `vankerkwijk_pyerfa`, `tollerud_erfa` | pyerfa 2.0.1.5 (installed; not in the JSON) |
 | MuJoCo | the MuJoCo examples | Todorov et al. 2012 (`todorov2012`) | 4.0.1 (installed; not in the JSONs) |
 | Isaac Sim | the Isaac examples | NVIDIA (`nvidia_isaacsim`) | 6.1.0-rc.26 (installed; not in the JSONs) |
-| Isaac Lab | not used by orbital-earth (for an article that cites it beside Isaac Sim) | Mittal et al. 2025 (`mittal2025`) | — |
+| Isaac Lab | not used by orbital-worlds (for an article that cites it beside Isaac Sim) | Mittal et al. 2025 (`mittal2025`) | — |
 | miepython, PythonicDISORT | the clouds' reflectance table (`table` extra) | Prahl (`prahl2026`), Ho 2024 (`ho2024`) | 3.4.0, 2.0.3 |

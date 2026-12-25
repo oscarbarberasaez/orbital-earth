@@ -1,6 +1,6 @@
 """examples/blender_render_target.py's frame: the read-back of the box the alpha covers and
 --render-box, rendered on the CPU (Blender needed: on the PATH, at its Windows default, or
-ORBITAL_EARTH_BLENDER). The pipeline against the previous one (the whole frame divided by its
+ORBITAL_WORLDS_BLENDER). The pipeline against the previous one (the whole frame divided by its
 alpha) and the Earth's light updated in place were checked to the bit with the Earth server
 (the same frames, composed images and run.json over 15 steps and 5 maps, on the CPU); since the
 box goes to the server premultiplied, the frames and run.json still are, the composed images
@@ -17,11 +17,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from orbital_earth.stage import look_at_gl
+from orbital_worlds.stage import look_at_gl
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT = Path(r"C:\Program Files\Blender Foundation\Blender 5.3\blender.exe")
-BLENDER = (os.environ.get("ORBITAL_EARTH_BLENDER") or shutil.which("blender")
+BLENDER = (os.environ.get("ORBITAL_WORLDS_BLENDER") or shutil.which("blender")
            or (str(DEFAULT) if DEFAULT.exists() else None))  # fmt: skip
 pytestmark = pytest.mark.skipif(BLENDER is None, reason="needs Blender")
 
@@ -38,7 +38,7 @@ def blender(*args):
 
 
 def answers(log):
-    prefix = "ORBITAL_EARTH_REPLY "
+    prefix = "ORBITAL_WORLDS_REPLY "
     return [json.loads(line[len(prefix):]) for line in log.splitlines()
             if line.startswith(prefix)]  # fmt: skip
 

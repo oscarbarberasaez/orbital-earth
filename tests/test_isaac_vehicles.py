@@ -16,9 +16,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from orbital_earth.client import EngineSession
-from orbital_earth.stage import look_at_gl
-from orbital_earth.steps import REPLY, ObjectRoster, Step, crossing_steps, demo_steps
+from orbital_worlds.client import EngineSession
+from orbital_worlds.stage import look_at_gl
+from orbital_worlds.steps import REPLY, ObjectRoster, Step, crossing_steps, demo_steps
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples" / "isaac_render_target.py"

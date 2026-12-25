@@ -10,7 +10,7 @@ Earth work. A step without objects renders exactly as before.
 
 A step may carry `"objects"`, each `{"id", "frame", "position", "quaternion_wxyz"?, "asset"?,
 "active"?}` with `frame` one of `"stage"`, `"target"`, `"eci"`, `"ecef"` (the format and its
-checks: [`orbital_earth/steps.py`](../orbital_earth/steps.py), `Step.from_dict`,
+checks: [`orbital_worlds/steps.py`](../orbital_worlds/steps.py), `Step.from_dict`,
 `SceneObject`, `object_dict`). `ObjectRoster(first_step)` fixes the run's vehicles:
 
 - the **first step declares every object** of the run (one that comes later is declared there
@@ -57,7 +57,7 @@ Options (the defaults are unchanged):
 
 | option | effect |
 |---|---|
-| `--crossing N` | instead of the examples' trajectory, N vehicles crossing in front of a still camera (`orbital_earth.steps.crossing_steps` at `--utc`, `--lat`, `--lon`, over `--seconds` at `--fps`); not with `--steps`; N >= 1 |
+| `--crossing N` | instead of the examples' trajectory, N vehicles crossing in front of a still camera (`orbital_worlds.steps.crossing_steps` at `--utc`, `--lat`, `--lon`, over `--seconds` at `--fps`); not with `--steps`; N >= 1 |
 | `--ids` | also `<name>-ids.npy` (h x w, uint16): the label of the vehicle seen in each pixel, one more render (the segmentation); not with `--drop-raw` |
 
 What a step adds beyond the single-target run:
@@ -73,14 +73,14 @@ What a step adds beyond the single-target run:
   `ids` (ms) in its `timing`.
 
 ```
-python -m orbital_earth.steps --crossing 3 --seconds 4 --fps 10 > crossing.jsonl
+python -m orbital_worlds.steps --crossing 3 --seconds 4 --fps 10 > crossing.jsonl
 python examples/mujoco_render_target.py --output runs/crossing --steps crossing.jsonl --ids
 python examples/mujoco_render_target.py --output runs/crossing --crossing 3 --ids \
     --globe ~/earth/globe-2026-09-22 --server-python ~/venv/bin/python --compose
 ```
 
 How it is checked: [`tests/test_mujoco_objects.py`](../tests/test_mujoco_objects.py), the
-example run end to end with MuJoCo (set `ORBITAL_EARTH_MUJOCO_PYTHON` to a Python that has it;
+example run end to end with MuJoCo (set `ORBITAL_WORLDS_MUJOCO_PYTHON` to a Python that has it;
 `MUJOCO_GL=egl` or `osmesa` without a display).
 
 ## Limits

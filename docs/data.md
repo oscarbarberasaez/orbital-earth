@@ -1,6 +1,6 @@
 # Data
 
-The repository holds no data. The tools of `orbital_earth.data` download public inputs for a
+The repository holds no data. The tools of `orbital_worlds.data` download public inputs for a
 date of your choice and build products from them:
 
 - the **global product**: the whole Earth at ~2.6 km, the renderer's background everywhere;
@@ -24,7 +24,7 @@ date of your choice and build products from them:
 | OSI SAF sea-ice concentration OSI-401-d (daily, 10 km polar stereographic NetCDF, ~17 MB a day) | EUMETSAT OSI SAF (thredds.met.no) | sea ice under the clouds (passive microwaves) | CC BY 4.0; acknowledge "EUMETSAT OSI SAF", doi:10.15770/EUM_SAF_OSI_NRT_2004 (OSI SAF flags this SSMIS product's inputs as unstable and recommends the AMSR2 one, OSI-408-a) |
 | NOAA GFS analyses, 1°, u, v and geopotential height at 925–150 hPa and the wind 10 m above the ground, every 6 h around the date (byte ranges of the GRIB2 files, ~16 MB a day; no DOI: NCEI DSI 6174) | NOAA Open Data Dissemination on AWS (noaa-gfs-bdp-pds) | the wind that moves the clouds to a product's instant (`data.winds`, `data.advect`); the sea's roughness for the sun glint (wind10.npy) | NOAA open data; acknowledge "NOAA Global Forecast System"; decoding needs `eccodes` |
 | NASA GMAO GEOS-FP, 3-hourly means of the aerosol diagnostics (collection `tavg3_2d_aer_Nx`, 0.25° × 0.3125°): the total aerosol optical depth at 550 nm (`TOTEXTTAU`), its Ångström exponent 470–870 nm (`TOTANGSTR`) and the optical depths of sea salt, dust, sulphate, organic, black and brown carbon and nitrate (`SSEXTTAU`, `DUEXTTAU`, `SUEXTTAU`, `OCEXTTAU`, `BCEXTTAU`, `BREXTTAU`, `NIEXTTAU`; those of them the aggregate serves: since 2026-12-19 it no longer serves `BREXTTAU`, and the share is taken without it), the mean nearest the product's instant (eight or nine fields: ~27 MB fetched, 6 MB kept) | NASA NCCS OPeNDAP (`opendap.nccs.nasa.gov/dods/GEOS-5/fp/0.25_deg/assim/tavg3_2d_aer_Nx`, no account; one aggregate, from 2017-12-01 on 2026-12-19) | the air's aerosol of the day: each ray's profile scaled by the optical depth where it goes and its phase mixed by the share of continental species (`data.aerosol`, aerosol.npy) | NASA open data; keep the attribution "NASA GMAO, GEOS-FP" |
-| OPAC 4.0, the optical properties of aerosol components (Hess et al. 1998; Zenodo doi:10.5281/zenodo.7275005, `opac_40b.zip`, 1 MB) | Zenodo | the aerosol's Mie phase function, single-scattering albedo and Ångström exponent (the maritime clean and continental average types; `data/aerosol_table.py` builds `orbital_earth/aerosol_table.json`, which ships with the package) | public domain (the Zenodo record's licence: "other-pd"); cite Hess, Koepke and Schult 1998, BAMS 79, 831–844 |
+| OPAC 4.0, the optical properties of aerosol components (Hess et al. 1998; Zenodo doi:10.5281/zenodo.7275005, `opac_40b.zip`, 1 MB) | Zenodo | the aerosol's Mie phase function, single-scattering albedo and Ångström exponent (the maritime clean and continental average types; `data/aerosol_table.py` builds `orbital_worlds/aerosol_table.json`, which ships with the package) | public domain (the Zenodo record's licence: "other-pd"); cite Hess, Koepke and Schult 1998, BAMS 79, 831–844 |
 | MODIS MCD43A4 v6.1 Nadir BRDF-Adjusted Reflectance (daily, 16-day window centred on the date; bands 1, 4, 3 and their mandatory quality; doi:10.5067/MODIS/MCD43A4.061), read at an overview of its cloud-optimised GeoTIFFs: 600 px a sinusoidal tile (1.85 km, ~0.19 GB a day for the globe) or 1200 (926 m) | Microsoft Planetary Computer, collection `modis-43A4-061` (an anonymous SAS token, no account) | the land's albedo (`data.nbar`) and, in the renderer, the anchor of its BRDF | NASA open data; acknowledge NASA LP DAAC (Schaaf and Wang, MCD43A4 v061) |
 | VIIRS Black Marble 2016 (annual night lights, level 5, ~100 MB; Román et al. 2018) | NASA EOSDIS GIBS / NASA Black Marble | city lights of the night side (lights.png, on the layer's own 20480 × 10240 grid) | NASA open data; acknowledge NASA Black Marble |
 | VIIRS S-NPP Day/Night Band at-sensor radiance (one moonless night, level 5, ~6 MB; VNP46A1_NRT, doi:10.5067/VIIRS/VNP46A1_NRT.002) | NASA EOSDIS GIBS | calibration of the Black Marble's visualisation in nW cm⁻² sr⁻¹ (`data.lights.calibrate`) | NASA open data, as above |
@@ -52,9 +52,9 @@ The `download` command prints the number of tiles and an estimate of the size, t
 before it starts. A whole day of one VIIRS satellite is ~460 MB. A month of days for the
 clear composite is ~14 GB.
 
-    orbital-earth download --data D:/earth --date 2026-09-22
-    orbital-earth clear    --data D:/earth --date 2026-09-22
-    orbital-earth terrain  --data D:/earth
+    orbital-worlds download --data D:/earth --date 2026-09-22
+    orbital-worlds clear    --data D:/earth --date 2026-09-22
+    orbital-worlds terrain  --data D:/earth
 
 `--what` selects the inputs
 (`viirs,bluemarble,water-mask,cloudprops,sea-ice,sea-ice-conc,night-lights,clear-days,etopo,tle,winds,aerosol,nbar`),
@@ -96,9 +96,9 @@ NASA GIBS serves its mosaics live and CelesTrak only the current elements, so th
 `download` on another day may fetch other bytes. A build is pinned by SHA-256 manifests (the
 format of `sha256sum`; `sha256sum -c SHA256SUMS` checks one too):
 
-    orbital-earth checksums write  D:/earth                      # every input under --data
-    orbital-earth checksums write  D:/earth/globe-2026-09-22     # a product
-    orbital-earth checksums verify D:/earth/globe-2026-09-22     # missing / changed / extra files
+    orbital-worlds checksums write  D:/earth                      # every input under --data
+    orbital-worlds checksums write  D:/earth/globe-2026-09-22     # a product
+    orbital-worlds checksums verify D:/earth/globe-2026-09-22     # missing / changed / extra files
 
 The data of 2026-09-22 behind the figures of the docs:
 
@@ -108,28 +108,28 @@ The data of 2026-09-22 behind the figures of the docs:
 | global product (`globe --at 2026-09-22T22:20:00Z`, with aerosol.npy, the NBAR land, the water and ice fractions and the night lights on the Black Marble's grid; built 2026-12-21) | 11 | 320 MB | `SHA256SUMS` in the folder (its sha256 `76665d7fabf224cf9d139c669dd566c42eb8b9a34f9e6a97874496d66b37ecff`) |
 | global product at the ISS photographs' time (`globe --at 2026-09-22T11:17:00Z`; built 2026-12-20) | 11 | 318 MB | `SHA256SUMS` in the folder (its sha256 `aa12ba3d3f13a62754464041be49812a59e6df9e8d9803373949c50105e87698`) |
 | tiled product (from the global product of 22:20, with the water fractions and an optional cirrus halo, τ0 0.06 and 25 km, that renders ignore by default; built 2026-12-21) | 3 203 | 17.6 GB | `SHA256SUMS` in the folder (its sha256 `b7ab74fc8b8604fcc1da5cd3b23133a0780348f3034dfcc1a223dec679d1ce6c`) |
-| [release v2.0.0](https://github.com/oscarbarberasaez/orbital-earth/releases/tag/v2.0.0) `globe-2026-09-22.zip` (the global product of 22:20, built by this version) | 1 | 302 MB | sha256 `0a58b180059365767bed0441557f5aa21f4e2811311d976b113424755ca48335` |
-| [release v2.0.0](https://github.com/oscarbarberasaez/orbital-earth/releases/tag/v2.0.0) `globe-2026-09-22T1117.zip` (the global product of 11:17, for `validation/iss_exposure.py`) | 1 | 299 MB | sha256 `54e571625f37f4eea494e0919649e28a77bcb50e86096b052891a939ce2bc0fc` |
-| [release v1.0.0](https://github.com/oscarbarberasaez/orbital-earth/releases/tag/v1.0.0) `globe-2026-09-22.zip` | 1 | 282 MB | sha256 `fef87a456a0041fbe6442e6184124d09b04d6626b9d077c41acc34f663a44b2a` |
+| [release v2.0.0](https://github.com/oscarbarberasaez/orbital-worlds/releases/tag/v2.0.0) `globe-2026-09-22.zip` (the global product of 22:20, built by this version) | 1 | 302 MB | sha256 `0a58b180059365767bed0441557f5aa21f4e2811311d976b113424755ca48335` |
+| [release v2.0.0](https://github.com/oscarbarberasaez/orbital-worlds/releases/tag/v2.0.0) `globe-2026-09-22T1117.zip` (the global product of 11:17, for `validation/iss_exposure.py`) | 1 | 299 MB | sha256 `54e571625f37f4eea494e0919649e28a77bcb50e86096b052891a939ce2bc0fc` |
+| [release v1.0.0](https://github.com/oscarbarberasaez/orbital-worlds/releases/tag/v1.0.0) `globe-2026-09-22.zip` | 1 | 282 MB | sha256 `fef87a456a0041fbe6442e6184124d09b04d6626b9d077c41acc34f663a44b2a` |
 
 The release's archives hold the two global products above with an `ATTRIBUTION.txt` and with
 the builder's folders in `globe.json` written as `<data>`, so their manifests differ from the
 folders' (sha256 `eb21fa534bf42253a5144da8de6bf4a57a2d9304f8a8259e10a7ccdc17cea50a` for 22:20
 and `44e48988f48178cbb71de3351657d4fa190c5404136782463f2426190d9bf552` for 11:17). The tiled
-product is not published: build it with `orbital-earth tiles` (below).
+product is not published: build it with `orbital-worlds tiles` (below).
 
 The release v2.0.0's global product is the one to start from. The release v1.0.0's still
 renders with this version, but it has no water fractions, no NBAR land and no aerosol of the
 day: the renderer takes their fallbacks (water told by its colour, the land Lambertian with
 GIBS's colour, the aerosol profile's 0.127 everywhere). Its `globe.json` shows that version
-1.0.0's `orbital-earth globe` built it from the same input folders.
+1.0.0's `orbital-worlds globe` built it from the same input folders.
 
 ## Building the products
 
-    orbital-earth globe --data D:/earth --date 2026-09-22 --at 2026-09-22T22:20:00Z --output D:/earth/globe-2026-09-22
-    orbital-earth tiles --data D:/earth --date 2026-09-22 --at 2026-09-22T22:20:00Z --globe D:/earth/globe-2026-09-22 --workers 6 --output D:/earth/tiles-2026-09-22
-    orbital-earth patch --data D:/earth --date 2026-09-22 --box 9 36 -175.5 -144 --output D:/earth/patch-hawaii
-    orbital-earth scene-patch --data D:/earth --date 2026-09-22 --views views.json --output D:/earth/patch-scene
+    orbital-worlds globe --data D:/earth --date 2026-09-22 --at 2026-09-22T22:20:00Z --output D:/earth/globe-2026-09-22
+    orbital-worlds tiles --data D:/earth --date 2026-09-22 --at 2026-09-22T22:20:00Z --globe D:/earth/globe-2026-09-22 --workers 6 --output D:/earth/tiles-2026-09-22
+    orbital-worlds patch --data D:/earth --date 2026-09-22 --box 9 36 -175.5 -144 --output D:/earth/patch-hawaii
+    orbital-worlds scene-patch --data D:/earth --date 2026-09-22 --views views.json --output D:/earth/patch-scene
 
 | Product | Size on disk | Build (CPU) | Peak RAM |
 |---|---|---|---|
@@ -230,28 +230,28 @@ Optionally, the builders also:
   on the night side instead of a straight line that moonlit clouds showed;
 - add the relief and the cloud-retrieval maps.
 
-The docstring of `orbital_earth/data/patch.py` gives the details.
+The docstring of `orbital_worlds/data/patch.py` gives the details.
 
 ### Changing the builders' settings
 
 The builders' settings named above (`veil_thin_tau`, `lake_excess_chroma`, `lake_clear`,
 `inland_water`, `land_cloud_test`, `land_haze_max`, `snow_elevation_m`, `snow_clear_km`,
 `shallow_depth_m`, `shallow_chroma`, `shallow_depth`, `veil_halo_tau`, ...) are the keys of
-`orbital_earth.data.patch.DEFAULTS`, with their defaults and a comment each. The command line
+`orbital_worlds.data.patch.DEFAULTS`, with their defaults and a comment each. The command line
 has no option for them. From Python, `build_globe`, `build_patch` and `build_scene_patch` take
 them as keyword arguments (an unknown key raises a `TypeError`), and the product records the
 settings it was built with (`settings` in globe.json or patch.json):
 
 ```python
-from orbital_earth.data.globe import build_globe
-from orbital_earth.data.layout import Inputs
+from orbital_worlds.data.globe import build_globe
+from orbital_worlds.data.layout import Inputs
 
 inputs = Inputs("D:/earth", "2026-09-22")  # the --data folder and --date
 build_globe(inputs, "D:/earth/globe-thin-veil", at="2026-09-22T22:20:00Z", veil_thin_tau=0.27)
 ```
 
-`build_tiles` (`orbital-earth tiles`) takes none: its blocks are built with `DEFAULTS` and with
+`build_tiles` (`orbital-worlds tiles`) takes none: its blocks are built with `DEFAULTS` and with
 the fits of the global product it is given, and its index.json does not record the settings.
 To build a tiled product with other settings, change them in `DEFAULTS`
-(`orbital_earth/data/patch.py`) before building it, and build its global product with the same
+(`orbital_worlds/data/patch.py`) before building it, and build its global product with the same
 ones.

@@ -10,8 +10,8 @@ import numpy as np
 import pytest
 import torch
 
-from orbital_earth import Camera, CameraModel
-from orbital_earth.frames import as_utc
+from orbital_worlds import Camera, CameraModel
+from orbital_worlds.frames import as_utc
 from test_cameras import _beside
 from test_reuse import HAS_WARP, WARP_DEVICES, WHEN, H, W, _bands, _cameras, _renderer
 
@@ -21,7 +21,7 @@ pytestmark = pytest.mark.skipif(not HAS_WARP, reason="needs warp-lang")
 @pytest.fixture
 def rays(monkeypatch):
     """The renders of the warp backend, one by one: the rays' share of the image."""
-    from orbital_earth.fast.renderer import FastRenderer
+    from orbital_worlds.fast.renderer import FastRenderer
 
     made, render = [], FastRenderer.render
 
@@ -121,8 +121,8 @@ def test_the_reuses_cameras_turned_to_each_other(device, rays):
 def test_the_few_pixels_that_lack_are_drawn_by_their_list(device, monkeypatch):
     """Not as a frame with the others hidden, whose adaptive supersampling looks at all of it (17
     ms for 1 % of a 1080p image): the pixels of the frame without it, to the bit."""
-    from orbital_earth.fast.renderer import FastRenderer
-    from orbital_earth.fast.turn import Turns
+    from orbital_worlds.fast.renderer import FastRenderer
+    from orbital_worlds.fast.turn import Turns
 
     c = _cameras(n=1)[0]
     whole = _renderer(device=device)
@@ -294,7 +294,7 @@ def test_the_samples_are_kept_when_the_cameras_change_places(device):
 def test_the_parallax_near_the_limb_and_over_it():
     """The sky over the air does not move with the camera; and the clouds at the limb, whose rays
     enter their shell hundreds of km before, bound how far apart the cameras may be."""
-    from orbital_earth.fast import turn
+    from orbital_worlds.fast import turn
 
     o = np.array([turn.EARTH_RADIUS + 420e3, 0.0, 0.0])
     c = float(o @ o) - turn.EARTH_RADIUS**2

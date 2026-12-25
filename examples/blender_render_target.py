@@ -1,27 +1,27 @@
 """Render a satellite in Blender (Cycles), step by step, from the states a simulation sends (its
-own dynamics, manoeuvres and control), for orbital-earth to compose the Earth behind it.
+own dynamics, manoeuvres and control), for orbital-worlds to compose the Earth behind it.
 
-Each step (orbital_earth.steps: the instant, the target's position, velocity and attitude, the
+Each step (orbital_worlds.steps: the instant, the target's position, velocity and attitude, the
 servicer's camera) is rendered in the target's LVLH frame of that step (the stage: X along the
 velocity, Z the zenith, the target at its origin): a manoeuvre of the target moves the stage
 with it, a manoeuvre of the servicer moves the camera. --steps steps.jsonl reads them from a
 file, --steps - from the standard input as the simulation writes them, and every rendered step
-is answered on the standard output (a line `ORBITAL_EARTH_REPLY {...}`: the paths of its frame
+is answered on the standard output (a line `ORBITAL_WORLDS_REPLY {...}`: the paths of its frame
 and composed image), so a simulation can run Blender as a subprocess in its loop
-(orbital_earth.client.EngineSession). Without --steps, the examples' trajectory
-(orbital_earth.steps.demo_steps) stands in for a simulation.
+(orbital_worlds.client.EngineSession). Without --steps, the examples' trajectory
+(orbital_worlds.steps.demo_steps) stands in for a simulation.
 
 Light, from the step's state: a sun lamp along the ephemeris, dimmed and reddened in the
-Earth's penumbra and off in its umbra (orbital_earth.eclipse.sunlight_approx), and the Earth's
+Earth's penumbra and off in its umbra (orbital_worlds.eclipse.sunlight_approx), and the Earth's
 own light as Blender's world: a map of the light arriving at the target from the Earth, made
-in the loop for the step's state by `orbital-earth serve` (--globe; through WSL on Windows:
-orbital_earth.client.EarthServer), one every --environment-every seconds of the steps' time
+in the loop for the step's state by `orbital-worlds serve` (--globe; through WSL on Windows:
+orbital_worlds.client.EarthServer), one every --environment-every seconds of the steps' time
 (0: every step); the earthshine on the faces turned to the Earth, and the Earth in the
 reflections of the metal. With --compose the server also renders the Earth behind every frame
 (the camera look, an automatic exposure following the sequence). The film is transparent: for
 each step the linear radiance and alpha go to the run folder, with the cameras and the light's
 radiometric calibration (a white Lambertian panel square to the Sun, rendered alone: the units
-orbital-earth renders the Earth in).
+orbital-worlds renders the Earth in).
 
 The satellite is a procedural one (a bus wrapped in gold foil, two solar wings, a high-gain
 antenna) or your own asset: --asset model.glb|gltf|obj|fbx|stl|usd|usdc|usdz|abc|blend, in
@@ -30,10 +30,10 @@ by --asset-rotation (the asset's axes into the target's body axes of the steps).
 appended: its objects that render (not its cameras and lights) with their materials and packed
 textures as they are in the file.
 
-More vehicles (a formation, a crossing): the steps' "objects" (orbital_earth.steps;
+More vehicles (a formation, a crossing): the steps' "objects" (orbital_worlds.steps;
 docs/blender-multisatellite.md), all in this one scene, so that the renderer decides which hides
 which and casts their shadows on one another: still one frame and one composition a step. The
-steps' first declares them (orbital_earth.steps.ObjectRoster); each is posed at every step and
+steps' first declares them (orbital_worlds.steps.ObjectRoster); each is posed at every step and
 is out of the render where it is inactive (not seen, no shadow, in no reflection). An object's
 "asset": null (the target's model), "builtin" (the procedural satellite) or a model file as
 --asset (relative to the working folder; --asset-scale and --asset-rotation apply to it too).
@@ -121,10 +121,10 @@ except ImportError:
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from orbital_earth.client import EarthLightLoop, EarthServer  # noqa: E402
-from orbital_earth.frames import as_utc, intrinsics  # noqa: E402
-from orbital_earth.stage import RunWriter, look_at_gl  # noqa: E402
-from orbital_earth.steps import ObjectRoster, Step, demo_steps, read_steps, reply  # noqa: E402
+from orbital_worlds.client import EarthLightLoop, EarthServer  # noqa: E402
+from orbital_worlds.frames import as_utc, intrinsics  # noqa: E402
+from orbital_worlds.stage import RunWriter, look_at_gl  # noqa: E402
+from orbital_worlds.steps import ObjectRoster, Step, demo_steps, read_steps, reply  # noqa: E402
 
 parser = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -166,13 +166,13 @@ parser.add_argument("--render-scale", type=float, choices=(1.0, 0.5, 0.25), defa
                     "(bicubic, the alpha with it): faster, softer (see above)")
 parser.add_argument("--sun-strength", type=float, default=math.pi,
                     help="the sun lamp's irradiance in Blender's units (pi: a white panel ~1)")
-parser.add_argument("--globe", help="orbital-earth's global product, as the server sees it: "
+parser.add_argument("--globe", help="orbital-worlds's global product, as the server sees it: "
                     "the Earth's light made in the loop (without it, no earthshine)")
 parser.add_argument("--tiles", help="a tiled product, as the server sees it (for --compose)")
 parser.add_argument("--sky-earth", help="with the Moon's product as --globe: the Earth's, for its "
                     "disc in the sky")
 parser.add_argument("--server-python", default="python3",
-                    help="the Python that runs `orbital-earth serve` (Windows path runs natively "
+                    help="the Python that runs `orbital-worlds serve` (Windows path runs natively "
                     "with SharedMemory; POSIX path runs through WSL on Windows)")
 parser.add_argument("--server-vram", type=float, default=8.0,
                     help="the GPU memory the server may take (GB): the rest stays the engine's "
@@ -197,7 +197,7 @@ parser.add_argument("--server-reuse", choices=("none", "world"), default="none",
                     "for two pixels on a lattice anchored to the ground, each frame's own rays "
                     "at the Earth's edge and on the ground just uncovered, and each frame its own "
                     "rays where the view jumps or the Earth fills little of it "
-                    "(orbital_earth.fast.reuse; docs/assets.md, Reuse)")
+                    "(orbital_worlds.fast.reuse; docs/assets.md, Reuse)")
 parser.add_argument("--server-reanchor", choices=("spread", "whole"), default=None,
                     help="how the samples of --server-reuse world start afresh after a cut: "
                     "whole, in one frame of the full render (--preset production's: one ring "
@@ -224,11 +224,11 @@ parser.add_argument("--compose-supersample-where", choices=("all", "grazing"), d
                     help="where --compose-supersample's rays go: every pixel (all), or only "
                     "where the Earth is seen grazing, near the limb (grazing: one ray elsewhere; "
                     "1080p: 3 x faster with no limb in view, 1.5 x with it; see "
-                    "orbital_earth.server)")
+                    "orbital_worlds.server)")
 parser.add_argument("--compose-exposure", type=json.loads, default=None,
                     help="JSON added to every compose request to tune the automatic exposure, "
                     "e.g. '{\"metering\": {\"open_ev\": 0.5}}' or '{\"exposure\": \"frame\"}' "
-                    "(the exposure before the live sequence metering; see orbital_earth.server)")
+                    "(the exposure before the live sequence metering; see orbital_worlds.server)")
 parser.add_argument("--compose-png", action="store_true",
                     help="the composed PNG written before the step is answered (its encoding, "
                     "~35 ms at 1080p, then on every step's time); by default the server writes "
@@ -330,7 +330,7 @@ scene.cycles.denoising_use_gpu = not args.cpu
 if args.denoiser == "optix" and not optix and args.engine == "cycles":
     print("OptiX's denoiser needs an OptiX GPU: OpenImageDenoise instead", flush=True)
 scene.render.use_persistent_data = True  # BVH, kernels and the world kept between frames
-scene.render.film_transparent = True  # the Earth is orbital-earth's: alpha 0 behind the target
+scene.render.film_transparent = True  # the Earth is orbital-worlds's: alpha 0 behind the target
 scene.render.resolution_x, scene.render.resolution_y = args.width, args.height
 scene.render.resolution_percentage = 100
 scene.view_settings.view_transform = "Standard"  # (EXR output stays scene-linear)
@@ -1419,7 +1419,7 @@ if args.globe:
     set_map(first_map)
     mapping = world.node_tree.nodes.new("ShaderNodeMapping")
     coords = world.node_tree.nodes.new("ShaderNodeTexCoord")
-    # orbital-earth's latlong layout is Blender's own (its centre along +X, a quarter of the
+    # orbital-worlds's latlong layout is Blender's own (its centre along +X, a quarter of the
     # width along +Y): no turn (Isaac's dome needs half a turn); --check-earthshine verifies it
     mapping.inputs["Rotation"].default_value = (0.0, 0.0, 0.0)
     scale = world.node_tree.nodes.new("ShaderNodeMixRGB")
@@ -1436,9 +1436,9 @@ if args.globe:
 
     if args.check_earthshine:
         # the map's prediction: a Lambertian panel facing n gives rho / pi x the integral of
-        # L(d) max(0, n.d) dOmega; the map read here in its own layout (orbital_earth.frames.
+        # L(d) max(0, n.d) dOmega; the map read here in its own layout (orbital_worlds.frames.
         # latlong_directions: centre +X, a quarter of the width +Y), in the stage's axes
-        from orbital_earth.frames import latlong_directions
+        from orbital_worlds.frames import latlong_directions
 
         image = bpy.data.images.load(str(first_map))
         w, h = image.size

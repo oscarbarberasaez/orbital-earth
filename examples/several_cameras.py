@@ -39,9 +39,9 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from orbital_earth.client import EarthServer  # noqa: E402
-from orbital_earth.frames import as_utc, intrinsics  # noqa: E402
-from orbital_earth.stage import StageFrame, circular_orbit, look_at_gl  # noqa: E402
+from orbital_worlds.client import EarthServer  # noqa: E402
+from orbital_worlds.frames import as_utc, intrinsics  # noqa: E402
+from orbital_worlds.stage import StageFrame, circular_orbit, look_at_gl  # noqa: E402
 
 WAYS = ("together", "in-turn", "one-name")
 
@@ -159,7 +159,7 @@ def main():
     parser.add_argument("--globe", required=True, help="the global product, as the server sees it")
     parser.add_argument("--tiles", help="a tiled product, as the server sees it")
     parser.add_argument("--server-python", default="python3",
-                        help="the Python that runs `orbital-earth serve` (a POSIX path: through "
+                        help="the Python that runs `orbital-worlds serve` (a POSIX path: through "
                         "WSL on Windows)")
     parser.add_argument("--server-vram", type=float, default=13.0, help="(GB)")
     parser.add_argument("--server-tiled-px", type=int, default=7168)

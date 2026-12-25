@@ -119,7 +119,7 @@ def luma(u8_or_float):
 def ground_hit(camera, when, device):
     """Pixels (H, W) whose ray meets the WGS84 ellipsoid, on `device` (as
     examples/render_orbit.py's ground mask): the clips' exposure is metered on them."""
-    from orbital_earth.frames import as_utc
+    from orbital_worlds.frames import as_utc
 
     a, polar = 6378137.0, 6356752.314245
     position, rotation = camera.in_ecef(as_utc(when))

@@ -44,7 +44,7 @@ and judged like a candidate (the thresholds must pass them):
 
     python validation/realtime_quality.py --generate <set> [--seeds 2] [--items ...]
 
-(--globe and --tiles default to $ORBITAL_EARTH_GLOBE and $ORBITAL_EARTH_TILES, else the
+(--globe and --tiles default to $ORBITAL_WORLDS_GLOBE and $ORBITAL_WORLDS_TILES, else the
 products named in the manifest.)
 """
 
@@ -62,7 +62,7 @@ from _common import report
 from realtime import metrics, refs, scenes
 from realtime.protocol import REFERENCE_CHUNK, REFERENCE_RENDERER, Candidates, render_item
 
-from orbital_earth import look
+from orbital_worlds import look
 
 THRESHOLDS = Path(__file__).resolve().parent / "realtime" / "thresholds.json"
 REALTIME = {"backend": "warp", "quality": "realtime"}
@@ -247,7 +247,7 @@ def generate(root, globe, tiles, patterns, seeds, thresholds, extra):
     seed = cands.current.renderer.globe.jitter_seed
     shading = cands.current.renderer.atmosphere.cloud_shading
     cands = None
-    head = {"format": "orbital-earth quality references, version 1",
+    head = {"format": "orbital-worlds quality references, version 1",
             "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
             "device": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",
             "products": {"globe": str(globe), "tiles": str(tiles)},
@@ -286,8 +286,8 @@ def main():
     p.add_argument("--generate", type=Path, help="make a reference set in this folder first")
     p.add_argument("--seeds", type=int, default=2,
                    help="with --generate: the reference's seed and N - 1 more (default 2)")
-    p.add_argument("--globe", default=os.environ.get("ORBITAL_EARTH_GLOBE"))
-    p.add_argument("--tiles", default=os.environ.get("ORBITAL_EARTH_TILES"))
+    p.add_argument("--globe", default=os.environ.get("ORBITAL_WORLDS_GLOBE"))
+    p.add_argument("--tiles", default=os.environ.get("ORBITAL_WORLDS_TILES"))
     p.add_argument("--items", help="comma-separated glob patterns of item ids (default all)")
     p.add_argument("--renderer-kwargs", default="{}",
                    help="JSON: more EarthRenderer keywords for every renderer, e.g. "

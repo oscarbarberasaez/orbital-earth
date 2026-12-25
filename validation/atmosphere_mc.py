@@ -3,7 +3,7 @@ same atmosphere.
 
 The Monte Carlo (validation/_mc_shell.py; its results in tests/data/mc_toa.json, 24 M photons
 per view and channel; the aerosol's phase the package's table, OPAC maritime clean) sees the
-default `orbital_earth.Atmosphere` from 420 km: the Sun at 30°
+default `orbital_worlds.Atmosphere` from 420 km: the Sun at 30°
 and 60°, views at 0°, 40° and 65° in three relative azimuths (0°, 90°, 180°), a Lambertian
 ground of albedo 0, 0.05 and 0.15. The renderer's side is what it draws for the ground point:
 the march with its multiple-scattering table, plus the ground lit through the air.
@@ -42,8 +42,8 @@ import numpy as np
 import torch
 from _common import CACHE, HERE, report
 
-from orbital_earth import Atmosphere
-from orbital_earth._core import EARTH_RADIUS as R0
+from orbital_worlds import Atmosphere
+from orbital_worlds._core import EARTH_RADIUS as R0
 
 STORED = HERE.parent / "tests" / "data" / "mc_toa.json"
 ALBEDOS = (0.0, 0.05, 0.15)

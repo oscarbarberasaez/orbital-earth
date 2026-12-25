@@ -1,5 +1,5 @@
 """The reuse of the Earth's samples from frame to frame (EarthRenderer(reuse="world"),
-orbital_earth.fast.reuse) on a synthetic globe whose clouds are finer than a pixel (they flicker
+orbital_worlds.fast.reuse) on a synthetic globe whose clouds are finer than a pixel (they flicker
 in a render of few rays a pixel): its error and its flicker against a reference of 8 x 8 rays a
 pixel, by bands of the image (the ground, the limb, the Earth's edge, the space around it),
 against production's render (2 x 2 rays a pixel) on the same frames; the same frames from two
@@ -17,10 +17,10 @@ import numpy as np
 import pytest
 import torch
 
-from orbital_earth import Camera, CameraModel, EarthRenderer
-from orbital_earth.atmosphere import Atmosphere
-from orbital_earth.constants import EARTH_RADIUS
-from orbital_earth.globe import Globe, Texture
+from orbital_worlds import Camera, CameraModel, EarthRenderer
+from orbital_worlds.atmosphere import Atmosphere
+from orbital_worlds.constants import EARTH_RADIUS
+from orbital_worlds.globe import Globe, Texture
 
 WHEN = "2026-09-22T12:00:00Z"
 HAS_WARP = importlib.util.find_spec("warp") is not None
@@ -124,7 +124,7 @@ def _bands(cam):
     from the frame's border), the ground within 8 px of the border (where the view uncovers
     ground), the limb (mu < 0.28), the Earth's edge (5 px each side), the space within 40 px of
     the Earth."""
-    from orbital_earth.fast import reuse
+    from orbital_worlds.fast import reuse
 
     c = reuse.camera_of(cam, 1.0)
     gx, gy = np.meshgrid(np.arange(W) + 0.5, np.arange(H) + 0.5)
@@ -230,7 +230,7 @@ def test_the_surface_guard_is_productions_render_to_the_bit(reanchor, device):
     production's render, to the bit, every frame."""
     cams = [_limb_view(1.32, 30.0 + 0.012 * i) for i in range(6)]
     r = _renderer("world", reanchor, device=device)
-    from orbital_earth.fast import reuse
+    from orbital_worlds.fast import reuse
 
     assert reuse.surface(reuse.camera_of(cams[0], r.stretch), W, H) < reuse.SURFACE_MIN
     got = _sequence(r, cams)
@@ -245,7 +245,7 @@ def test_the_surface_guard_holds_until_the_ground_passes_its_hysteresis(reanchor
     """The guard's view (far above, looking toward the limb) pitched up and down: ground
     over 2.5 % of the image (no guard), under 2 % (the guard), between the two after it (the
     guard still: the hysteresis), over 2.5 % again (the guard left)."""
-    from orbital_earth.fast import reuse
+    from orbital_worlds.fast import reuse
 
     r = _renderer("world", reanchor, device=device)
     cams = [_limb_view(pitch) for pitch in (1.0, 1.32, 1.285, 1.0)]
@@ -266,7 +266,7 @@ def test_a_jump_is_productions_render_and_leaves_no_step(reanchor, device):
     bit at the cut ("whole") or until the new lattice is whole ("spread": 15 frames, the 16th
     the new lattice's); from the cut on, no frame's error on the ground over production's on the
     same frame (no step up past production's own level)."""
-    from orbital_earth.fast import reuse
+    from orbital_worlds.fast import reuse
 
     jump = 34
     cams = _cameras(jump_at=jump)
@@ -298,7 +298,7 @@ def test_the_lattice_drifted_from_the_pixels_stays_under_production(reanchor, mo
     the ground's error and flicker over the last 30 frames under production's; with the tent in
     the anchor's pixels and no anchor for the deformation (the drift unchecked) the error there
     is over production's. """
-    from orbital_earth.fast import reuse
+    from orbital_worlds.fast import reuse
 
     n, last = 100, 30
     cams = _cameras(n=n)
@@ -367,7 +367,7 @@ def test_a_change_of_light_is_productions_render_then_a_new_anchor(reanchor, cha
     ground over production's on the same frame (no trail of the old light)."""
     from datetime import timedelta
 
-    from orbital_earth.frames import as_utc
+    from orbital_worlds.frames import as_utc
 
     at = 34
     cams = _cameras()
@@ -401,7 +401,7 @@ def test_the_frames_geometric_checks_are_their_definitions():
     incidence from the discriminant, the singular values in closed form) against the same
     quantities computed a step at a time, over pairs of cameras near and far, the limb and space in
     view of some."""
-    from orbital_earth.fast import reuse
+    from orbital_worlds.fast import reuse
 
     w, h = 1920, 1080
 
@@ -465,8 +465,8 @@ def test_the_light_cut_follows_the_sun_and_the_night_side():
     SUN_SPAN_DEG / CLASSES (the hour), or the night side's emissions switched."""
     from datetime import timedelta
 
-    from orbital_earth.fast import reuse
-    from orbital_earth.frames import as_utc
+    from orbital_worlds.fast import reuse
+    from orbital_worlds.frames import as_utc
 
     r = object.__new__(reuse.WorldReuse)
     r.sun = r.night = None
@@ -492,7 +492,7 @@ def test_two_cameras_alternated_are_productions_render_and_build_nothing(reancho
     renderer): from the second frame on, production's render to the bit, and from the third
     no lattice class rendered (a cut after a cut: production's render alone, no new lattice
     begun for a view the next frame leaves)."""
-    from orbital_earth.fast import reuse
+    from orbital_worlds.fast import reuse
 
     a, b = _cameras(n=12), _cameras(n=12, jump_at=0)
     cams = [a[i] if i % 2 == 0 else b[i] for i in range(12)]
@@ -524,7 +524,7 @@ def test_another_image_size_or_zoom_every_frame_is_productions_render(reanchor, 
     alternated on the course; a zoom of 0.05 % a frame): a cut after a cut, as two cameras
     alternated, from the second frame on production's render to the bit, and from the third no
     lattice class rendered (not the whole lattice anew each frame)."""
-    from orbital_earth.fast import reuse
+    from orbital_worlds.fast import reuse
 
     if change == "size":
         small = [Camera.over(0.0, 30.0 + TRANSLATE * i, 420e3, 3.0, 44.0 + LOOK * i, 160, 90,
@@ -571,7 +571,7 @@ def test_one_change_of_image_size_is_a_cut(reanchor, device):
 
 def _measured(device, cams, monkeypatch, reanchor="whole", **patches):
     """The reuse's frames of `cams`, the Ring's methods `patches` replaced."""
-    from orbital_earth.fast import reuse
+    from orbital_worlds.fast import reuse
 
     with monkeypatch.context() as m:
         for name, f in patches.items():
@@ -635,7 +635,7 @@ def test_a_new_anchor_costs_no_frame_more_than_its_own_class(monkeypatch, device
     """The smooth course over 100 frames ("whole"): the lattice anchored again on the way, every
     frame but the first renders one class of half the image's width, and the new anchor's first
     frames show no step (each one's change from the frame before as the others')."""
-    from orbital_earth.fast import reuse
+    from orbital_worlds.fast import reuse
 
     count, at, frames = {}, [], []
     sample, move = reuse._View.sample, reuse.Ring.move_anchor
@@ -903,7 +903,7 @@ def test_the_reuse_refuses_the_exact_jitter(device):
 def test_the_server_leaves_the_rays_to_the_reuse():
     """A request's supersampling "grazing" is the server's own placing of rays; under the reuse
     the reuse places them, and the server renders as for "all" (the reuse's frame)."""
-    from orbital_earth.server import Session
+    from orbital_worlds.server import Session
 
     class Renderer:
         _fast, reuse = object(), None
@@ -922,7 +922,7 @@ def test_a_camera_given_in_eci_has_the_frames_of_the_same_camera_in_ecef(device)
     frames of the sequence's cameras given in ECI are those of the same cameras in ECEF."""
     import dataclasses
 
-    from orbital_earth.frames import eci_to_ecef
+    from orbital_worlds.frames import eci_to_ecef
 
     m = np.asarray(eci_to_ecef(WHEN), float)
     cams = _cameras(n=20)
@@ -938,7 +938,7 @@ def test_a_camera_given_in_eci_has_the_frames_of_the_same_camera_in_ecef(device)
 @pytest.mark.skipif(not HAS_WARP, reason="needs warp-lang")
 @pytest.mark.parametrize("r", [2, 4, 12, 40])  # (a pass an axis; two for 25 = 5^2 and 81 = 9^2)
 def test_a_mask_grows_by_its_square(r):
-    from orbital_earth.fast.reuse import _dilate
+    from orbital_worlds.fast.reuse import _dilate
 
     g = torch.Generator().manual_seed(r)
     mask = torch.rand((120, 170), generator=g) > 0.999
@@ -954,7 +954,7 @@ def test_a_view_of_ground_alone_is_told_by_its_corners():
     """all_ground (it spares the edge's search) against the incidence of every pixel's ray, over
     views from straight down to the limb: never said of an image with a pixel in the limb's band
     or in space, and said of most of those without."""
-    from orbital_earth.fast import reuse
+    from orbital_worlds.fast import reuse
 
     w, h = 96, 54
     gx, gy = np.meshgrid(np.arange(w) + 0.5, np.arange(h) + 0.5)
@@ -982,7 +982,7 @@ def test_a_view_of_ground_alone_is_told_by_its_corners():
 
 @pytest.mark.parametrize("device", WARP_DEVICES)
 def test_the_edge_not_looked_for_is_the_same_image_to_the_bit(monkeypatch, device):
-    from orbital_earth.fast import reuse
+    from orbital_worlds.fast import reuse
 
     cams = [Camera.over(0.0, 30.0 + 0.009 * i, 420e3, 0.5, 31.0 + 0.01 * i, W, H, 30.0)
             for i in range(6)]  # fmt: skip
@@ -1011,7 +1011,7 @@ def test_the_kept_launches_are_warps_own(device):
 
     import warp as wp
 
-    from orbital_earth.fast.launch import Launcher
+    from orbital_worlds.fast.launch import Launcher
 
     @wp.struct
     class Scale:
@@ -1062,7 +1062,7 @@ def test_the_column_left_out_weighs_nothing(r1):
     # and it must say so in the common case (the lattice as it was anchored, turned a little)
     import warp as wp
 
-    from orbital_earth.fast import reuse
+    from orbital_worlds.fast import reuse
 
     rng = np.random.default_rng(3)
     turn = np.concatenate([[0.0, 0.05], rng.uniform(-np.pi, np.pi, 400)])
@@ -1092,7 +1092,7 @@ def test_the_same_move_is_no_cut_in_a_larger_image():
     # the move that cuts and the lattice's margin are the image's, not a number of pixels: the
     # same camera at 4K moves twice the pixels of 1080p (each frame of a tenth of a second was a
     # cut there, production's render whole). Up to 1920 x 1080 they are the constants
-    from orbital_earth.fast import reuse
+    from orbital_worlds.fast import reuse
 
     def seen(w, h, step):
         a, b = (reuse.camera_of(Camera.over(20.0, 10.0 + s, 420e3, 20.1, 13.0 + s, w, h, 40.0),

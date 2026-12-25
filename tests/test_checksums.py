@@ -1,7 +1,7 @@
 import pytest
 
-from orbital_earth.cli import main
-from orbital_earth.data import checksums
+from orbital_worlds.cli import main
+from orbital_worlds.data import checksums
 
 
 def test_a_manifest_finds_missing_changed_and_extra_files(tmp_path):

@@ -12,8 +12,8 @@ import time
 
 import torch
 
-from orbital_earth import EarthRenderer
-from orbital_earth._core import drop_cuda_graphs
+from orbital_worlds import EarthRenderer
+from orbital_worlds._core import drop_cuda_graphs
 
 # the tiled patch's side fixed: chosen from the free memory, it would follow the machine's load
 REFERENCE_RENDERER = {"texture_bits": 16, "globe_reduce": 1, "tiled_px": 4096}

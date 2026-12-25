@@ -14,7 +14,7 @@ a reading thread that cannot start, and a wait interrupted while it takes an ans
 (the session given up, its close not held by the thread still reading); a send interrupted in
 its preamble (between its counts, in the making of its thread, in its own undoing).
 
-Last, with a stand-in server in a subprocess (the protocol's lines and bytes, no orbital-earth
+Last, with a stand-in server in a subprocess (the protocol's lines and bytes, no orbital-worlds
 code), through the pipe and TCP: a request cut in the middle of its bytes gives the session up
 without a quit after it (which the server would take for the rest of the bytes, and hang), and
 its close ends the server, killed if it does not end by itself, with a thread reading aside or
@@ -34,7 +34,7 @@ from pathlib import Path
 
 import pytest
 
-import orbital_earth.client as client
+import orbital_worlds.client as client
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -45,7 +45,7 @@ import numpy as np
 import torch
 
 sys.path.insert(0, {repo!r})
-import orbital_earth.server as server
+import orbital_worlds.server as server
 
 torch.set_num_threads(1)
 
@@ -91,8 +91,8 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, {repo!r})
-from orbital_earth.client import EarthLightLoop, EarthServer
-from orbital_earth.steps import Step, demo_steps
+from orbital_worlds.client import EarthLightLoop, EarthServer
+from orbital_worlds.steps import Step, demo_steps
 
 folder, transport, width, box = Path({folder!r}), {transport!r}, {width!r}, {box!r}
 W, H = 640, 480
@@ -249,7 +249,7 @@ def fake(monkeypatch):
 
 
 def others():
-    return [t for t in threading.enumerate() if t.name == "orbital-earth-answers"]
+    return [t for t in threading.enumerate() if t.name == "orbital-worlds-answers"]
 
 
 class HeldAfterError:
@@ -476,7 +476,7 @@ def test_an_error_answer_read_aside_leaves_the_others_theirs(fake):
     proc.answer({"error": "ValueError('a')"})
     proc.answer({"op": "b"})
     proc.answer({"op": "c"})
-    with pytest.raises(RuntimeError, match=r"orbital-earth serve: ValueError\('a'\)"):
+    with pytest.raises(RuntimeError, match=r"orbital-worlds serve: ValueError\('a'\)"):
         within(lambda: server.wait(a))
     assert within(lambda: server.wait(b)) == {"op": "b"}
     assert within(lambda: server.wait(c)) == {"op": "c"}
@@ -657,7 +657,7 @@ def test_a_send_cut_short_in_its_own_undoing_gives_the_session_up_at_its_next_us
     assert others() == [] and proc.stdout.closed
 
 
-# a stand-in for `orbital-earth serve` in a subprocess: the protocol's lines and bytes, each
+# a stand-in for `orbital-worlds serve` in a subprocess: the protocol's lines and bytes, each
 # request answered with what it got ("hold": never answered), the TCP move; its log (what it
 # read) in argv[2]. "polite" ends at its requests' end; "stubborn" does not (it waits to be
 # killed, a minute at most)

@@ -1,5 +1,5 @@
 """The other vehicles of examples/isaac_render_target.py (the steps' "objects",
-orbital_earth.steps): their models, their USD prims, their poses and visibility, the box the
+orbital_worlds.steps): their models, their USD prims, their poses and visibility, the box the
 whole formation covers in the image, the run's records of them, and an uncaught error answered
 to the simulation. The first part needs NumPy alone; the USD part imports pxr when called (Isaac
 Sim's Python, no renderer needed). docs/isaac-multisatellite.md tells how they are used."""
@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from orbital_earth.steps import reply
+from orbital_worlds.steps import reply
 
 BUILTIN = "builtin"  # an object's "asset" for the example's built-in satellite
 USD_SUFFIXES = (".usd", ".usda", ".usdc", ".usdz")
@@ -71,7 +71,7 @@ def model_key(asset, target_usd=None, cwd=None):
 
 
 def object_plan(roster, target_usd=None, cwd=None):
-    """The roster's vehicles (orbital_earth.steps.ObjectRoster) as the scene makes them, in its
+    """The roster's vehicles (orbital_worlds.steps.ObjectRoster) as the scene makes them, in its
     order: each one's `id`, the prim the steps pose (`path`), its `model` (model_key) and the
     `prototype` its copies share (one per model)."""
     plan, prototypes = [], {}
@@ -165,8 +165,8 @@ def frame_lags(box, last_box, own, prev, still_px=4):
 
 
 class ErrorAnswer:
-    """An uncaught error answered as orbital_earth.client.EngineSession raises it: installed as
-    sys.excepthook, it prints the traceback, answers `ORBITAL_EARTH_REPLY {"error": "<type>:
+    """An uncaught error answered as orbital_worlds.client.EngineSession raises it: installed as
+    sys.excepthook, it prints the traceback, answers `ORBITAL_WORLDS_REPLY {"error": "<type>:
     <message>", "name": <the step being rendered, if any>}` on `replies`, calls `closers` in
     reverse order (each one even if another fails: the run's files, the Earth's server), closes
     `app` (Kit, once started) and ends the process with code 1 (Kit's own shutdown would end it

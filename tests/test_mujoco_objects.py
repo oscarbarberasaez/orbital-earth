@@ -1,5 +1,5 @@
 """Several vehicles in MuJoCo (examples/mujoco_render_target.py), end to end: the example run as
-a subprocess by a Python that has MuJoCo (this one, or ORBITAL_EARTH_MUJOCO_PYTHON; and an
+a subprocess by a Python that has MuJoCo (this one, or ORBITAL_WORLDS_MUJOCO_PYTHON; and an
 OpenGL context: MUJOCO_GL=egl or osmesa where there is no display), small images, no Earth (no
 server). Skipped without MuJoCo. Which vehicle hides which, the labels, hidden and late
 vehicles, the models an object may have, the vehicles' internal names (which no ids can make
@@ -15,14 +15,14 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from orbital_earth.steps import crossing_steps, demo_steps
+from orbital_worlds.steps import crossing_steps, demo_steps
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples" / "mujoco_render_target.py"
 
 
 def mujoco_python():
-    given = os.environ.get("ORBITAL_EARTH_MUJOCO_PYTHON")
+    given = os.environ.get("ORBITAL_WORLDS_MUJOCO_PYTHON")
     if given:
         return given
     try:
@@ -34,7 +34,7 @@ def mujoco_python():
 
 PYTHON = mujoco_python()
 pytestmark = pytest.mark.skipif(PYTHON is None, reason="no Python with MuJoCo (set "
-                                "ORBITAL_EARTH_MUJOCO_PYTHON)")  # fmt: skip
+                                "ORBITAL_WORLDS_MUJOCO_PYTHON)")  # fmt: skip
 SIZE = ["--width", "192", "--height", "108"]
 
 
@@ -46,7 +46,7 @@ def run(output, *args, check=True):
         return done
     assert done.returncode == 0, done.stderr[-3000:]
     replies = [json.loads(line.split(" ", 1)[1]) for line in done.stdout.splitlines()
-               if line.startswith("ORBITAL_EARTH_REPLY ")]  # fmt: skip
+               if line.startswith("ORBITAL_WORLDS_REPLY ")]  # fmt: skip
     return replies, json.loads((Path(output) / "run.json").read_text(encoding="utf-8"))
 
 

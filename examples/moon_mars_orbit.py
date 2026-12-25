@@ -1,16 +1,16 @@
 """The Moon or Mars from low orbit through the server, as an engine asks for it, from one or several
 cameras: the frames of a satellite's cameras (a stand-in panel for the satellite) as PNG files.
 
-    orbital-earth moon-download --raw ~/moon/raw          # ~21 GB, once
-    orbital-earth moon-build --raw ~/moon/raw --output ~/moon/product
+    orbital-worlds moon-download --raw ~/moon/raw          # ~21 GB, once
+    orbital-worlds moon-build --raw ~/moon/raw --output ~/moon/product
     python examples/moon_mars_orbit.py --globe ~/moon/product --server-python ~/venv/bin/python \\
         --output runs/moon --cameras 3
 
 Mars's product (`mars-download`, `mars-build`) goes in the same way, with `--body mars`.
 114 km over the Moon and 224 km over Mars are what 420 km is over the Earth: the same share of the
-radius, so the same horizon and curvature. It is `orbital_earth.client.EarthServer` with a MoonStage
-or a MarsStage in place of a StageFrame, and nothing else: an engine's own loop changes in that
-alone (docs/moon.md, docs/mars.md)."""
+radius, so the same horizon and curvature. It is `orbital_worlds.client.EarthServer` with a
+MoonStage or a MarsStage in place of a StageFrame, and nothing else: an engine's own
+loop changes in that alone (docs/moon.md, docs/mars.md)."""
 
 import argparse
 import sys
@@ -22,11 +22,11 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from orbital_earth.client import EarthServer  # noqa: E402
-from orbital_earth.frames import as_utc, intrinsics  # noqa: E402
-from orbital_earth.mars import frames as mars  # noqa: E402
-from orbital_earth.moon import frames as moon  # noqa: E402
-from orbital_earth.stage import look_at_gl  # noqa: E402
+from orbital_worlds.client import EarthServer  # noqa: E402
+from orbital_worlds.frames import as_utc, intrinsics  # noqa: E402
+from orbital_worlds.mars import frames as mars  # noqa: E402
+from orbital_worlds.moon import frames as moon  # noqa: E402
+from orbital_worlds.stage import look_at_gl  # noqa: E402
 
 BODIES = {  # its frames, the altitude (km), where the orbit starts: Copernicus, Valles Marineris
     "moon": (moon, moon.MoonStage, 114.0, (2.0, -20.0)),

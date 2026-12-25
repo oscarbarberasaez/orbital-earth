@@ -7,16 +7,16 @@ untouched: a product whose `meta.json` says `"body": "moon"` is served by `MoonR
 
 ```bash
 pip install -e ".[fast,moon]"
-orbital-earth moon-download --raw ~/moon/raw                       # ~21 GB, once
-orbital-earth moon-build --raw ~/moon/raw --output ~/moon/product  # 13 GB, a few minutes
+orbital-worlds moon-download --raw ~/moon/raw                       # ~21 GB, once
+orbital-worlds moon-build --raw ~/moon/raw --output ~/moon/product  # 13 GB, a few minutes
 python examples/moon_mars_orbit.py --globe ~/moon/product --output runs/moon --cameras 3
 ```
 
 ## With an engine
 
-- The stage is `orbital_earth.moon.MoonStage` in place of `StageFrame` (same methods: `lvlh`,
-  `from_eci`, `sun`, `sunlight`) and `circular_orbit` that of `orbital_earth.moon`.
-- In a steps file, `"body": "moon"` in the step; `python -m orbital_earth.steps --body moon` writes
+- The stage is `orbital_worlds.moon.MoonStage` in place of `StageFrame` (same methods: `lvlh`,
+  `from_eci`, `sun`, `sunlight`) and `circular_orbit` that of `orbital_worlds.moon`.
+- In a steps file, `"body": "moon"` in the step; `python -m orbital_worlds.steps --body moon` writes
   a demo. The examples of Blender, MuJoCo and Isaac Sim take it as it is.
 - The frame called `ecef` in the protocol is the Moon's fixed one (IAU mean Earth / rotation axis);
   `eci`, the ICRF's axes at the Moon's centre.

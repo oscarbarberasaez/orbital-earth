@@ -1,37 +1,37 @@
 """Render a satellite in Isaac Sim (RTX), step by step, from the states a simulation sends (its
-own dynamics, manoeuvres and control), for orbital-earth to compose the Earth behind it.
+own dynamics, manoeuvres and control), for orbital-worlds to compose the Earth behind it.
 
-Each step (orbital_earth.steps: the instant, the target's position, velocity and attitude, the
+Each step (orbital_worlds.steps: the instant, the target's position, velocity and attitude, the
 servicer's camera) is rendered in the target's LVLH frame of that step (the stage: X along the
 velocity, Z the zenith, the target at its origin): a manoeuvre of the target moves the stage
 with it, a manoeuvre of the servicer moves the camera. --steps steps.jsonl reads them from a
 file, --steps - from the standard input as the simulation writes them, and every rendered step
-is answered on the standard output (a line `ORBITAL_EARTH_REPLY {...}`), so a simulation can
-run Isaac Sim as a subprocess in its loop (orbital_earth.client.EngineSession). Without
---steps, the examples' trajectory (orbital_earth.steps.demo_steps) stands in for a simulation.
+is answered on the standard output (a line `ORBITAL_WORLDS_REPLY {...}`), so a simulation can
+run Isaac Sim as a subprocess in its loop (orbital_worlds.client.EngineSession). Without
+--steps, the examples' trajectory (orbital_worlds.steps.demo_steps) stands in for a simulation.
 
 Light, from the step's state:
 
 - the Sun: a distant light along the ephemeris, its intensity and colour scaled by the Earth's
-  shadow (orbital_earth.eclipse.sunlight_approx: the penumbra through the air, reddened, the
+  shadow (orbital_worlds.eclipse.sunlight_approx: the penumbra through the air, reddened, the
   umbra);
 - the Earth's light (earthshine): a dome light whose texture is a map of the light arriving at
-  the target from the Earth, made in the loop for the step's state by `orbital-earth serve`
-  (--globe; through WSL on Windows: orbital_earth.client.EarthServer, several times faster than
+  the target from the Earth, made in the loop for the step's state by `orbital-worlds serve`
+  (--globe; through WSL on Windows: orbital_worlds.client.EarthServer, several times faster than
   PyTorch on Windows), one every --environment-every seconds of the steps' time (0: every step).
 
 For each step Replicator gives the target's linear HDR radiance with its alpha (`HdrColor`, a
 zero-alpha background): the run folder gets it with the camera, the stage's place and the light
-(orbital_earth.stage.RunWriter), and with --compose the server renders the Earth behind it (the
+(orbital_worlds.stage.RunWriter), and with --compose the server renders the Earth behind it (the
 camera look, an automatic exposure following the sequence): the image the loop would see.
 
 The radiometric calibration of the light (a Lambertian panel square to the Sun, rendered
-alone) gives the units orbital-earth renders the Earth and its light in. HdrColor is half
+alone) gives the units orbital-worlds renders the Earth and its light in. HdrColor is half
 float: in the Earth's shadow, where the light is up to ~10^7 times weaker, every light of the
 step is raised by a gain that brings its brightest face back to ~1 (recorded per frame as
 `gain`; the composition divides by it).
 
-Run with Isaac Sim's Python (orbital_earth is imported from this repository):
+Run with Isaac Sim's Python (orbital_worlds is imported from this repository):
 
     C:\\isaacsim\\python.bat examples\\isaac_render_target.py --output runs\\isaac-demo ^
         --globe ~/earth/globe-2026-09-22 --server-python ~/venv/bin/python --compose
@@ -81,7 +81,7 @@ from isaac_vehicles import (  # noqa: E402
     satellite_materials,
     shape_corners,
 )
-from orbital_earth.steps import ObjectRoster, Step, demo_steps, read_steps, reply  # noqa: E402
+from orbital_worlds.steps import ObjectRoster, Step, demo_steps, read_steps, reply  # noqa: E402
 
 # --preset: iterate measured at 1080p on an RTX 5080 against 64 subframes with DLAA
 # (docs/assets.md)
@@ -161,13 +161,13 @@ parser.add_argument("--capture", choices=("direct", "replicator"), default="dire
                     "(measured at the start: 2 with Isaac's zero-delay settings, set then), every "
                     "frame checked (as --capture-steps 1); replicator: Replicator's orchestrator "
                     "steps (--subframes + 3 updates, --capture-steps)")
-parser.add_argument("--globe", help="orbital-earth's global product, as the server sees it: "
+parser.add_argument("--globe", help="orbital-worlds's global product, as the server sees it: "
                     "the Earth's light made in the loop (without it, no earthshine)")
 parser.add_argument("--tiles", help="a tiled product, as the server sees it (for --compose)")
 parser.add_argument("--sky-earth", help="with the Moon's product as --globe: the Earth's, for its "
                     "disc in the sky")
 parser.add_argument("--server-python", default="python3",
-                    help="the Python that runs `orbital-earth serve` (Windows path runs natively "
+                    help="the Python that runs `orbital-worlds serve` (Windows path runs natively "
                     "with SharedMemory; POSIX path runs through WSL on Windows)")
 parser.add_argument("--server-vram", type=float, default=8.0,
                     help="the GPU memory the server may take (GB): the rest stays the engine's "
@@ -195,7 +195,7 @@ parser.add_argument("--server-reuse", choices=("none", "world"), default="none",
                     "for two pixels on a lattice anchored to the ground, each frame's own rays "
                     "at the Earth's edge and on the ground just uncovered, and each frame its own "
                     "rays where the view jumps or the Earth fills little of it "
-                    "(orbital_earth.fast.reuse; docs/assets.md, Reuse)")
+                    "(orbital_worlds.fast.reuse; docs/assets.md, Reuse)")
 parser.add_argument("--server-reanchor", choices=("spread", "whole"), default=None,
                     help="how the samples of --server-reuse world start afresh after a cut: "
                     "whole, in one frame of the full render (--preset production's: one ring "
@@ -219,7 +219,7 @@ parser.add_argument("--compose-supersample", type=int, default=1,
 parser.add_argument("--compose-supersample-where", choices=("all", "grazing"), default="all",
                     help="where --compose-supersample's rays go: every pixel (all), or only "
                     "where the Earth is seen grazing, near the limb (grazing: one ray elsewhere, "
-                    "faster; see orbital_earth.server)")
+                    "faster; see orbital_worlds.server)")
 parser.add_argument("--compose-png", action="store_true",
                     help="the composed PNG written before the step is answered (its encoding, "
                     "~20 ms at 1080p, then on every step's time); by default the server writes "
@@ -282,8 +282,8 @@ from concurrent.futures import ThreadPoolExecutor  # noqa: E402
 _steps_in = (io.TextIOWrapper(os.fdopen(os.dup(0), "rb"), encoding="utf-8")
              if args.steps == "-" else args.steps)  # fmt: skip
 _replies = io.TextIOWrapper(os.fdopen(os.dup(1), "wb"), encoding="utf-8", line_buffering=True)
-# from here an uncaught error is answered (a line `ORBITAL_EARTH_REPLY {"error": ...}`, which
-# orbital_earth.client.EngineSession raises), what was started is closed (the run's files, the
+# from here an uncaught error is answered (a line `ORBITAL_WORLDS_REPLY {"error": ...}`, which
+# orbital_worlds.client.EngineSession raises), what was started is closed (the run's files, the
 # server, Kit) and the process ends with 1
 errors = ErrorAnswer(_replies).install()
 
@@ -320,9 +320,9 @@ import omni.replicator.core as rep  # noqa: E402
 import omni.usd  # noqa: E402
 from pxr import Gf, Sdf, UsdGeom, UsdLux, UsdShade  # noqa: E402
 
-from orbital_earth.client import EarthLightLoop, EarthServer, covered_box  # noqa: E402
-from orbital_earth.frames import latlong_directions  # noqa: E402
-from orbital_earth.stage import RunWriter, look_at_gl, read_hdr  # noqa: E402
+from orbital_worlds.client import EarthLightLoop, EarthServer, covered_box  # noqa: E402
+from orbital_worlds.frames import latlong_directions  # noqa: E402
+from orbital_worlds.stage import RunWriter, look_at_gl, read_hdr  # noqa: E402
 
 errors.install()  # again: Kit's start may have set a hook of its own
 
@@ -757,7 +757,7 @@ def exposure_gain(sun, earth):
 dome, per_unit, earthshine_check, load_updates, dome_switches = None, None, None, 0, []
 if earth_light:
     # the Earth's light as a dome light. Isaac maps a latlong texture with the horizontal
-    # directions turned by 180 deg about the stage's Z from orbital-earth's layout (measured on
+    # directions turned by 180 deg about the stage's Z from orbital-worlds's layout (measured on
     # Isaac Sim 6.1): the dome is turned back. RTX draws a single dome light (with several, the
     # last defined wins): the maps are blended in its texture
     textures.mkdir(parents=True, exist_ok=True)

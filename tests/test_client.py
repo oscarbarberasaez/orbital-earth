@@ -4,9 +4,9 @@ from datetime import timedelta
 
 import pytest
 
-from orbital_earth.client import EarthLightLoop, EngineSession
-from orbital_earth.server import local_path
-from orbital_earth.steps import Step, demo_steps
+from orbital_worlds.client import EarthLightLoop, EngineSession
+from orbital_worlds.server import local_path
+from orbital_worlds.steps import Step, demo_steps
 
 
 def test_windows_paths_are_read_under_mnt_on_linux(monkeypatch):
@@ -42,7 +42,7 @@ def test_an_engine_session_feeds_steps_and_reads_the_answers_through_its_log(tmp
     repo = str(__import__("pathlib").Path(__file__).resolve().parents[1])
     lines = ["import json, sys",
              f"sys.path.insert(0, {repo!r})",
-             "from orbital_earth.steps import read_steps, reply",
+             "from orbital_worlds.steps import read_steps, reply",
              "print('engine banner')",
              "for s in read_steps('-'):",
              "    print('rendering', s.name, flush=True)",
@@ -90,7 +90,7 @@ def test_the_server_protocol_carries_bytes_and_answers_in_order(tmp_path):
 
     import numpy as np
 
-    from orbital_earth.client import EarthServer
+    from orbital_worlds.client import EarthServer
 
     script = tmp_path / "fake_server.py"
     script.write_text(FAKE_SERVER, encoding="utf-8")
@@ -259,7 +259,7 @@ def test_a_map_is_used_the_steps_asked_for_after_its_request(tmp_path, delay):
 def test_asking_the_system_for_full_speed_never_fails():
     import sys
 
-    from orbital_earth._host import ask_full_speed
+    from orbital_worlds._host import ask_full_speed
 
     assert ask_full_speed() is (sys.platform == "win32")
 
@@ -300,7 +300,7 @@ def test_a_map_is_prepared_in_a_thread_as_soon_as_its_answer_arrives(tmp_path):
 
     import numpy as np
 
-    from orbital_earth.client import EarthServer
+    from orbital_worlds.client import EarthServer
 
     script = tmp_path / "fake_map_server.py"
     script.write_text(FAKE_MAP_SERVER, encoding="utf-8")
@@ -337,10 +337,10 @@ def test_a_map_is_prepared_in_a_thread_as_soon_as_its_answer_arrives(tmp_path):
 def test_the_server_quality_is_passed_to_its_command_line_or_left_at_its_default():
     import pytest
 
-    from orbital_earth.client import EarthServer
+    from orbital_worlds.client import EarthServer
 
     plain = EarthServer.wsl_command("py", "/g", repo="/r", tiles="/t")
-    assert plain[-1] == "cd /r && PYTHONPATH=/r py -m orbital_earth serve --globe /g --tiles /t"
+    assert plain[-1] == "cd /r && PYTHONPATH=/r py -m orbital_worlds serve --globe /g --tiles /t"
     large = EarthServer.wsl_command("py", "/g", repo="/r", tiles="/t", tiled_px=7168)
     assert large[-1].endswith("--tiles /t --tiled-px 7168") and "--tiled-px" not in plain[-1]
     fast = EarthServer.wsl_command("py", "/g", repo="/r", quality="realtime")
@@ -364,8 +364,8 @@ def test_the_long_form_of_a_windows_path_is_read_under_mnt_on_linux(monkeypatch)
 def test_the_server_handover_is_passed_to_its_command_line_or_left_at_its_default(monkeypatch):
     import pytest
 
-    from orbital_earth import cli, server
-    from orbital_earth.client import EarthServer
+    from orbital_worlds import cli, server
+    from orbital_worlds.client import EarthServer
 
     plain = EarthServer.wsl_command("py", "/g", repo="/r", tiles="/t")
     single = EarthServer.wsl_command("py", "/g", repo="/r", tiles="/t", handover="single")
@@ -404,7 +404,7 @@ def test_the_server_handover_is_passed_to_its_command_line_or_left_at_its_defaul
         import cv2  # noqa: F401
     except ImportError:  # (a Python without OpenCV: the renderer's module imported all the same)
         monkeypatch.setitem(sys.modules, "cv2", types.ModuleType("cv2"))
-    import orbital_earth.render as render
+    import orbital_worlds.render as render
 
     monkeypatch.setattr(render, "EarthRenderer", built)
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO()))
@@ -415,12 +415,12 @@ def test_the_server_handover_is_passed_to_its_command_line_or_left_at_its_defaul
 
 
 def test_the_server_reanchor_is_passed_to_its_command_line_or_left_at_its_default(monkeypatch):
-    """--reanchor whole or spread from the client's start and wsl_command to `orbital-earth
+    """--reanchor whole or spread from the client's start and wsl_command to `orbital-worlds
     serve`, after --reuse; not given, nothing (the server's default, spread); anything else
     refused before a server is started."""
     import pytest
 
-    from orbital_earth.client import EarthServer
+    from orbital_worlds.client import EarthServer
 
     plain = EarthServer.wsl_command("py", "/g", repo="/r", reuse="world")
     for reanchor in ("whole", "spread"):
@@ -443,7 +443,7 @@ def test_the_server_reanchor_is_passed_to_its_command_line_or_left_at_its_defaul
 
 
 def test_the_server_reuse_is_passed_to_its_command_line_or_left_at_its_default(monkeypatch):
-    """--reuse world (and --reanchor) from the client's start and wsl_command to `orbital-earth
+    """--reuse world (and --reanchor) from the client's start and wsl_command to `orbital-worlds
     serve` and on to the renderer; none (the default) passes nothing; a server whose backend is
     PyTorch's serves without the reuse (said on its standard error), not an error."""
     import io
@@ -451,8 +451,8 @@ def test_the_server_reuse_is_passed_to_its_command_line_or_left_at_its_default(m
 
     import pytest
 
-    from orbital_earth import cli, server
-    from orbital_earth.client import EarthServer
+    from orbital_worlds import cli, server
+    from orbital_worlds.client import EarthServer
 
     plain = EarthServer.wsl_command("py", "/g", repo="/r", tiles="/t")
     world = EarthServer.wsl_command("py", "/g", repo="/r", tiles="/t", reuse="world")
@@ -484,7 +484,7 @@ def test_the_server_reuse_is_passed_to_its_command_line_or_left_at_its_default(m
         import cv2  # noqa: F401
     except ImportError:  # (a Python without OpenCV: the renderer's module imported all the same)
         monkeypatch.setitem(sys.modules, "cv2", types.ModuleType("cv2"))
-    import orbital_earth.render as render
+    import orbital_worlds.render as render
 
     class Renderer:
         def __init__(self, *args, **kwargs):

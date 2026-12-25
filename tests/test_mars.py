@@ -10,10 +10,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from orbital_earth import look
-from orbital_earth.mars import atmosphere, frames, optics, photometry
-from orbital_earth.moon import is_product
-from orbital_earth.moon.product import build
+from orbital_worlds import look
+from orbital_worlds.mars import atmosphere, frames, optics, photometry
+from orbital_worlds.moon import is_product
+from orbital_worlds.moon.product import build
 
 UTC = "2026-12-23T12:00:00Z"
 # JPL Horizons: the sub-solar point (west longitude, geodetic latitude, deg; of the light that
@@ -35,7 +35,7 @@ def unit(lon, lat):
 def test_sun_matches_horizons(when):
     from datetime import timedelta
 
-    from orbital_earth.frames import as_utc
+    from orbital_worlds.frames import as_utc
 
     west, lat, ls, distance = HORIZONS[when]
     there = as_utc(when) - timedelta(seconds=distance * 499.004784)
@@ -107,7 +107,7 @@ def tables(name, **axes):
     pytest.importorskip("torch")
     import tempfile
 
-    folder = Path(tempfile.gettempdir()) / "orbital-earth-tests" / name
+    folder = Path(tempfile.gettempdir()) / "orbital-worlds-tests" / name
     folder.mkdir(exist_ok=True, parents=True)
     optics.field(folder, axes=axes)
     return folder
@@ -163,7 +163,7 @@ def test_scattered_light_is_disorts(air):
 def test_the_scattered_light_is_the_same_on_a_gpu(air):
     field = optics.field(air)
     pytest.importorskip("torch").cuda.is_available() or pytest.skip("no GPU")
-    from orbital_earth.mars import sphere
+    from orbital_worlds.mars import sphere
 
     source, ground, flux, back = sphere.Solver("cuda").solve(60e3, 0.5, 0.6, 24e3, optics.DEEPS[1])
     a = optics.slots({n: field[n].tolist() for n in optics.AXES}).index((60e3, 0.5, 0.6, 24e3))
@@ -176,7 +176,7 @@ def test_the_scattered_light_is_the_same_on_a_gpu(air):
 def test_between_the_tables_columns():
     """What is linear in the axes comes back as it was from the tables, wherever it is asked."""
     wp = pytest.importorskip("warp")
-    from orbital_earth.mars import kernels as k
+    from orbital_worlds.mars import kernels as k
 
     a = {"tops": [2.0, 3, 5], "dusts": [0.1, 0.5, 2, 4], "ices": [0, 0.2, 1], "heights": [1.0, 3]}
     f, of = k.Field(), lambda x, t=float: wp.array(np.float32(x), dtype=t, device="cpu")
@@ -219,7 +219,7 @@ def test_the_forward_peak_broadens():
 
 
 def test_the_antimeridian_is_closed():
-    from orbital_earth.mars.sources import closed
+    from orbital_worlds.mars.sources import closed
 
     a = np.array([[10, 20, -32768], [10, 20, 40]], np.int16)
     assert closed(a).tolist() == [[10, 20, 15], [10, 20, 40]]
@@ -229,7 +229,7 @@ def test_the_weathers_files(tmp_path):
     """A FITS image as MARCI's, a gap in it; its days; a map of frost, half a turn round."""
     import gzip
 
-    from orbital_earth.mars import sources
+    from orbital_worlds.mars import sources
 
     def cards(**k):
         return "".join(f"{n:8}= {v:>20}".ljust(80) for n, v in k.items()) + "END".ljust(80)
@@ -271,7 +271,7 @@ def test_the_frosts_edge(tmp_path):
 
 def test_the_dust_is_the_dates(tmp_path):
     """Where a year was measured, its maps; before, after and in its gaps, the typical year's."""
-    from orbital_earth.frames import as_utc
+    from orbital_worlds.frames import as_utc
 
     typical = np.array([0.0, 180.0]), np.full((2, 60, 120), 0.1, np.float32)
     mean = lambda when: float(atmosphere.dust_map(typical, as_utc(when), tmp_path).mean())  # noqa: E731
@@ -307,7 +307,7 @@ def test_the_dust_sends_light_back():
 def test_the_clouds_about_a_pole():
     """There and back a map of clouds is itself, and even about the pole; what is read as cloud
     beside the ground's ice is not one, not even on the day whose mask lacks a piece."""
-    from orbital_earth.mars import sources
+    from orbital_worlds.mars import sources
 
     lat, lon = (np.arange(n) + 0.5 for n in (1440, 2880))
     lat, lon = np.meshgrid(90 - lat / 8, np.radians(lon / 8), indexing="ij")
@@ -385,8 +385,8 @@ def renderer_of(folder, device="cpu"):
     torch = pytest.importorskip("torch")
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("no GPU")
-    from orbital_earth.mars.render import MarsRenderer
-    from orbital_earth.radiometry import CameraModel
+    from orbital_worlds.mars.render import MarsRenderer
+    from orbital_worlds.radiometry import CameraModel
 
     return MarsRenderer(folder, device=device, camera_model=CameraModel(k_rgb=(1, 1, 1)))
 
@@ -409,7 +409,7 @@ MONTE_CARLO = [
 
 def limb(renderer, case, monkeypatch, top=4, depth=0.5):
     """The render's (red, blue) of a case of `MONTE_CARLO`."""
-    from orbital_earth.frames import Camera
+    from orbital_worlds.frames import Camera
 
     monkeypatch.setattr(atmosphere, "dust_tops", lambda when: np.full(181, optics.TOPS[top]))
     monkeypatch.setattr(atmosphere, "dust_map",
@@ -483,7 +483,7 @@ CLOUDY = [
 
 @pytest.mark.parametrize("case", CLOUDY)
 def test_a_cloud_is_the_monte_carlos(renderer, case, monkeypatch):
-    from orbital_earth.frames import Camera
+    from orbital_worlds.frames import Camera
 
     monkeypatch.setattr(atmosphere, "ice_map", lambda *_: np.full((60, 120), 0.6, np.float32))
     monkeypatch.setattr(atmosphere, "ice_heights",
@@ -556,7 +556,7 @@ def test_a_cloud_throws_its_shadow_and_frost_is_bright(renderer, monkeypatch):
 
 
 def view(lat, lon, altitude, to=None, width=96, height=64, fov=60.0):
-    from orbital_earth.frames import Camera, enu_axes
+    from orbital_worlds.frames import Camera, enu_axes
 
     p = frames.geodetic_to_mars(lat, lon, altitude)
     q = frames.geodetic_to_mars(*(to or (lat, lon)))
@@ -579,12 +579,12 @@ def test_the_horizon_is_the_ellipsoids(renderer):
         q = p * s
         closest = np.sqrt(q @ q - (d @ q) ** 2)
         edge = angles[np.argmax(closest < frames.MARS_RADIUS)]
-        from orbital_earth.frames import Camera
+        from orbital_worlds.frames import Camera
 
         cam = Camera.looking_at(p, p + 1e6 * dip(edge), 401, 401, 2.0, up=up)
         import warp as wp
 
-        from orbital_earth.moon import kernels as k
+        from orbital_worlds.moon import kernels as k
 
         @wp.kernel
         def reach_k(s: k.Scene, view: k.View, rays: wp.array(dtype=wp.vec3),
@@ -629,8 +629,8 @@ def test_an_image_depends_on_nothing_before(renderer, smooth):
 def test_the_glows_grid_is_not_seen(renderer, monkeypatch):
     """The limb against the Sun, where the light changes the most between two rays of the grid: as
     with a ray of it by the pixel."""
-    from orbital_earth.frames import Camera
-    from orbital_earth.mars import render as module
+    from orbital_worlds.frames import Camera
+    from orbital_worlds.mars import render as module
 
     p = frames.geodetic_to_mars(0, 0, 224e3)
     dip = math.acos(frames.MARS_RADIUS / (frames.MARS_RADIUS + 224e3))
@@ -652,7 +652,7 @@ def test_the_ice_is_lit_once(renderer, monkeypatch):
     dip = math.acos(low / r)
     d = np.array([-math.sin(dip), math.cos(dip), 0.0])
     sun = p + d * r * math.sin(dip)
-    from orbital_earth.frames import Camera
+    from orbital_worlds.frames import Camera
 
     cam = Camera.looking_at(p, p + 1e6 * d, 9, 9, 0.05, up=(1, 0, 0))
     seen = []
@@ -688,7 +688,7 @@ def test_the_exposure_looks_at_the_air():
     """A ground in shadow under a bright limb: the air is not burnt; a dim one changes nothing."""
     pytest.importorskip("warp")
     pytest.importorskip("torch")
-    from orbital_earth.moon.render import sequence_white
+    from orbital_worlds.moon.render import sequence_white
 
     ground = np.full(5000, 0.002)
     alone = sequence_white(ground, 0.05)
@@ -708,7 +708,7 @@ def test_night_and_twilight(renderer):
 
 def test_environment_is_the_render(renderer):
     """The same light in both images, on the limb and on the ground."""
-    from orbital_earth.frames import Camera, latlong_directions
+    from orbital_worlds.frames import Camera, latlong_directions
 
     p, sun = frames.geodetic_to_mars(5, 10, 224e3), unit(60, 10)
     env = renderer.environment(p, UTC, width=512, sun=sun)
@@ -723,8 +723,8 @@ def test_environment_is_the_render(renderer):
 
 
 def test_steps_and_server_of_mars(renderer, smooth):
-    from orbital_earth.server import Session
-    from orbital_earth.steps import Step, demo_steps
+    from orbital_worlds.server import Session
+    from orbital_worlds.steps import Step, demo_steps
 
     assert is_product(smooth, "mars") and not is_product(smooth)
     for i, d in enumerate(demo_steps(UTC, 5.0, 10.0, 224.0, seconds=1.0, fps=2.0, body="mars")):

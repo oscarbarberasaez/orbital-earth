@@ -3,8 +3,8 @@ import math
 import pytest
 import torch
 
-from orbital_earth._core import EARTH_RADIUS as R0
-from orbital_earth.atmosphere import Atmosphere, slope_normal
+from orbital_worlds._core import EARTH_RADIUS as R0
+from orbital_worlds.atmosphere import Atmosphere, slope_normal
 
 CPU = torch.device("cpu")
 
@@ -173,9 +173,9 @@ def test_the_aerosol_forward_peak_is_left_out_of_the_higher_orders():
 
 
 def test_the_aerosol_table_is_opacs_maritime_clean():
-    # orbital_earth/aerosol_table.json against Hess et al. (1998), Table 3, maritime clean at
+    # orbital_worlds/aerosol_table.json against Hess et al. (1998), Table 3, maritime clean at
     # 80 % relative humidity: g = 0.772, omega = 0.997, alpha (0.5-0.8 um) = 0.08
-    from orbital_earth.atmosphere import aerosol_table
+    from orbital_worlds.atmosphere import aerosol_table
 
     t = aerosol_table()
     assert abs(t["at_550nm"]["g"] - 0.772) <= 0.001
@@ -198,7 +198,7 @@ def test_the_aerosol_table_is_opacs_maritime_clean():
 def test_the_continental_table_is_opacs_continental_average():
     # the second table, against Hess et al. (1998), Table 3, continental average at 80 %
     # relative humidity: g = 0.703, omega = 0.925, alpha (0.5-0.8 um) = 1.42
-    from orbital_earth.atmosphere import aerosol_table
+    from orbital_worlds.atmosphere import aerosol_table
 
     c = aerosol_table()["continental_average"]["at_550nm"]
     assert abs(c["g"] - 0.703) <= 0.002 and abs(c["g"] - c["g_opac"]) < 0.001

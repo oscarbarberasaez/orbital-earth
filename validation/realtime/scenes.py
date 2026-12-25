@@ -15,8 +15,8 @@ from datetime import timedelta
 
 import numpy as np
 
-from orbital_earth import Camera
-from orbital_earth.frames import (
+from orbital_worlds import Camera
+from orbital_worlds.frames import (
     as_utc,
     ecef_to_geodetic,
     eci_to_ecef,

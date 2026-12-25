@@ -1,10 +1,10 @@
-orbital-earth
+orbital-worlds
 Copyright 2026 Oscar Barbera Saez
 
 This product includes software developed by its author and is licensed under the Apache
 License, Version 2.0 (see LICENSE).
 
-This repository contains no third-party data, except orbital_earth/aerosol_table.json, the
+This repository contains no third-party data, except orbital_worlds/aerosol_table.json, the
 aerosol's optics computed from OPAC 4.0's data files (public domain, below). Its tools download
 data from:
 

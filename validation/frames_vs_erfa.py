@@ -13,7 +13,7 @@ algorithms: `pip install pyerfa`).
   add to it in use. Weekly from 1972 (UTC with leap seconds) to 2050 (later leap seconds: none
   assumed).
 
-Claims (orbital_earth/frames.py): the Sun's direction within 0.011° for 1950-2050 and its
+Claims (orbital_worlds/frames.py): the Sun's direction within 0.011° for 1950-2050 and its
 distance within 8.5e-5 AU (the Sun's irradiance within 0.02 %); the rotation within 0.0042°
 for 1972-2050. Checked: worst ≤ 0.011°, ≤ 1e-4 AU and ≤ 0.005°. CPU, seconds.
 
@@ -29,7 +29,7 @@ import erfa
 import numpy as np
 from _common import report
 
-from orbital_earth.frames import eci_to_ecef, sun_direction, sun_distance
+from orbital_worlds.frames import eci_to_ecef, sun_direction, sun_distance
 
 C_AU_PER_DAY = 173.1446326846693  # the speed of light (AU / day)
 
@@ -92,7 +92,7 @@ def main():
         "frames_vs_erfa",
         "the Sun's direction within 0.011 deg and distance within 8.5e-5 AU for 1950-2050, "
         "the ECI -> ECEF rotation within 0.0042 deg for 1972-2050, of ERFA "
-        "(orbital_earth/frames.py)",
+        "(orbital_worlds/frames.py)",
         {"Sun direction, worst (deg)": (sun.max(), "<=", 0.011),
          "Earth-Sun distance, worst (AU)": (np.abs(dist).max(), "<=", 1e-4),
          "ECI -> ECEF rotation, worst (deg)": (frames.max(), "<=", 0.005)},  # fmt: skip

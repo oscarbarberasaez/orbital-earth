@@ -1,6 +1,6 @@
 # Your objects over the Earth: satellites, robots, simulations
 
-orbital-earth renders only the Earth. Everything else — a satellite, a servicer's robot arm, a
+orbital-worlds renders only the Earth. Everything else — a satellite, a servicer's robot arm, a
 debris fragment — is rendered by an engine you already use (Blender, MuJoCo, Isaac Sim or your
 own), with a transparent background, and composed over the Earth rendered for the same camera,
 instant and light. The simulation (the spacecraft's dynamics, their manoeuvres, your perception
@@ -17,7 +17,7 @@ page covers:
 - composing the result.
 
 ```
-your simulation              the engine (Blender, MuJoCo, Isaac)        orbital-earth serve
+your simulation              the engine (Blender, MuJoCo, Isaac)        orbital-worlds serve
 ---------------              -----------------------------------        -------------------
 a step every frame:   --->   stage = the target's LVLH frame now  <---  the Earth's light for
   utc, target's              Sun along the ephemeris, eclipsed           this state (a map)
@@ -44,16 +44,16 @@ composed in the loop instead.
 for developing, iterating and closed loops (fast; the server within the examples' default
 `--server-vram` of 8 GB of GPU memory), the one to start from and the one measured below:
 
-1. **Install** orbital-earth with the `fast` extra in the Python that runs the server
+1. **Install** orbital-worlds with the `fast` extra in the Python that runs the server
    (`--server-python`): `uv pip install -e ".[fast]"` (README, Installation). The `fast` extra
    is NVIDIA Warp, the server's warp backend. Without an NVIDIA GPU, install the package alone
    (`uv pip install -e .`): the server then renders on PyTorch (on the CPU without CUDA), much
    slower, and always the exact Earth. The `data` extra is needed only to build products
    yourself (`".[data,fast]"`). Blender's and MuJoCo's own Python need only NumPy (the examples
-   import orbital-earth from the checkout), and MuJoCo's also `mujoco` (`python -m pip install
+   import orbital-worlds from the checkout), and MuJoCo's also `mujoco` (`python -m pip install
    mujoco`); Isaac Sim's: README, Installation.
-2. **The products.** The global product (the release's, or `orbital-earth globe`) is enough to
-   run. The tiled product (`orbital-earth tiles`, 17.6 GB) is optional and separate: the global
+2. **The products.** The global product (the release's, or `orbital-worlds globe`) is enough to
+   run. The tiled product (`orbital-worlds tiles`, 17.6 GB) is optional and separate: the global
    product and the release do not include it. Without `--tiles` the ground is the global
    layer's ~2.6 km; with it, the imagery's ~490 m.
 3. **Run** the engine with `--preset iterate` (the default), `--width 1920 --height 1080` (the
@@ -81,7 +81,7 @@ sustained** over the run; with `--compose-supersample 2 --compose-supersample-wh
 at ~15–16. Two runs of each case, one of the two instrumented to log the tiled patch's changes.
 An RTX 5080, Blender 5.3 on Windows 11, the server in WSL2 with Warp 1.19. These rates are a
 reference measured on 2026-12-03 (before 2.0.0), before the later changes to the client
-(`orbital_earth/client.py`), not a measurement of every later version. MuJoCo was run on this
+(`orbital_worlds/client.py`), not a measurement of every later version. MuJoCo was run on this
 path with another target and with its steps waiting for the fit of its lights (§4, MuJoCo): its
 rate is not comparable and is not given.
 
@@ -142,7 +142,7 @@ a heavier Isaac Sim scene, `--server-handover single`.
 
 ### Fastest setup (native server, SharedMemory and pipelining)
 
-For maximum throughput on Windows (or Linux), run `orbital-earth serve` natively in the same OS as
+For maximum throughput on Windows (or Linux), run `orbital-worlds serve` natively in the same OS as
 the engine rather than across WSL2:
 
 1. **Native CUDA server environment (Windows).** Create a dedicated Python 3.12 venv with CUDA
@@ -173,7 +173,7 @@ the engine rather than across WSL2:
    (already default for Isaac Sim with `--compose`). Keep `--environment-raw` at its default (`True`)
    so environment maps travel as raw floats without synchronous `.hdr` round-trips.
 5. **Fused Warp camera look, air-table caching, and EEVEE half-float offscreen.** On CUDA with
-   `warp-lang`, `camera_look` and `meter` run fused Warp kernels (`orbital_earth.fast.look`)
+   `warp-lang`, `camera_look` and `meter` run fused Warp kernels (`orbital_worlds.fast.look`)
    instead of eager PyTorch passes (eliminating ~600 MB/frame of intermediate VRAM traffic on
    Windows where Triton is unavailable), `FastRenderer` caches `air_table`/`glow_table` across
    close orbital frames for 1× `realtime` renders (`iterate`) while keeping `WorldReuse`
@@ -275,7 +275,7 @@ when you need any of these (leave `--drop-raw` out; Isaac Sim: `--no-drop-raw`).
 
 **What actually ran.** A preset asks; the machine decides:
 
-- **The Earth's server.** The examples start `orbital-earth serve` on its default backend,
+- **The Earth's server.** The examples start `orbital-worlds serve` on its default backend,
   `auto`: the warp kernel where it can run (Warp importable in the server's Python, a CUDA
   device, the renderer's settings supported by the kernel), else PyTorch, with no error. On
   PyTorch the realtime Earth asked for becomes the exact one, with a warning (`backend auto:
@@ -284,7 +284,7 @@ when you need any of these (leave `--drop-raw` out; Isaac Sim: `--no-drop-raw`).
   and speed).
 - **Blender.** Cycles' OptiX denoiser (the default `--denoiser`) becomes OpenImageDenoise where
   there is no OptiX GPU, or with `--cpu` (said on the console).
-- **Checking it.** Once its renderer is built, the server writes `orbital-earth server: warp
+- **Checking it.** Once its renderer is built, the server writes `orbital-worlds server: warp
   backend` (or `torch backend`) on its standard error, which the engine inherits: the engine's
   console, or `<output>/blender.log` for `examples/orbit_target_video.py`; the fallback's
   warning, if any, comes before it. `run.json` records neither the backend nor the quality that
@@ -321,13 +321,13 @@ it encodes:
 ### Reuse
 
 `--preset production` has the server reuse the Earth's rays from frame to frame
-(`--server-reuse world --server-reanchor whole` in the three examples, `orbital-earth serve
+(`--server-reuse world --server-reanchor whole` in the three examples, `orbital-worlds serve
 --reuse world --reanchor whole`, `EarthRenderer(reuse="world", reanchor="whole")`; the warp
 backend only, else the requests' supersampling, with a line on the server's standard error).
 `--server-reuse none`, the default and `iterate`'s, renders each frame afresh, the same to the
 bit as without the option (checked on a sequence that changes patch).
 
-**What it does** (`orbital_earth/fast/reuse.py`). Each frame traces one ray for every two pixels,
+**What it does** (`orbital_worlds/fast/reuse.py`). Each frame traces one ray for every two pixels,
 not through the pixels' centres but through a lattice anchored to the ground: 32 classes of
 offsets, one a frame, so that over 32 frames each pixel's ground is sampled at 16 points. A frame
 is the last 32 frames' samples carried to its pixels through the ground they hit, weighted by a
@@ -432,7 +432,7 @@ preset](#choosing-a-preset)).
 
 ## 1. Steps: the simulation sends, the engine renders
 
-A step is the state of the scene at one frame, one JSON object (`orbital_earth/steps.py`):
+A step is the state of the scene at one frame, one JSON object (`orbital_worlds/steps.py`):
 
 ```json
 {"name": "frame0007",
@@ -443,7 +443,7 @@ A step is the state of the scene at one frame, one JSON object (`orbital_earth/s
 ```
 
 - Positions in metres, the velocity inertial (m/s), all in `"frame"`: `"eci"` (J2000, as
-  `orbital_earth.frames`) or `"ecef"`. The quaternions give the body's axes in that frame; the
+  `orbital_worlds.frames`) or `"ecef"`. The quaternions give the body's axes in that frame; the
   camera looks along its −Z with +Y up (the OpenGL, Blender, MuJoCo and USD convention).
 - With `"frame": "stage"`, the target's attitude and the camera are given directly in the
   target's LVLH frame (the camera in metres from the target, or as a 4 × 4 `world_from_camera`),
@@ -453,15 +453,15 @@ Each example takes them with `--steps`:
 
 - `--steps steps.jsonl`: a file, one step per line (a simulation run beforehand);
 - `--steps -`: the standard input, one step at a time as the simulation writes it. After each
-  step the engine answers on its standard output with a line `ORBITAL_EARTH_REPLY {json}`: the
+  step the engine answers on its standard output with a line `ORBITAL_WORLDS_REPLY {json}`: the
   paths of the frame (`rgba`, the linear colour and alpha), its depth (MuJoCo), its composed
   image (`composed`, with `--compose`), its `gain`, `k_rgb` and the sunlight it received. A
   line `{"op": "quit"}` ends it.
 
-`orbital_earth.client.EngineSession` runs an engine this way from your simulation:
+`orbital_worlds.client.EngineSession` runs an engine this way from your simulation:
 
 ```python
-from orbital_earth.client import EngineSession
+from orbital_worlds.client import EngineSession
 
 engine = EngineSession(["python", "examples/mujoco_render_target.py", "--output", "runs/sim",
                         "--steps", "-", "--globe", "...", "--compose"])
@@ -476,14 +476,14 @@ engine.close()
 `examples/closed_loop.py` is this loop, complete: the camera starts pointed 7° off the target
 and corrects its pointing from each image (the target's centroid); in four steps it is within
 0.4°, with MuJoCo or Isaac Sim behind it. Without `--steps`, the examples render a scripted
-stand-in for a simulation (`orbital_earth.steps.demo_steps`: a circular orbit, a tumbling
-target, a camera closing in along the V-bar); `python -m orbital_earth.steps` prints its steps.
+stand-in for a simulation (`orbital_worlds.steps.demo_steps`: a circular orbit, a tumbling
+target, a camera closing in along the V-bar); `python -m orbital_worlds.steps` prints its steps.
 
 ## 2. The stage: your engine's world placed on the Earth
 
-Engines work in a local Cartesian world in metres; orbital-earth works in ECEF (WGS84). The
+Engines work in a local Cartesian world in metres; orbital-worlds works in ECEF (WGS84). The
 link is a rigid transform, `world_to_ecef` (4 × 4): the stage's origin and axes in ECEF
-(`orbital_earth.stage.StageFrame`, NumPy alone, so it imports in Blender's, MuJoCo's or Isaac's
+(`orbital_worlds.stage.StageFrame`, NumPy alone, so it imports in Blender's, MuJoCo's or Isaac's
 Python).
 
 The examples render each step in **the target's LVLH frame at that step** (`Step.stage`): its
@@ -491,11 +491,11 @@ origin at the target, X along the velocity, Z to the zenith, Y completing the ri
 target sits at the origin with the step's attitude, the camera where the simulation put it. A
 manoeuvre of the target moves the stage with it (the next step's position and velocity), a
 manoeuvre of the servicer moves the camera; every frame gets its own `world_to_ecef` in
-`run.json`, and orbital-earth renders the ground moving below. The Earth is below (−Z); at
+`run.json`, and orbital-worlds renders the ground moving below. The Earth is below (−Z); at
 420 km its limb is ~20° below the horizontal plane.
 
 ```python
-from orbital_earth.stage import StageFrame
+from orbital_worlds.stage import StageFrame
 
 stage = StageFrame.lvlh(position_ecef, velocity_ecef)   # or StageFrame.enu(lat, lon, alt)
 stage.world_to_ecef   # 4 x 4, what run.json stores
@@ -504,14 +504,14 @@ stage.nadir()         # unit vector to the Earth's centre, in the stage
 ```
 
 **Cameras.** Pose matrices are `world_from_camera` (4 × 4), the camera looking along its −Z.
-The intrinsics are a pinhole matrix `K` in pixels; `orbital_earth.stage.intrinsics(width,
+The intrinsics are a pinhole matrix `K` in pixels; `orbital_worlds.stage.intrinsics(width,
 height, hfov_deg)` builds it centred. Match it in the engine: Blender sensor fit HORIZONTAL and
 lens = sensor width / (2 tan(hfov / 2)); MuJoCo `fovy` the vertical field of view; USD focal
 length and apertures in tenths of a scene unit.
 
 ## 3. Light in the Earth's units, from the step's state
 
-The Earth and the object must share one exposure, so orbital-earth renders the Earth in the
+The Earth and the object must share one exposure, so orbital-worlds renders the Earth in the
 pixel units of your engine's light. The link is one number per channel, `k_rgb`: **the pixel
 value of a white Lambertian panel square to the Sun, per unit albedo**. Each example measures
 it: a grey Lambertian panel (albedo 0.5) facing the Sun light, rendered alone, its centre value
@@ -523,9 +523,9 @@ sun lamp and USD's `DistantLight` shine along their −Z; MuJoCo's `light.dir` i
 light travels, `−sun`), with the solar disc's 0.53° for soft shadow edges.
 
 **Eclipses.** In low orbit an object spends about a third of each orbit in the Earth's shadow.
-Every step the examples scale their sun by `orbital_earth.eclipse.sunlight_approx(position,
+Every step the examples scale their sun by `orbital_worlds.eclipse.sunlight_approx(position,
 sun)` (NumPy alone): the solar disc cut by the Earth and seen through the air, dimmed and
-reddened, 0 in the umbra. It reads a table of the full model (`orbital_earth.sunlight`, with
+reddened, 0 in the umbra. It reads a table of the full model (`orbital_worlds.sunlight`, with
 PyTorch) and follows it to 0.0044 at worst over 800 random penumbra cases from 180 km to
 40 000 km (`validation/eclipse.py`, which holds it to 0.013; `tests/test_eclipse.py` runs 120
 of them). `run.json`
@@ -534,16 +534,16 @@ records it per frame (`sunlight_rgb`).
 ### Earthshine, made in the loop
 
 The Earth lights the object's faces turned towards it with up to ~30 % of the Sun's
-irradiance; in low orbit it is the main light on the dark side. orbital-earth renders it as an
+irradiance; in low orbit it is the main light on the dark side. orbital-worlds renders it as an
 equirectangular HDR map: the light arriving at a point from every direction (Earth, clouds and
 air, without the solar disc). A map is the Earth seen from one place at one instant, and the
 object does not stay there: it moves 7.7 km a second, what is below changes, and in the shadow
 the Earth below turns dark. So the examples have the maps made **in the loop, for the state of
-the step**, by `orbital-earth serve` (`orbital_earth.server`), a process that keeps orbital-earth
+the step**, by `orbital-worlds serve` (`orbital_worlds.server`), a process that keeps orbital-worlds
 loaded and answers requests on its standard input:
 
 - the engine starts it (`--globe`, `--server-python`; on Windows through WSL, where PyTorch runs
-  several times faster: `orbital_earth.client.EarthServer`), with at most `--server-vram` GB of
+  several times faster: `orbital_worlds.client.EarthServer`), with at most `--server-vram` GB of
   the GPU (default 8: the rest stays the engine's; the tiled Earth at 1080p needs more than 6);
 - every `--environment-every` seconds of the steps' time (default 1 s; 0: every step) it asks
   for the map at the step's target, in the step's stage axes, and lights with it until the next
@@ -561,7 +561,7 @@ Through a sunset (70 s at 2 frames a second, a map a second) the Earth's light o
 falls from 3.4e-4 to 5.7e-5 of the Sun's, frame after frame. Each engine rescales the maps to
 its own light by `k_rgb / k_server`:
 
-- **Blender:** the map is the world shader (orbital-earth's latlong layout is Blender's own, no
+- **Blender:** the map is the world shader (orbital-worlds's latlong layout is Blender's own, no
   rotation). `--check-earthshine` renders a Lambertian panel facing nadir, ahead, left, behind
   and right under the world alone against the integral of the map: within 0.4 %.
 - **MuJoCo:** its rasteriser has no environment lighting and draws 8 lights. For every map the
@@ -591,8 +591,8 @@ divides by it. At night over Hawaii the raw MuJoCo frame spans 0–0.43 for a ra
 of the full Sun. Against the night Earth a satellite lit by it alone is a dark silhouette: its
 faces return less than the Earth behind them sends.
 
-Offline, `orbital-earth environment` makes one map and `orbital-earth environments --plan`
-makes a series from a plan (`orbital_earth.stage.write_environment_plan`, `EnvironmentSeries`)
+Offline, `orbital-worlds environment` makes one map and `orbital-worlds environments --plan`
+makes a series from a plan (`orbital_worlds.stage.write_environment_plan`, `EnvironmentSeries`)
 for runs whose trajectory is known beforehand.
 
 ## 4. Your assets
@@ -621,7 +621,7 @@ through a file, a 32-bit EXR, RLE, lossless); do not bake AgX or Filmic into the
 **Several vehicles** (a formation, a crossing) render in the same
 scene from the steps' `"objects"`, each hiding and shadowing the others:
 [blender-multisatellite.md](blender-multisatellite.md) (the format, what is refused, what is
-written; `python -m orbital_earth.steps --crossing 3` writes a ready-made crossing).
+written; `python -m orbital_worlds.steps --crossing 3` writes a ready-made crossing).
 
 In the loop (`--compose`) the Earth is asked for when the step arrives, so the server renders it
 while Blender renders the target. The frame is read back once, in memory: Cycles' render result
@@ -834,13 +834,13 @@ answer.
 ### Your own engine
 
 Any renderer that gives linear RGBA for a camera pose works: read the steps
-(`orbital_earth.steps.read_steps`), light the scene from each (`Step.stage`, `stage.sun`,
+(`orbital_worlds.steps.read_steps`), light the scene from each (`Step.stage`, `stage.sun`,
 `sunlight_approx`, the maps of `EarthServer.environment` through `EarthLightLoop`), and write
-the run folder with `orbital_earth.stage.RunWriter`:
+the run folder with `orbital_worlds.stage.RunWriter`:
 
 ```python
-from orbital_earth.stage import RunWriter, intrinsics
-from orbital_earth.steps import read_steps, reply
+from orbital_worlds.stage import RunWriter, intrinsics
+from orbital_worlds.steps import read_steps, reply
 
 K = intrinsics(1280, 720, 50.0)
 writer = None
@@ -851,7 +851,7 @@ for step in read_steps("-"):
     reply(name=step.name, rgba=f"runs/mine/{step.name}.npy")
 ```
 
-The contract (`run.json` plus one `.npy` per frame) is documented in `orbital_earth/stage.py`.
+The contract (`run.json` plus one `.npy` per frame) is documented in `orbital_worlds/stage.py`.
 The colour is *not* premultiplied by the alpha; pixels where the Earth shows have alpha 0.
 
 ### Several cameras
@@ -906,7 +906,7 @@ the rest is the Earth's server. Blender's with `iterate` is ~23 ms (the draw and
 the crop 6). Isaac's capture at 2 subframes is 33-36 ms: the step is bound by the GPU's work as
 a whole, shared with the Earth.
 
-**Afterwards**, in an environment with orbital-earth and PyTorch:
+**Afterwards**, in an environment with orbital-worlds and PyTorch:
 
     python examples/compose.py --run runs/my-sat --globe <globe> --tiles <tiles> --video 30
 
@@ -925,7 +925,7 @@ undone) and applies the camera look. The exposure is planned over the whole sequ
 - **Premultiplied alpha.** Blender's EXR and many engines premultiply colour by alpha. The run
   contract wants straight colour: divide by alpha where it is above zero.
 - **Tone curves.** Composing in display space (sRGB, AgX, Filmic) breaks the shared exposure.
-  Compose linear and let orbital-earth apply the look once.
+  Compose linear and let orbital-worlds apply the look once.
 - **Time.** The step's `utc` drives the Sun, the eclipse, the Earth's light and the Earth
   itself: send the instant your simulation is at.
 - **Clipping planes.** Space scenes span 10 cm to kilometres; set near and far planes to match

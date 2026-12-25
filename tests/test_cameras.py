@@ -14,8 +14,8 @@ import numpy as np
 import pytest
 import torch
 
-from orbital_earth import Camera, EarthRenderer
-from orbital_earth.frames import as_utc
+from orbital_worlds import Camera, EarthRenderer
+from orbital_worlds.frames import as_utc
 from test_reuse import HAS_WARP, WARP_DEVICES, WHEN, H, W, _cameras, _renderer, _sequence
 
 pytestmark = pytest.mark.skipif(not HAS_WARP, reason="needs warp-lang")
@@ -27,7 +27,7 @@ LAST = range(N - 6, N)
 def samples_alone(monkeypatch):
     """What the cameras share through their samples: none drawn from another's image, which would
     come first (tests/test_turn.py)."""
-    from orbital_earth.fast.turn import Turns
+    from orbital_worlds.fast.turn import Turns
 
     monkeypatch.setattr(Turns, "serves", lambda self: False)
 
@@ -57,7 +57,7 @@ def _in_turn(first, second, device, reanchor="spread"):
 
 @pytest.mark.parametrize("device", WARP_DEVICES)
 def test_cameras_that_see_the_same_ground_share_its_samples(device, monkeypatch):
-    from orbital_earth.fast import reuse
+    from orbital_worlds.fast import reuse
 
     first = _cameras(n=N)
     alone = _sequence(_renderer("world", device=device), first)
@@ -95,7 +95,7 @@ def test_a_guest_has_no_samples_of_its_own_and_leaves_without_a_slow_frame(devic
     """A camera whose ground another sees keeps no ring; as it turns away it draws on from what
     the other holds while its own is built, two classes a frame, and is as good as production's
     all the way; back on the ground it left, a guest again."""
-    from orbital_earth.fast import reuse
+    from orbital_worlds.fast import reuse
 
     classes, sample = [0], reuse._View.sample
 
@@ -130,7 +130,7 @@ def test_a_guest_has_no_samples_of_its_own_and_leaves_without_a_slow_frame(devic
 def _drawn(monkeypatch):
     """draw(renderer, camera, when): how the frame was made, "guest", "ring" or "production", and
     the classes rendered for it."""
-    from orbital_earth.fast import reuse
+    from orbital_worlds.fast import reuse
 
     classes, sample = [0], reuse._View.sample
 
@@ -299,7 +299,7 @@ def test_a_camera_let_go_leaves_the_others_as_they_were(device):
 def test_borrowed_samples_follow_the_light_as_their_owners_do(device, monkeypatch):
     """The hour moving 0.4 s a frame under a low Sun: what a camera takes from another at its very
     place is what that one draws (its samples as old)."""
-    from orbital_earth.fast import reuse
+    from orbital_worlds.fast import reuse
 
     masks = []
     finish = reuse._View.finish
@@ -421,7 +421,7 @@ def test_a_single_patch_is_one_with_several_cameras_too(monkeypatch):
 def test_the_servers_sequences_are_a_camera_each(device):
     """Two sequences in turn, their Earths sent ahead together: the first's frames are its own
     alone, to the bit; the second's borrow; a sequence that ends leaves its camera to a new one."""
-    from orbital_earth.server import TURN_ROUNDS, Session
+    from orbital_worlds.server import TURN_ROUNDS, Session
 
     first = _cameras(n=24)
     looks = {"a": first, "b": [_beside(c) for c in first]}
@@ -463,7 +463,7 @@ def test_the_servers_sequences_are_a_camera_each(device):
 
 def _asked(names):
     """A session's cameras for requests of these sequences: (the most at once, the last's)."""
-    from orbital_earth.server import Session
+    from orbital_worlds.server import Session
 
     class Renderer:
         device, camera_model = "cpu", types.SimpleNamespace(k=(1.0, 1.0, 1.0))
@@ -493,7 +493,7 @@ def test_clips_that_follow_one_another_are_one_camera(length):
 
 
 def test_sequences_in_turn_are_a_camera_each_up_to_a_limit():
-    from orbital_earth.server import CAMERAS_MAX, IDLE_REQUESTS
+    from orbital_worlds.server import CAMERAS_MAX, IDLE_REQUESTS
 
     for n in (2, 3, CAMERAS_MAX):
         most, got, _ = _asked([f"{i % n}" for i in range(20 * n)])

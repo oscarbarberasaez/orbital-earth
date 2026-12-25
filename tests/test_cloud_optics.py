@@ -1,4 +1,4 @@
-"""The clouds' reflectance table (orbital_earth.cloud_optics): its reads against DISORT, the
+"""The clouds' reflectance table (orbital_worlds.cloud_optics): its reads against DISORT, the
 exact inverse of the own reflectance, the factor on the march and the legacy switch."""
 
 import math
@@ -6,8 +6,8 @@ import math
 import pytest
 import torch
 
-from orbital_earth.atmosphere import Atmosphere
-from orbital_earth.cloud_optics import CloudOptics, solar_declination, viirs_mu0
+from orbital_worlds.atmosphere import Atmosphere
+from orbital_worlds.cloud_optics import CloudOptics, solar_declination, viirs_mu0
 
 DEV = "cuda" if torch.cuda.is_available() else "cpu"
 

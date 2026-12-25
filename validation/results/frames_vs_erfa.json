@@ -1,6 +1,6 @@
 {
  "name": "frames_vs_erfa",
- "claim": "the Sun's direction within 0.011 deg and distance within 8.5e-5 AU for 1950-2050, the ECI -> ECEF rotation within 0.0042 deg for 1972-2050, of ERFA (orbital_earth/frames.py)",
+ "claim": "the Sun's direction within 0.011 deg and distance within 8.5e-5 AU for 1950-2050, the ECI -> ECEF rotation within 0.0042 deg for 1972-2050, of ERFA (orbital_worlds/frames.py)",
  "passed": true,
  "checks": [
   {

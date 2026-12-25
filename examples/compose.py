@@ -1,9 +1,9 @@
 """Compose the Earth behind the objects a render engine drew: a run of
 examples/blender_render_target.py, examples/mujoco_render_target.py or
-examples/isaac_render_target.py (or your own, see orbital_earth.stage).
+examples/isaac_render_target.py (or your own, see orbital_worlds.stage).
 
 For every frame of the run: the camera of the engine placed in ECEF with the run's (or the
-frame's) stage-to-ECEF transform, the Earth rendered by orbital-earth for that camera at the
+frame's) stage-to-ECEF transform, the Earth rendered by orbital-worlds for that camera at the
 frame's UTC in the units of the engine's light (its calibrated k_rgb), the object composed over
 it with its alpha, and the camera look. With several frames the exposure is planned over the
 sequence (look.plan_exposure: no flicker, no lag); with one, metered on the composition.
@@ -24,14 +24,14 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from orbital_earth import Camera, CameraModel, EarthRenderer, composite_hdr, look
+from orbital_worlds import Camera, CameraModel, EarthRenderer, composite_hdr, look
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--run", type=Path, required=True, help="a run folder of an engine")
-    parser.add_argument("--globe", required=True, help="global product (orbital-earth globe)")
+    parser.add_argument("--globe", required=True, help="global product (orbital-worlds globe)")
     parser.add_argument("--tiles", help="a tiled product: full resolution wherever it looks")
     parser.add_argument("--patch", help="a patch covering the views")
     parser.add_argument("--data", help="data root to build the views' patch (without --tiles)")
@@ -53,8 +53,8 @@ def main():
                       f["utc"]))  # fmt: skip
     patch = a.patch
     if patch is None and a.tiles is None and a.data:
-        from orbital_earth.data.layout import Inputs
-        from orbital_earth.data.scene import build_scene_patch
+        from orbital_worlds.data.layout import Inputs
+        from orbital_worlds.data.scene import build_scene_patch
 
         day = a.date or views[0][1][:10]
         patch = a.run / "patch"

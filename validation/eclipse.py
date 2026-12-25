@@ -1,5 +1,5 @@
-"""The eclipse table (`orbital_earth.eclipse.sunlight_approx`, NumPy alone) against the full
-model it tabulates (`orbital_earth.sunlight`, PyTorch).
+"""The eclipse table (`orbital_worlds.eclipse.sunlight_approx`, NumPy alone) against the full
+model it tabulates (`orbital_worlds.sunlight`, PyTorch).
 
 800 random cases in the penumbra: a place at random, an altitude from 180 km to 40 000 km
 (log-uniform), and a Sun direction whose line from the place passes the Earth between 4 widths
@@ -20,9 +20,9 @@ import numpy as np
 from _common import report
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
-from orbital_earth.constants import EARTH_RADIUS  # noqa: E402
-from orbital_earth.eclipse import sunlight_approx  # noqa: E402
-from orbital_earth.render import sunlight  # noqa: E402
+from orbital_worlds.constants import EARTH_RADIUS  # noqa: E402
+from orbital_worlds.eclipse import sunlight_approx  # noqa: E402
+from orbital_worlds.render import sunlight  # noqa: E402
 from test_eclipse import _grazing  # noqa: E402  (the cases of the unit test)
 
 

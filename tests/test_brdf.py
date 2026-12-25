@@ -1,4 +1,4 @@
-"""The land's bidirectional reflectance (orbital_earth.brdf): the MODIS kernels against the
+"""The land's bidirectional reflectance (orbital_worlds.brdf): the MODIS kernels against the
 ATBD, the anchor at the NBAR's geometry, the Warp kernels against the PyTorch code and the
 switch of the renderer."""
 
@@ -9,8 +9,8 @@ import numpy as np
 import pytest
 import torch
 
-from orbital_earth import brdf
-from orbital_earth.atmosphere import Atmosphere
+from orbital_worlds import brdf
+from orbital_worlds.atmosphere import Atmosphere
 
 HAS_WARP = importlib.util.find_spec("warp") is not None
 
@@ -109,7 +109,7 @@ def test_the_switch_follows_the_product():
 def test_the_warp_kernel_matches_the_torch_code():
     import warp as wp
 
-    from orbital_earth.fast import kernels as k
+    from orbital_worlds.fast import kernels as k
 
     @wp.kernel
     def run(g: wp.array(dtype=wp.vec4), out: wp.array(dtype=float)):
@@ -136,7 +136,7 @@ def test_the_warp_kernel_matches_the_torch_code():
 def test_the_renderer_applies_it_to_the_land_only():
     # the synthetic globe of test_fast: ocean west of 0 E, land east. With the factor on, a
     # view of the sea (its glint included) stays to the bit; one of the land changes
-    from orbital_earth import Camera
+    from orbital_worlds import Camera
     from test_fast import SUN, WHEN, _renderer
 
     off, on = _renderer("cpu"), _renderer("cpu", aod="brdf")
@@ -153,7 +153,7 @@ def test_ice_stays_lambertian_and_the_factor_is_held_at_its_fitted_range():
     # behind the viewer) under a noon Sun of 80 deg: F / F_noon is ~21 there (8.5 / 0.41); it
     # is held at brdf_max (3, the most the fit's geometries reached), and ice and snow (white
     # and bright: Atmosphere.ice_share) take none of it, as the sea
-    from orbital_earth._core import EARTH_RADIUS as R0
+    from orbital_worlds._core import EARTH_RADIUS as R0
 
     atm = Atmosphere({"multiple_scattering": False}, torch.device("cpu"))
     point = torch.tensor([R0, 0.0, 0.0], dtype=torch.float64)

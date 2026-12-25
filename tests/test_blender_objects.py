@@ -1,6 +1,6 @@
 """examples/blender_render_target.py with the steps' "objects" (more vehicles in one scene;
 docs/blender-multisatellite.md), rendered on the CPU with Cycles and drawn with EEVEE (Blender
-needed: on the PATH, at its Windows default, or ORBITAL_EARTH_BLENDER).
+needed: on the PATH, at its Windows default, or ORBITAL_WORLDS_BLENDER).
 
 A step without objects, or with an empty list, is the single vehicle's run (its frame bit for
 bit, its run.json without the vehicles' fields); an inactive vehicle is nowhere (neither seen
@@ -26,13 +26,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from orbital_earth.frames import intrinsics
-from orbital_earth.stage import look_at_gl
-from orbital_earth.steps import REPLY, Step, crossing_steps, object_dict
+from orbital_worlds.frames import intrinsics
+from orbital_worlds.stage import look_at_gl
+from orbital_worlds.steps import REPLY, Step, crossing_steps, object_dict
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT = Path(r"C:\Program Files\Blender Foundation\Blender 5.3\blender.exe")
-BLENDER = (os.environ.get("ORBITAL_EARTH_BLENDER") or shutil.which("blender")
+BLENDER = (os.environ.get("ORBITAL_WORLDS_BLENDER") or shutil.which("blender")
            or (str(DEFAULT) if DEFAULT.exists() else None))  # fmt: skip
 pytestmark = pytest.mark.skipif(BLENDER is None, reason="needs Blender")
 UTC = "2026-09-22T21:45:20Z"

@@ -12,7 +12,7 @@ import pytest
 pytest.importorskip("torch")
 pytest.importorskip("warp")
 
-from orbital_earth.client import EarthServer  # noqa: E402
+from orbital_worlds.client import EarthServer  # noqa: E402
 
 TESTS = Path(__file__).resolve().parent
 SERVER = """
@@ -21,7 +21,7 @@ sys.path[:0] = [{repo!r}, {tests!r}]
 out = sys.stdout.buffer
 sys.stdout = sys.stderr
 from test_reuse import _renderer
-from orbital_earth.server import Session
+from orbital_worlds.server import Session
 session = Session(_renderer({reuse!r}, "whole", device="cpu"))
 session.run(sys.stdin.buffer, out)
 with open({names!r}, "w", encoding="utf-8") as f:

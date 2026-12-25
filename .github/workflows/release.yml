@@ -16,7 +16,7 @@ jobs:
       - name: The tag is the package's version
         if: github.event_name == 'release'
         run: |
-          version=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' orbital_earth/__init__.py)
+          version=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' orbital_worlds/__init__.py)
           test "v${version}" = "${GITHUB_REF_NAME}" || { echo "tag ${GITHUB_REF_NAME} != v${version}"; exit 1; }
       - run: uv build
       - run: uvx twine check --strict dist/*

@@ -4,8 +4,8 @@ from datetime import timedelta
 import numpy as np
 import pytest
 
-from orbital_earth.frames import as_utc
-from orbital_earth.stage import (
+from orbital_worlds.frames import as_utc
+from orbital_worlds.stage import (
     EnvironmentSeries,
     StageFrame,
     environment_offset,
@@ -28,7 +28,7 @@ def _moving_frame(start):
 
 
 def _fake_maps(folder, plan):
-    """Stand-in for `orbital-earth environments`: empty maps with their JSON."""
+    """Stand-in for `orbital-worlds environments`: empty maps with their JSON."""
     for m in plan["maps"]:
         (folder / f"{m['name']}.hdr").write_bytes(b"")
         meta = {"k_rgb": [1.0, 1.0, 1.0], "utc": m["utc"], "position_ecef": m["position_ecef"]}
@@ -79,7 +79,7 @@ def test_the_hdr_reader_reads_what_opencv_writes(tmp_path):
 
 
 def _old_run_json(writer):
-    """run.json as RunWriter wrote it in full after every frame (orbital-earth 1.0.0)."""
+    """run.json as RunWriter wrote it in full after every frame (orbital-worlds 1.0.0)."""
     run = {"engine": writer.engine, "width": writer.width, "height": writer.height,
            "K": np.asarray(writer.K).tolist(),
            "world_to_ecef": writer.frame.world_to_ecef.tolist(),
@@ -90,7 +90,7 @@ def _old_run_json(writer):
 
 
 def _frames(n, start=0):
-    from orbital_earth.stage import look_at_gl
+    from orbital_worlds.stage import look_at_gl
 
     rng = np.random.default_rng(start)
     when = as_utc("2026-09-22T22:20:00Z")
@@ -103,7 +103,7 @@ def _frames(n, start=0):
 
 
 def test_run_json_is_complete_after_every_frame_and_the_same_bytes_as_before(tmp_path):
-    from orbital_earth.stage import RunWriter
+    from orbital_worlds.stage import RunWriter
 
     K = np.array([[10.0, 0, 4], [0, 10.0, 3], [0, 0, 1]])
     frame0 = StageFrame.enu(21.0, -157.5, 420e3)
@@ -134,7 +134,7 @@ def test_run_json_is_complete_after_every_frame_and_the_same_bytes_as_before(tmp
 
 
 def test_frames_written_in_the_background_are_the_same_files(tmp_path):
-    from orbital_earth.stage import RunWriter
+    from orbital_worlds.stage import RunWriter
 
     K = np.eye(3)
     frame0 = StageFrame.enu(0.0, 0.0, 400e3)
@@ -160,7 +160,7 @@ def test_frames_written_in_the_background_are_the_same_files(tmp_path):
 
 
 def test_a_run_of_entries_alone_has_the_same_run_json_and_no_arrays(tmp_path):
-    from orbital_earth.stage import RunWriter
+    from orbital_worlds.stage import RunWriter
 
     K = np.eye(3)
     frame0 = StageFrame.enu(0.0, 0.0, 400e3)
@@ -177,9 +177,9 @@ def test_a_run_of_entries_alone_has_the_same_run_json_and_no_arrays(tmp_path):
 
 
 def test_the_circular_orbit_keeps_its_radius_and_closes_after_a_period():
-    from orbital_earth.constants import GM
-    from orbital_earth.frames import eci_to_ecef, geodetic_to_ecef
-    from orbital_earth.stage import circular_orbit
+    from orbital_worlds.constants import GM
+    from orbital_worlds.frames import eci_to_ecef, geodetic_to_ecef
+    from orbital_worlds.stage import circular_orbit
 
     start = as_utc("2026-09-22T22:20:00Z")
     orbit = circular_orbit(start, 21.0, -157.5, 420e3, 51.6)

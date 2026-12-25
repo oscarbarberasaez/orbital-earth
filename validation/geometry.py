@@ -1,8 +1,8 @@
 """The WGS84 ellipsoid rendered as a sphere in a stretched space, against the ellipsoid itself.
 
 The renderer carries the camera and its rays into a space stretched by a / b along z, cuts
-them with the sphere of radius a there (`orbital_earth._core.ray_sphere`) and reads the
-textures at the geodetic latitude `orbital_earth._core.geodetic` gives for the stretched
+them with the sphere of radius a there (`orbital_worlds._core.ray_sphere`) and reads the
+textures at the geodetic latitude `orbital_worlds._core.geodetic` gives for the stretched
 point's latitude. This script cuts the same rays with the ellipsoid in ECEF (the quadratic of
 x² / a² + y² / a² + z² / b² = 1, in float64), takes that point's geodetic latitude in closed
 form (on the surface, tan φ = z / ((1 − e²) p)), and compares: the ground point (the
@@ -25,9 +25,9 @@ import numpy as np
 import torch
 from _common import report
 
-from orbital_earth._core import earth_shape, geodetic, ray_sphere
-from orbital_earth.constants import EARTH_RADIUS, POLAR_RADIUS
-from orbital_earth.frames import geodetic_to_ecef
+from orbital_worlds._core import earth_shape, geodetic, ray_sphere
+from orbital_worlds.constants import EARTH_RADIUS, POLAR_RADIUS
+from orbital_worlds.frames import geodetic_to_ecef
 
 A, B = EARTH_RADIUS, POLAR_RADIUS
 E2 = 1 - (B / A) ** 2

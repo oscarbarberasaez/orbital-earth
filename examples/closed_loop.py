@@ -10,7 +10,7 @@ control.
 
 Everything after `--` is the engine's command line (any of the three examples, with
 `--steps -`; with `--drop-raw` also `--timing`, whose target box stands in for the frame);
-the engine is run as a subprocess (orbital_earth.client.EngineSession) and fed one step at a
+the engine is run as a subprocess (orbital_worlds.client.EngineSession) and fed one step at a
 time, each built from the answer to the previous one.
 """
 
@@ -27,9 +27,9 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from orbital_earth.client import EngineSession  # noqa: E402
-from orbital_earth.frames import intrinsics  # noqa: E402
-from orbital_earth.steps import (  # noqa: E402
+from orbital_worlds.client import EngineSession  # noqa: E402
+from orbital_worlds.frames import intrinsics  # noqa: E402
+from orbital_worlds.steps import (  # noqa: E402
     demo_steps,
     matrix_to_quaternion,
     quaternion_to_matrix,

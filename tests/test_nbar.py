@@ -1,4 +1,4 @@
-"""The MODIS NBAR (orbital_earth.data.nbar): the product of a day, the COG reader by ranges,
+"""The MODIS NBAR (orbital_worlds.data.nbar): the product of a day, the COG reader by ranges,
 the resampling from the sinusoidal grid and the land's albedo made from it."""
 
 import json
@@ -10,8 +10,8 @@ import cv2
 import numpy as np
 import pytest
 
-from orbital_earth.data import nbar
-from orbital_earth.data.patch import STRETCH_IN, STRETCH_OUT, srgb_decode
+from orbital_worlds.data import nbar
+from orbital_worlds.data.patch import STRETCH_IN, STRETCH_OUT, srgb_decode
 
 
 def test_the_product_of_a_day_is_the_one_centred_on_it():
@@ -166,7 +166,7 @@ def test_a_patch_with_the_nbar_changes_the_land_alone(tmp_path):
     # the polar tile of test_data's ice test (ice, desert, sea from west to east) with an NBAR
     # day over it (the sinusoidal tiles h18v00 and h18v01 meet at 80 N): the desert takes the
     # NBAR's level; the ice, the sea and the clouds' own reflectance stay as they were
-    from orbital_earth.data.patch import build_patch
+    from orbital_worlds.data.patch import build_patch
 
     day, bm = tmp_path / "day" / "2026-09-22" / "7", tmp_path / "bm"
     day.mkdir(parents=True)

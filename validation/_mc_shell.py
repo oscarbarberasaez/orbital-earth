@@ -1,5 +1,5 @@
 """Backward Monte Carlo of the radiance leaving the top of a spherical-shell atmosphere (the
-profiles of orbital_earth.Atmosphere's defaults), per unit solar irradiance: the generator of
+profiles of orbital_worlds.Atmosphere's defaults), per unit solar irradiance: the generator of
 tests/data/mc_toa.json, written apart from the renderer (it reads only the coefficients).
 
 Geometry: a spherical Earth R0, the atmosphere's top at R0 + 100 km, a camera 420 km up looking
@@ -36,8 +36,8 @@ import time
 import numpy as np
 import torch
 
-from orbital_earth._core import EARTH_RADIUS as R0
-from orbital_earth.atmosphere import Atmosphere  # only to read the coefficients
+from orbital_worlds._core import EARTH_RADIUS as R0
+from orbital_worlds.atmosphere import Atmosphere  # only to read the coefficients
 
 dev = torch.device(os.environ.get("MC_DEVICE", "cuda" if torch.cuda.is_available() else "cpu"))
 if dev.type == "cuda":
@@ -321,7 +321,7 @@ def main():
     N = int(sys.argv[3])
     vzas = [float(v) for v in sys.argv[4].split(",")] if len(sys.argv) > 4 else [0.0, 40.0, 65.0]
     suns_spec = [(sza, raz) for sza in (30.0, 60.0) for raz in (0.0, 90.0, 180.0)]
-    phase = ("its tabulated Mie phase (orbital_earth/aerosol_table.json: OPAC maritime clean)"
+    phase = ("its tabulated Mie phase (orbital_worlds/aerosol_table.json: OPAC maritime clean)"
              if TAB is not None else f"HG g {P['g']}")  # fmt: skip
     what = ("Top-of-atmosphere radiance per unit solar irradiance (path plus ground) seen from "
             "420 km, by a backward Monte Carlo of the default Atmosphere (spherical shell, delta "

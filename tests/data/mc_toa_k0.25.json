@@ -1,5 +1,5 @@
 {
- "what": "Top-of-atmosphere radiance per unit solar irradiance (path plus ground) seen from 420 km, by a backward Monte Carlo of the default Atmosphere (spherical shell, delta tracking, next-event estimation of the Sun, Rayleigh + the aerosol with its tabulated Mie phase (orbital_earth/aerosol_table.json: OPAC maritime clean), ozone, a Lambertian ground of albedo A; 4 M photons per view and channel; the aerosol's coefficients times 0.25). Written independently of the package's renderer, from its default coefficients.",
+ "what": "Top-of-atmosphere radiance per unit solar irradiance (path plus ground) seen from 420 km, by a backward Monte Carlo of the default Atmosphere (spherical shell, delta tracking, next-event estimation of the Sun, Rayleigh + the aerosol with its tabulated Mie phase (orbital_worlds/aerosol_table.json: OPAC maritime clean), ozone, a Lambertian ground of albedo A; 4 M photons per view and channel; the aerosol's coefficients times 0.25). Written independently of the package's renderer, from its default coefficients.",
  "params": {
   "ray": [
    7.449999884556746e-06,

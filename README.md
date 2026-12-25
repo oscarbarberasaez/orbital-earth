@@ -1,12 +1,16 @@
-# orbital-earth
+# orbital-worlds
 
-[![Tests](https://github.com/oscarbarberasaez/orbital-earth/actions/workflows/tests.yml/badge.svg)](https://github.com/oscarbarberasaez/orbital-earth/actions/workflows/tests.yml)
+[![Tests](https://github.com/oscarbarberasaez/orbital-worlds/actions/workflows/tests.yml/badge.svg)](https://github.com/oscarbarberasaez/orbital-worlds/actions/workflows/tests.yml)
 
-A physically based Earth seen from orbit, rendered on the GPU behind objects rendered in
-Blender, MuJoCo, NVIDIA Isaac Sim or any renderer that gives an RGBA image and a camera pose
-(see [docs/assets.md](docs/assets.md): your satellites and simulations over the Earth).
+The Earth, the Moon and Mars seen from orbit, physically based and rendered on the GPU behind
+objects rendered in Blender, MuJoCo, NVIDIA Isaac Sim or any renderer that gives an RGBA image
+and a camera pose (see [docs/assets.md](docs/assets.md): your satellites and simulations over the
+Earth; [docs/moon.md](docs/moon.md) and [docs/mars.md](docs/mars.md): over the Moon and Mars).
 
-Its parts:
+Until 2.0.0 it was called orbital-earth: `import orbital_earth` and the `orbital-earth` command
+still work, the import with a warning.
+
+The Earth's parts:
 
 - **Clouds.** The real clouds of a chosen day, from NASA VIIRS imagery, drawn as a volume:
   - self-shadowing and shadows on the ground;
@@ -37,10 +41,10 @@ for its image):
 [Choosing a preset](docs/assets.md#choosing-a-preset) and
 [Fastest setup](docs/assets.md#fastest-setup-native-server-sharedmemory-and-pipelining).
 
-[![A whole low orbit in one minute](docs/images/orbit_poster.jpg)](https://github.com/oscarbarberasaez/orbital-earth/releases/download/v2.0.0/orbit_1min_1080p60.mp4)
+[![A whole low orbit in one minute](docs/images/orbit_poster.jpg)](https://github.com/oscarbarberasaez/orbital-worlds/releases/download/v2.0.0/orbit_1min_1080p60.mp4)
 
 *A whole orbit at 420 km and 50° of inclination in one minute (1080p, 60 fps,
-[orbit_1min_1080p60.mp4](https://github.com/oscarbarberasaez/orbital-earth/releases/download/v2.0.0/orbit_1min_1080p60.mp4), 38 MB, in the release v2.0.0): the clouds of
+[orbit_1min_1080p60.mp4](https://github.com/oscarbarberasaez/orbital-worlds/releases/download/v2.0.0/orbit_1min_1080p60.mp4), 38 MB, in the release v2.0.0): the clouds of
 2026-09-22 at the imagery's full ~490 m wherever the camera looks, the dusk, the night side
 lit by the Moon with its cities, the sunrise. Rendered with `examples/render_orbit.py`.*
 
@@ -103,32 +107,32 @@ full-resolution patch, down to ~2.5 GB (~0.8 GB without the patch).
     # or with pip, e.g. in Isaac Sim's Python (torch, numpy and OpenCV are already there)
     python -m pip install -e . --no-deps
 
-The package alone renders a ready-made product and serves the engines (`orbital-earth serve`):
+The package alone renders a ready-made product and serves the engines (`orbital-worlds serve`):
 on the CPU, without Warp, SciPy, sgp4, ecCodes or h5py, `render` and `serve` start on the
 global product alone, with no tiled product. The `data` extra (scipy, sgp4, eccodes, h5py) is
 needed only to build the products. The `fast` extra (NVIDIA Warp, `warp-lang`; or
 `python -m pip install warp-lang`) adds the warp backend, a single GPU kernel per frame on an
 NVIDIA GPU (see Backends and quality tiers); install it in the Python that runs
-`orbital-earth serve` for the engines. On Windows, running the server natively in a Windows
+`orbital-worlds serve` for the engines. On Windows, running the server natively in a Windows
 CUDA venv (instead of WSL2) automatically uses same-host SharedMemory and local NTFS writes,
 giving the highest frame rates across MuJoCo, Blender and Isaac Sim (see
 [Fastest setup](docs/assets.md#fastest-setup-native-server-sharedmemory-and-pipelining)). PyTorch's
 wheels on PyPI for Windows have no CUDA: install PyTorch's CUDA build first (as above). With Triton
 installed (Linux) the PyTorch backend's long elementwise chains are compiled into fused kernels;
-otherwise they run eagerly (`ORBITAL_EARTH_COMPILE=0|1` forces it).
+otherwise they run eagerly (`ORBITAL_WORLDS_COMPILE=0|1` forces it).
 
 ## Quick start with a ready-made product
 
 To see a first image without downloading or building the data (no extra needed), take the
 global product of 2026-09-22 (~2.6 km, built by this version with
 `globe --at 2026-09-22T22:20:00Z`: the water fractions, the NBAR land and the day's aerosol)
-from the [release v2.0.0](https://github.com/oscarbarberasaez/orbital-earth/releases/tag/v2.0.0)
+from the [release v2.0.0](https://github.com/oscarbarberasaez/orbital-worlds/releases/tag/v2.0.0)
 (302 MB; its SHA-256 is in docs/data.md):
 
-    curl -LO https://github.com/oscarbarberasaez/orbital-earth/releases/download/v2.0.0/globe-2026-09-22.zip
+    curl -LO https://github.com/oscarbarberasaez/orbital-worlds/releases/download/v2.0.0/globe-2026-09-22.zip
     unzip globe-2026-09-22.zip
     echo '{"over": [30, -165, 3000e3], "look_at": [15, -140], "width": 1920, "height": 1080, "hfov_deg": 50}' > camera.json
-    orbital-earth render --globe globe-2026-09-22 --camera camera.json --utc 2026-09-22T22:30:00Z --output pacific.png
+    orbital-worlds render --globe globe-2026-09-22 --camera camera.json --utc 2026-09-22T22:30:00Z --output pacific.png
 
 That is the Pacific from 3000 km. At ~2.6 km the global product suits views from that high;
 from a low orbit it blurs, and the tiled product or a patch (below) give the ground its ~490 m.
@@ -142,19 +146,19 @@ below build the same product, and the full-resolution ones, for any date.
 Nothing is downloaded at import time. Pick a date, download its inputs and build the global
 product once:
 
-    orbital-earth download --data D:/earth --date 2026-09-22      # asks before downloading
-    orbital-earth clear    --data D:/earth --date 2026-09-22      # clear-sky composite of the month
-    orbital-earth terrain  --data D:/earth                        # decode ETOPO 2022
-    orbital-earth globe    --data D:/earth --date 2026-09-22 --output D:/earth/globe-2026-09-22
+    orbital-worlds download --data D:/earth --date 2026-09-22      # asks before downloading
+    orbital-worlds clear    --data D:/earth --date 2026-09-22      # clear-sky composite of the month
+    orbital-worlds terrain  --data D:/earth                        # decode ETOPO 2022
+    orbital-worlds globe    --data D:/earth --date 2026-09-22 --output D:/earth/globe-2026-09-22
 
 Then either the tiled product (the whole globe at full resolution: 17.6 GB, ~37 min with 6 processes)
 for cameras that move anywhere:
 
-    orbital-earth tiles --data D:/earth --date 2026-09-22 --globe D:/earth/globe-2026-09-22 --workers 6 --output D:/earth/tiles-2026-09-22
+    orbital-worlds tiles --data D:/earth --date 2026-09-22 --globe D:/earth/globe-2026-09-22 --workers 6 --output D:/earth/tiles-2026-09-22
 
 or, per scene, a patch of the ground a fixed set of cameras sees:
 
-    orbital-earth scene-patch --data D:/earth --date 2026-09-22 --views views.json --output D:/earth/patch-scene
+    orbital-worlds scene-patch --data D:/earth --date 2026-09-22 --views views.json --output D:/earth/patch-scene
 
 For a product meant for an instant (clouds moved by the wind to it, the day's jump on the night
 side), add `--at 2026-09-22T22:20:00Z` to `download`, `globe` and `tiles`.
@@ -170,7 +174,7 @@ publish.
 ## Usage
 
 ```python
-from orbital_earth import Camera, EarthRenderer
+from orbital_worlds import Camera, EarthRenderer
 
 renderer = EarthRenderer("D:/earth/globe-2026-09-22", patch="D:/earth/patch-scene")
 
@@ -224,7 +228,7 @@ lights: [docs/model.md](docs/model.md#camera-look)).
     python examples/render_orbit.py ... --width 3840 --height 2160 --frames 1800 --fps 60 --step-s 0.0166667 --offset-s 680 --scale 0.5
 
 Its options: `--renderer exact` (default: the PyTorch renderer) or `fast` (the warp kernel,
-`orbital_earth.fast`; with `--quality exact` or `realtime`); `--images jpg|png|none` (the
+`orbital_worlds.fast`; with `--quality exact` or `realtime`); `--images jpg|png|none` (the
 frames saved one by one, so that an interrupted run resumes; `none`: only the video);
 `--video stream|end|none` (`stream`: encoded by ffmpeg in segments while the next frames
 render; `end`: from the saved images once they are all there); `--encoder libx264` (default,
@@ -247,7 +251,7 @@ and the provenance in its docstring; Blender runs with `--preset production`:
 `EarthRenderer(..., backend=...)` chooses what computes `render` and `environment`:
 
 - `"torch"` (the default): PyTorch, on the CPU or a GPU. The validated reference.
-- `"warp"`: one NVIDIA Warp kernel per frame on a CUDA GPU (`orbital_earth.fast`, the `fast`
+- `"warp"`: one NVIDIA Warp kernel per frame on a CUDA GPU (`orbital_worlds.fast`, the `fast`
   extra). Each pixel is one GPU thread that follows its ray through every stage in registers
   (the ground hit, the texture reads, the cloud and air marches, the composition, the night
   terms) with the same equations, instead of passes over arrays of millions of rays.
@@ -278,14 +282,14 @@ The warp backend has two tiers, `quality=`:
   comparison, set from what separates two runs of the PyTorch renderer with different random draws:
   mean ΔE00 ≤ 0.3, PSNR ≥ 42 dB, 95 % of the pixels within 2 levels of 8 bits, and limits on flicker
   and on one-frame jumps (each relaxed where those two runs differ more).
-  `orbital_earth.fast.RealtimeOptions` holds its settings.
+  `orbital_worlds.fast.RealtimeOptions` holds its settings.
 
-From the command line, `orbital-earth render` and `orbital-earth serve` take `--backend
+From the command line, `orbital-worlds render` and `orbital-worlds serve` take `--backend
 auto|torch|warp` (default `auto`) and `--quality exact|realtime` (default `exact`);
-`orbital-earth environment` and `environments` take `--backend`. From Python,
+`orbital-worlds environment` and `environments` take `--backend`. From Python,
 `EarthServer.start(..., quality="realtime")` (and `EarthServer.wsl_command`) start the server
 with that quality; without it, the server's default. The engines' examples start
-`orbital-earth serve` with these defaults: on the warp backend where it can run, else on
+`orbital-worlds serve` with these defaults: on the warp backend where it can run, else on
 PyTorch, where the realtime Earth they ask for becomes the exact one (how to tell which ran:
 [Choosing a preset](docs/assets.md#choosing-a-preset)).
 
@@ -337,7 +341,7 @@ compiles the fused kernels: 30 s with PyTorch, 2.1–2.4 s with warp, whose kern
 once per machine and version and then cached on disk (155 s the first time, measured before
 2.0.0). The peak of PyTorch's allocator over these views was 6.4 GB with PyTorch and 5.0 GB
 with warp. Without Triton
-(`ORBITAL_EARTH_COMPILE=0`, or Windows without Triton) the PyTorch backend runs eagerly: slower,
+(`ORBITAL_WORLDS_COMPILE=0`, or Windows without Triton) the PyTorch backend runs eagerly: slower,
 with no compilation.
 
 A video, `examples/render_orbit.py` at 1920 x 1080 on the tiled product: 300 frames a 3.1 s
@@ -367,11 +371,11 @@ astronauts' photographs.
 
 ### Your objects: Blender, MuJoCo, Isaac Sim
 
-orbital-earth draws the Earth; your engine draws the satellite (or the robot, or the debris)
+orbital-worlds draws the Earth; your engine draws the satellite (or the robot, or the debris)
 with a transparent background, composed over the Earth rendered for the same camera, instant
 and light. The simulation runs outside, with its own dynamics, manoeuvres and control: every
 frame it sends a *step* (the instant, the target's position, velocity and attitude, the
-servicer's camera; `orbital_earth/steps.py`), and the engine renders that state. One example per
+servicer's camera; `orbital_worlds/steps.py`), and the engine renders that state. One example per
 engine does it, in the target's LVLH frame of the step:
 
 - `examples/blender_render_target.py` (Cycles): your asset in any format Blender imports
@@ -391,10 +395,10 @@ others see, and [docs/several-cameras.md](docs/several-cameras.md) its rules.
 
 With `--steps -` an engine reads the steps on its standard input as the simulation writes them
 and answers each with the paths of what it rendered, so the simulation can run it in its loop
-(`orbital_earth.client.EngineSession`; `examples/closed_loop.py` corrects a camera's pointing
+(`orbital_worlds.client.EngineSession`; `examples/closed_loop.py` corrects a camera's pointing
 from each image it gets back). Every step lights the scene from its own state: the Sun along the
 ephemeris, eclipsed by the Earth through the air, and the Earth's light made for that place and
-instant by `orbital-earth serve`, a server the engine starts (natively when `--server-python` is a
+instant by `orbital-worlds serve`, a server the engine starts (natively when `--server-python` is a
 local executable, using SharedMemory on the same host, or through WSL on Windows when given a POSIX
 path) and which works while the engine renders; with `--compose` it also renders the Earth behind
 every frame and exposes the sequence as a camera would: metered continuously through the day, the
@@ -446,14 +450,14 @@ With a 5772 K light (`colorTemperature`), Isaac's channels match the default cam
 ### Earthshine
 
 In low orbit the Earth lights the target's faces turned towards it with up to ~30 % of the
-Sun's irradiance. `EarthRenderer.environment` (`orbital-earth environment` in the CLI) renders
+Sun's irradiance. `EarthRenderer.environment` (`orbital-worlds environment` in the CLI) renders
 the light arriving at a point from every direction: the Earth, its clouds and its air, without
 the solar disc. It writes an equirectangular HDR map in the units of the camera model, with a
 JSON beside it giving those units. Use it as the scene's dome light:
 
-    orbital-earth environment --globe D:/earth/globe-2026-09-22 --lat 21 --lon -157.5 --altitude-km 420 --utc 2026-09-22T22:20:00Z --output env.hdr
+    orbital-worlds environment --globe D:/earth/globe-2026-09-22 --lat 21 --lon -157.5 --altitude-km 420 --utc 2026-09-22T22:20:00Z --output env.hdr
 
-The engine examples have these maps made in the loop for every step's state (`orbital-earth
+The engine examples have these maps made in the loop for every step's state (`orbital-worlds
 serve`). The Isaac example does three things with them:
 
 - it brings the map to its light's `k_rgb` through the dome's colour and intensity;
@@ -470,7 +474,7 @@ its colour exactly, so dome lighting in RTX holds to ~±3 % per channel. RTX als
 diffuse by the viewing angle: a face is w(max(θ incidence, θ view)) times a Lambertian one, so
 a face seen at 75° comes out ~23 % darker even when lit square on.
 
-The Blender example uses the map as its world shader, unturned (orbital-earth's latlong layout
+The Blender example uses the map as its world shader, unturned (orbital-worlds's latlong layout
 is Blender's): its `--check-earthshine` matches the map within 0.4 %. MuJoCo has no
 environment light; its example fits seven directional lights and an ambient term to each map,
 their directions chosen for that light (worst panel 8 % in daylight and at night, 1.2 % at
@@ -478,12 +482,12 @@ sunset). See [docs/assets.md](docs/assets.md).
 
 ### Eclipses
 
-`orbital_earth.sunlight(position, utc)` gives the sunlight reaching a point in space relative to
+`orbital_worlds.sunlight(position, utc)` gives the sunlight reaching a point in space relative to
 the full Sun, per channel: 1 in full sun, 0 in the Earth's umbra, and in the penumbra the solar
 disc cut by the Earth and seen through the air (dimmed, refracted, first bluish through the
 ozone then red). Multiplied into an engine's Sun light, a target in the Earth's shadow goes
 dark. From 420 km the Sun sets through the air over ~2.4° of the orbit (~35 s).
-`orbital_earth.eclipse.sunlight_approx` is the same without PyTorch (a table of it, 0.0044 at
+`orbital_worlds.eclipse.sunlight_approx` is the same without PyTorch (a table of it, 0.0044 at
 worst over 800 penumbra cases: `validation/eclipse.py`), for the engine examples.
 
 ## Validation
@@ -563,7 +567,7 @@ worst over 800 penumbra cases: `validation/eclipse.py`), for the engine examples
 
 ## Citing
 
-If you use orbital-earth in your work, cite it with the data in [CITATION.cff](CITATION.cff)
+If you use orbital-worlds in your work, cite it with the data in [CITATION.cff](CITATION.cff)
 (GitHub's "Cite this repository").
 
 ## License

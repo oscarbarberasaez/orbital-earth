@@ -1,23 +1,23 @@
 """Render a satellite in MuJoCo, step by step, from the states a simulation sends (its own
-dynamics, manoeuvres and control), for orbital-earth to compose the Earth behind it.
+dynamics, manoeuvres and control), for orbital-worlds to compose the Earth behind it.
 
-Each step (orbital_earth.steps: the instant, the target's position, velocity and attitude, the
+Each step (orbital_worlds.steps: the instant, the target's position, velocity and attitude, the
 servicer's camera) is rendered in the target's LVLH frame of that step (the stage: X along the
 velocity, Z the zenith, the target at its origin): a manoeuvre of the target moves the stage
 with it, a manoeuvre of the servicer moves the camera. --steps steps.jsonl reads them from a
 file, --steps - from the standard input as the simulation writes them, and every rendered step
-is answered on the standard output (a line `ORBITAL_EARTH_REPLY {...}`: the paths of its frame,
+is answered on the standard output (a line `ORBITAL_WORLDS_REPLY {...}`: the paths of its frame,
 depth and composed image), so a simulation can run it as a subprocess in its loop
-(orbital_earth.client.EngineSession). Without --steps, the examples' trajectory
-(orbital_earth.steps.demo_steps: a circular orbit, a tumbling target, a camera closing in along
+(orbital_worlds.client.EngineSession). Without --steps, the examples' trajectory
+(orbital_worlds.steps.demo_steps: a circular orbit, a tumbling target, a camera closing in along
 the V-bar) stands in for a simulation.
 
 Light, from the step's state: a directional light along the Sun (dimmed and reddened in the Earth's
-penumbra, off in its umbra: orbital_earth.eclipse.sunlight_approx), and the Earth's light
+penumbra, off in its umbra: orbital_worlds.eclipse.sunlight_approx), and the Earth's light
 (earthshine) as seven directional lights and an ambient term fitted to the irradiance a map of it
 gives a face in every direction (MuJoCo's renderer draws eight lights; --check-earthshine measures
-the fit). The maps are made in the loop for the step's state by `orbital-earth serve` (--globe;
-through WSL on Windows: orbital_earth.client.EarthServer), one every --environment-every seconds of
+the fit). The maps are made in the loop for the step's state by `orbital-worlds serve` (--globe;
+through WSL on Windows: orbital_worlds.client.EarthServer), one every --environment-every seconds of
 the steps' time (0: every step). With --compose the server also renders the Earth behind every frame
 (the camera look, an automatic exposure following the sequence): the image the loop would see.
 MuJoCo's rasteriser is linear in the light and 8 bits deep: in the Earth's shadow every light of the
@@ -43,7 +43,7 @@ but neither a geom nor a site).
 Your satellite: --asset model.xml (an MJCF: its bodies are attached to the target, with their
 meshes and materials) or --asset mesh.obj|stl (one mesh, --asset-scale to metres).
 
-More vehicles: the steps' "objects" (orbital_earth.steps; docs/multisatellite.md), each a mocap
+More vehicles: the steps' "objects" (orbital_worlds.steps; docs/multisatellite.md), each a mocap
 body made when the scene is prepared, from the first step (which declares them all), and posed
 at every step; an inactive or left-out one is hidden (its geoms and sites drawn nowhere, its
 lights off: no image, no shadow, no light), and shown again as it was when it comes back. One
@@ -56,7 +56,7 @@ read back and sent spans every vehicle drawn). An object's "asset": null (the ta
 "builtin", or an MJCF or mesh file (a path, from the working folder; one mesh file is loaded
 once for all its copies; an object's MJCF may not have tendons, flexes, skins nor elements
 outside its bodies: refused). --crossing N stands in for a simulation with N vehicles crossing
-in front of a still camera (orbital_earth.steps.crossing_steps). The light (the Sun, the
+in front of a still camera (orbital_worlds.steps.crossing_steps). The light (the Sun, the
 Earth's shadow and light) is the target's for all of them: a close formation.
 
 Run with a Python that has MuJoCo (>= 3.2) and NumPy (not PyTorch; the server has it):
@@ -84,10 +84,10 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from orbital_earth.client import EarthLightLoop, EarthServer  # noqa: E402
-from orbital_earth.frames import intrinsics, latlong_directions  # noqa: E402
-from orbital_earth.stage import RunWriter, look_at_gl, read_hdr  # noqa: E402
-from orbital_earth.steps import (  # noqa: E402
+from orbital_worlds.client import EarthLightLoop, EarthServer  # noqa: E402
+from orbital_worlds.frames import intrinsics, latlong_directions  # noqa: E402
+from orbital_worlds.stage import RunWriter, look_at_gl, read_hdr  # noqa: E402
+from orbital_worlds.steps import (  # noqa: E402
     ObjectRoster,
     Step,
     crossing_steps,
@@ -112,7 +112,7 @@ parser.add_argument("--seconds", type=float, default=20.0, help="(examples' traj
 parser.add_argument("--fps", type=float, default=30.0, help="(examples' trajectory)")
 parser.add_argument("--crossing", type=int, metavar="N",
                     help="instead of the examples' trajectory, N vehicles crossing in front of a "
-                    "still camera (the target and N - 1 objects; orbital_earth.steps."
+                    "still camera (the target and N - 1 objects; orbital_worlds.steps."
                     "crossing_steps at --utc, --lat, --lon over --seconds at --fps)")
 parser.add_argument("--asset", type=Path, help="your satellite: an MJCF .xml or a .obj/.stl mesh")
 parser.add_argument("--asset-scale", type=float, default=1.0, help="a mesh's scale to metres")
@@ -124,13 +124,13 @@ parser.add_argument("--sun-diffuse", type=float, default=0.8,
                     help="the Sun's light (a white panel square to it renders this; < 1, 8 bits)")
 parser.add_argument("--max-gain", type=float, default=1e8,
                     help="the largest gain on a step's lights in the Earth's shadow (1: none)")
-parser.add_argument("--globe", help="orbital-earth's global product, as the server sees it: "
+parser.add_argument("--globe", help="orbital-worlds's global product, as the server sees it: "
                     "the Earth's light made in the loop (without it, no earthshine)")
 parser.add_argument("--tiles", help="a tiled product, as the server sees it (for --compose)")
 parser.add_argument("--sky-earth", help="with the Moon's product as --globe: the Earth's, for its "
                     "disc in the sky")
 parser.add_argument("--server-python", default="python3",
-                    help="the Python that runs `orbital-earth serve` (Windows path runs natively "
+                    help="the Python that runs `orbital-worlds serve` (Windows path runs natively "
                     "with SharedMemory; POSIX path runs through WSL on Windows)")
 parser.add_argument("--server-vram", type=float, default=8.0,
                     help="the GPU memory the server may take (GB): the rest stays the engine's "
@@ -155,7 +155,7 @@ parser.add_argument("--server-reuse", choices=("none", "world"), default="none",
                     "for two pixels on a lattice anchored to the ground, each frame's own rays "
                     "at the Earth's edge and on the ground just uncovered, and each frame its own "
                     "rays where the view jumps or the Earth fills little of it "
-                    "(orbital_earth.fast.reuse; docs/assets.md, Reuse)")
+                    "(orbital_worlds.fast.reuse; docs/assets.md, Reuse)")
 parser.add_argument("--server-reanchor", choices=("spread", "whole"), default=None,
                     help="how the samples of --server-reuse world start afresh after a cut: "
                     "whole, in one frame of the full render (--preset production's: one ring "
@@ -215,7 +215,7 @@ parser.add_argument("--compose-supersample", type=int, default=1,
 parser.add_argument("--compose-supersample-where", choices=("all", "grazing"), default="all",
                     help="where --compose-supersample's rays go: every pixel (all), or only "
                     "where the Earth is seen grazing, near the limb (grazing: one ray elsewhere, "
-                    "faster; see orbital_earth.server)")
+                    "faster; see orbital_worlds.server)")
 parser.add_argument("--compose-png", action="store_true",
                     help="the composed PNG written before the step is answered (its encoding, "
                     "~35 ms at 1080p, then on every step's time); by default the server writes "
@@ -251,7 +251,7 @@ _WEIGHTS_T = {}  # (width, normals) -> C-contiguous weights.T for fast DGEMM
 
 def irradiance_weights(width, normals, keep=True):
     """The weight of each pixel of an equirectangular map `width` wide (its own layout,
-    orbital_earth.frames.latlong_directions) in the irradiance of each normal (N, 3):
+    orbital_worlds.frames.latlong_directions) in the irradiance of each normal (N, 3):
     max(0, n.d) dOmega / pi, (H W, N) float64; kept for the next maps (`keep`, up to 512 MB:
     a 256-wide map's for 400 normals is 105 MB)."""
     normals = np.ascontiguousarray(np.atleast_2d(normals), np.float64)
@@ -273,7 +273,7 @@ def irradiance_weights(width, normals, keep=True):
 
 def irradiance(radiance, normals, keep=False):
     """(1 / pi) x the integral of L(d) max(0, n.d) dOmega over an equirectangular map in its
-    own layout (orbital_earth.frames.latlong_directions), for each normal (N, 3): what a
+    own layout (orbital_worlds.frames.latlong_directions), for each normal (N, 3): what a
     MuJoCo directional light needs to light a face square to it as the map does. One product
     with irradiance_weights (`keep`: kept for the next maps)."""
     h, w = radiance.shape[:2]
@@ -802,7 +802,7 @@ def main():
     fovy = 2 * math.degrees(math.atan(math.tan(math.radians(a.hfov_deg) / 2) * a.height / a.width))
 
     spec = mujoco.MjSpec()
-    spec.modelname = "orbital-earth target"
+    spec.modelname = "orbital-worlds target"
     spec.option.gravity = [0, 0, 0]
     headlight = spec.visual.headlight  # no light but the Sun's and the Earth's
     headlight.active = 0

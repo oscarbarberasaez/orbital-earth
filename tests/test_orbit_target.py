@@ -10,8 +10,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from orbital_earth.frames import USD_FROM_OPTICAL, as_utc, intrinsics
-from orbital_earth.steps import Step
+from orbital_worlds.frames import USD_FROM_OPTICAL, as_utc, intrinsics
+from orbital_worlds.steps import Step
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 

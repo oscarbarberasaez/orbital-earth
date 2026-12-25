@@ -9,11 +9,11 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from orbital_earth.data import clear
-from orbital_earth.data.cloudprops import colormap, decode
-from orbital_earth.data.gibs import estimate, tiles, true_colour
-from orbital_earth.data.layout import Inputs, month_span
-from orbital_earth.data.patch import (
+from orbital_worlds.data import clear
+from orbital_worlds.data.cloudprops import colormap, decode
+from orbital_worlds.data.gibs import estimate, tiles, true_colour
+from orbital_worlds.data.layout import Inputs, month_span
+from orbital_worlds.data.patch import (
     STRETCH_IN,
     STRETCH_OUT,
     assemble,
@@ -24,8 +24,8 @@ from orbital_earth.data.patch import (
     water_fraction,
     water_mask,
 )
-from orbital_earth.data.scene import clamp_box, tile_grid, tile_px, visible_region
-from orbital_earth.frames import Camera
+from orbital_worlds.data.scene import clamp_box, tile_grid, tile_px, visible_region
+from orbital_worlds.frames import Camera
 
 NOAA21 = ["1 54234U 22150A   26321.26777003  .00000068  00000+0  52906-4 0  9993",
           "2 54234  98.7210 257.5605 0002730 105.0819 255.0659 14.19559540208266"]
@@ -196,7 +196,7 @@ def test_layout_paths_and_month_span(tmp_path):
 def test_seams_lie_between_passes():
     pytest.importorskip("sgp4")
     pytest.importorskip("scipy")
-    from orbital_earth.data.seams import drawn_pass, passes, seam_distance
+    from orbital_worlds.data.seams import drawn_pass, passes, seam_distance
 
     tracks = passes(NOAA21, datetime(2026, 9, 22), step_s=10.0)
     assert 14 <= len(tracks) <= 18  # ~14.2 orbits a day, those across the date line split
@@ -209,11 +209,11 @@ def test_seams_lie_between_passes():
 
 
 @pytest.mark.data
-@pytest.mark.skipif(not os.environ.get("ORBITAL_EARTH_DATA"), reason="ORBITAL_EARTH_DATA unset")
+@pytest.mark.skipif(not os.environ.get("ORBITAL_WORLDS_DATA"), reason="ORBITAL_WORLDS_DATA unset")
 def test_a_small_patch_from_the_downloaded_data(tmp_path):
-    from orbital_earth.data.patch import build_patch
+    from orbital_worlds.data.patch import build_patch
 
-    inputs = Inputs(os.environ["ORBITAL_EARTH_DATA"], os.environ.get("ORBITAL_EARTH_DATE",
+    inputs = Inputs(os.environ["ORBITAL_WORLDS_DATA"], os.environ.get("ORBITAL_WORLDS_DATE",
                                                                      "2026-09-22"))
     meta = build_patch(inputs.tiles(), [20.0, 24.0, -158.0, -153.0], tmp_path,
                        inputs.blue_marble, clear_composite=inputs.clear, terrain=inputs.terrain,
@@ -232,7 +232,7 @@ def test_permanent_ice_is_surface_not_cloud(tmp_path):
     # the planet's, given (fits=), as the global layer gives it to the tiled product's blocks:
     # fitted on this tile alone (two exact points, desert and ice) the trimmed fit's choice is
     # left to rounding
-    from orbital_earth.data.patch import build_patch
+    from orbital_worlds.data.patch import build_patch
 
     day, bm = tmp_path / "day" / "2026-09-22" / "7", tmp_path / "bm"
     day.mkdir(parents=True)
@@ -279,7 +279,7 @@ def test_late_snow_the_composite_sees_dark_keeps_its_clouds_and_no_data_leaves_t
     # composite white, a cloud of 0.9 on the day); a patch of late snow in the Blue Marble that
     # the composite sees dark, under the same cloud; desert of graded colour, clear; and white
     # Blue Marble the day did not see (no data, black) nor the composite, then sea
-    from orbital_earth.data.patch import build_patch
+    from orbital_worlds.data.patch import build_patch
 
     day, bm, comp = (tmp_path / "day" / "2026-09-22" / "7", tmp_path / "bm", tmp_path / "comp")
     for folder in (day, bm, comp):
@@ -329,7 +329,7 @@ def test_late_snow_the_composite_sees_dark_keeps_its_clouds_and_no_data_leaves_t
 
 
 def test_blend_fills_the_gaps_of_the_main_mosaic_and_keeps_it_elsewhere():
-    from orbital_earth.data.patch import blend
+    from orbital_worlds.data.patch import blend
 
     total = np.full((60, 60, 3), 0.2, np.float32)
     total[:, 20:30] = 0.0  # a gap between swaths
@@ -345,7 +345,7 @@ def test_blend_fills_the_gaps_of_the_main_mosaic_and_keeps_it_elsewhere():
 
 
 def test_mask_of_a_single_colour_layer(tmp_path):
-    from orbital_earth.data.cloudprops import mask
+    from orbital_worlds.data.cloudprops import mask
 
     rgba = np.zeros((512, 512, 4), np.uint8)
     rgba[:100, :50] = (255, 100, 100, 255)  # sea ice in the tile's north-west corner
@@ -358,7 +358,7 @@ def test_mask_of_a_single_colour_layer(tmp_path):
 def test_the_lights_calibration_recovers_a_known_radiance_law(tmp_path):
     # a Black Marble tile of known values v and a day/night band tile of radiance
     # 0.45 + 8 v^0.85 (saturated pixels 12 nW), coded with a colormap of 0.1 nW steps
-    from orbital_earth.data.lights import calibrate, lights_value
+    from orbital_worlds.data.lights import calibrate, lights_value
 
     box = [0.5, 8.5, 0.5, 8.5]
     (r, c), = tiles(box, 5)[0]
@@ -387,7 +387,7 @@ def test_the_lights_calibration_recovers_a_known_radiance_law(tmp_path):
 def test_day_seam_puts_the_jump_of_a_day_on_the_night_side():
     from datetime import datetime, timezone
 
-    from orbital_earth.data.seams import day_seam
+    from orbital_worlds.data.seams import day_seam
 
     utc = timezone.utc
     # 22:20 UTC on the 22nd: the passes east of 47.5 E from the 23rd; there it is 1:30 local
@@ -404,7 +404,7 @@ def test_day_seam_puts_the_jump_of_a_day_on_the_night_side():
 
 
 def test_a_strip_of_another_day_takes_the_columns_on_its_side(tmp_path):
-    from orbital_earth.data.patch import assemble, strip_columns
+    from orbital_worlds.data.patch import assemble, strip_columns
 
     day, other = tmp_path / "day", tmp_path / "other"
     for folder, value in ((day, 60), (other, 200)):
@@ -442,7 +442,7 @@ def _osisaf_file(path, hemisphere, conc):
 def test_the_polar_stereographic_puts_the_pole_at_the_origin_and_keeps_true_scale_at_70():
     import math
 
-    from orbital_earth.data.seaice import polar_stereographic
+    from orbital_worlds.data.seaice import polar_stereographic
 
     grid = {"a": 6378273.0, "b": 6356889.44891, "lat_0": 90.0, "lat_ts": 70.0, "lon_0": -45.0}
     x, y = polar_stereographic(np.array([90.0]), np.array([10.0]), grid)
@@ -465,7 +465,7 @@ def test_the_polar_stereographic_puts_the_pole_at_the_origin_and_keeps_true_scal
 
 def test_the_concentration_grid_reads_each_hemisphere_where_it_is(tmp_path):
     # ice (0.8) within 1000 km of the north pole, none elsewhere; the south file all 0.4
-    from orbital_earth.data.seaice import concentration_grid
+    from orbital_worlds.data.seaice import concentration_grid
 
     n = 161
     xc = (np.arange(n) - 80) * 25e3
@@ -486,7 +486,7 @@ def test_the_passes_are_those_of_the_local_day():
     # GIBS joins its days at the antimeridian: west of ~157 W the afternoon passes of the
     # local day are early on the next UTC day, and the day's first UTC hours there belong to
     # the previous local day
-    from orbital_earth.data.seams import passes
+    from orbital_worlds.data.seams import passes
 
     tracks = passes(NOAA21, datetime(2026, 11, 17), step_s=20.0)
     times = np.concatenate([t for t, _ in tracks])
@@ -515,7 +515,7 @@ def _uniform_winds(path, u=10.0, v=0.0, shear=0.0):
 
 
 def test_winds_interpolate_in_height_and_trace_back_along_the_wind(tmp_path):
-    from orbital_earth.data.winds import Winds, steering_height, trace_back
+    from orbital_worlds.data.winds import Winds, steering_height, trace_back
 
     _uniform_winds(tmp_path / "w.npz", u=10.0, shear=2.0)  # 10, 12, 14, 16 m/s at 1-4 km
     w = Winds(tmp_path / "w.npz")
@@ -532,7 +532,7 @@ def test_winds_interpolate_in_height_and_trace_back_along_the_wind(tmp_path):
 
 
 def test_the_surface_wind_is_fetched_and_mapped(tmp_path):
-    from orbital_earth.data.winds import Winds, _wanted
+    from orbital_worlds.data.winds import Winds, _wanted
 
     idx = "\n".join([
         "1:0:d=2026092212:HGT:500 mb:anl:", "2:100:d=2026092212:UGRD:500 mb:anl:",
@@ -558,8 +558,8 @@ def test_the_surface_wind_is_fetched_and_mapped(tmp_path):
 def test_displacement_takes_each_cloud_back_to_its_own_pass(tmp_path):
     # two passes: the west half seen at 0 h, the east half at +2 h; a uniform 10 m/s eastward
     # wind; to 4 h: the west half traced back 4 h, the east half 2 h; unseen texels stay
-    from orbital_earth.data.advect import displacement
-    from orbital_earth.data.winds import Winds
+    from orbital_worlds.data.advect import displacement
+    from orbital_worlds.data.winds import Winds
 
     _uniform_winds(tmp_path / "w.npz", u=10.0)
     w = Winds(tmp_path / "w.npz")
@@ -582,7 +582,7 @@ def test_the_product_moves_each_cloud_for_its_own_time_beside_a_seam(tmp_path, m
     # from the seam each half moves 10 m/s for its own time: 6.6 km in the west (NW Ontario,
     # 2026-08-05, where the moves smoothed over 600 km gave 21.6 km), 66.6 km in the east. Near
     # the seam the time changes smoothly (no tear: the move is monotonic)
-    from orbital_earth.data import advect
+    from orbital_worlds.data import advect
 
     pytest.importorskip("scipy")
 
@@ -609,7 +609,7 @@ def test_the_product_moves_each_cloud_for_its_own_time_beside_a_seam(tmp_path, m
     assert np.all(np.diff(km) >= -0.01)  # from 6.6 to 66.6 km smoothly (float32 noise)
 
 def test_smooth_columns_keep_positive_thicknesses_and_ramp_a_jump_of_the_top():
-    from orbital_earth.data.patch import smooth_columns
+    from orbital_worlds.data.patch import smooth_columns
 
     top = np.full((40, 80), 1500.0, np.float32)
     top[:, 40:] = 9000.0  # a jump of the top
@@ -627,7 +627,7 @@ def test_smooth_columns_keep_positive_thicknesses_and_ramp_a_jump_of_the_top():
 def test_the_composites_white_city_centres_are_saturated_not_dimmer():
     # the Black Marble draws its brightest centres white (255, 255, 255): red less 0.6 x blue
     # alone would read them at 0.85, below the saturated warm white (255, 242, 242)
-    from orbital_earth.data.lights import lights_value, radiance_of
+    from orbital_worlds.data.lights import lights_value, radiance_of
 
     pixels = np.array([[[255, 242, 242], [255, 255, 255], [120, 90, 80]]], np.uint8)
     v = lights_value(pixels)[0]
@@ -639,7 +639,7 @@ def test_the_cirrus_halo_decays_with_the_distance_to_the_high_cloud():
     # a high cloud's disc of 10 km at 0 and at 60 N: the halo tau0 exp(-d / L) at d km from
     # its edge, east-west and north-south alike (each band's own scale), 0 far away
     pytest.importorskip("scipy")
-    from orbital_earth.data.patch import veil_halo
+    from orbital_worlds.data.patch import veil_halo
 
     deg = 0.01  # ~1.1 km a pixel north-south
     km = np.radians(deg) * 6371.0
@@ -663,7 +663,7 @@ def test_the_high_clouds_without_an_optical_depth_get_the_builds_thin_tau():
     # a field of high-cloud pixels, half with a retrieved tau of 1 and half without one: the
     # veil is linear in thin_tau (the sheet of the pixels without one scales with it), and the
     # build's setting (veil_thin_tau) is the function's default
-    from orbital_earth.data.patch import DEFAULTS, veil_optical_depth
+    from orbital_worlds.data.patch import DEFAULTS, veil_optical_depth
 
     top = np.full((64, 64), 9000.0, np.float32)
     tau = np.full((64, 64), np.nan, np.float32)
@@ -677,7 +677,7 @@ def test_the_high_clouds_without_an_optical_depth_get_the_builds_thin_tau():
 
 
 def test_the_ocean_of_the_relief_leaves_out_the_basins_below_sea_level():
-    from orbital_earth.data.terrain import ocean_connected
+    from orbital_worlds.data.terrain import ocean_connected
 
     # a 1-degree global grid: an ocean (west), a strait one cell wide into a sea, a small basin
     # below sea level behind a ridge (as the Dead Sea; 2 x 2 cells at 30 N, ~4e4 km²) and a
@@ -698,8 +698,8 @@ def test_the_ocean_of_the_relief_leaves_out_the_basins_below_sea_level():
 
 
 def test_inland_water_reads_the_ocean_mask_else_the_elevation(tmp_path):
-    from orbital_earth.data.patch import inland_water
-    from orbital_earth.data.terrain import OCEAN_FILE
+    from orbital_worlds.data.patch import inland_water
+    from orbital_worlds.data.terrain import OCEAN_FILE
 
     # a 1-degree global grid: an ocean below 0 m everywhere but a lake below sea level at
     # 30-32 N, 10-12 E (cells 58-59, 190-191) and land at 300 m east of 12 E
@@ -720,7 +720,7 @@ def test_inland_water_reads_the_ocean_mask_else_the_elevation(tmp_path):
 
 
 def test_the_land_cloud_test_keeps_grey_excess_and_drops_coloured_and_haze():
-    from orbital_earth.data.patch import DEFAULTS, land_cloud_weight, land_haze
+    from orbital_worlds.data.patch import DEFAULTS, land_cloud_weight, land_haze
 
     o = dict(DEFAULTS)
     sand = np.array([0.46, 0.32, 0.21], np.float32)
@@ -747,7 +747,7 @@ def test_the_land_cloud_test_keeps_grey_excess_and_drops_coloured_and_haze():
 
 
 def test_snow_on_high_ground_is_where_the_retrieval_sees_no_cloud_around():
-    from orbital_earth.data.patch import DEFAULTS, snow_without_cloud
+    from orbital_worlds.data.patch import DEFAULTS, snow_without_cloud
 
     # texels of 1 km: a 4500 m ridge in columns 10-29 over 3000 m ground; a retrieved cloud at
     # row 5, column 20; the columns 25-29 come from another strip (the retrieval unknown)
@@ -768,7 +768,7 @@ def test_snow_on_high_ground_is_where_the_retrieval_sees_no_cloud_around():
 
 
 def test_the_shallow_share_reads_the_bathymetry_averaged_over_a_coarse_texel(tmp_path):
-    from orbital_earth.data.patch import shallow_share
+    from orbital_worlds.data.patch import shallow_share
 
     # a 1-degree global grid of 1000 m deep sea with a reef (-5 m) in one cell at 30-31 N,
     # 10-11 E (row 59, column 190)
@@ -782,7 +782,7 @@ def test_the_shallow_share_reads_the_bathymetry_averaged_over_a_coarse_texel(tmp
     assert abs(coarse[0, 1] - 0.25) < 1e-6 and coarse[1].max() == 0 and coarse[0, 0] == 0
     assert shallow_share(tmp_path / "relief.npy", 32.0, 8.0, 16, 16, 0.25, 3.0).max() == 0
     # read by blocks of texels (OpenCV's remap takes < 32767 each way): the same share
-    import orbital_earth.data.patch as dp
+    import orbital_worlds.data.patch as dp
 
     block = dp.REMAP_BLOCK
     try:
@@ -796,7 +796,7 @@ def test_the_shallow_share_reads_the_bathymetry_averaged_over_a_coarse_texel(tmp
 
 
 def test_a_reef_brighter_than_the_sea_is_not_a_cloud_but_a_cloud_over_it_stays():
-    from orbital_earth.data.patch import shallow_bottom_clouds
+    from orbital_worlds.data.patch import shallow_bottom_clouds
 
     deg = 0.0044  # ~490 m
     h = w = 128
@@ -822,8 +822,8 @@ def test_a_reef_brighter_than_the_sea_is_not_a_cloud_but_a_cloud_over_it_stays()
 def test_download_lists_every_layer_with_its_box(monkeypatch, tmp_path):
     # the static and single-date layers (Blue Marble, cloud retrievals, sea ice, night lights,
     # the clear days) were appended after the jobs got their box: "not enough values to unpack"
-    from orbital_earth import cli
-    from orbital_earth.data import gibs
+    from orbital_worlds import cli
+    from orbital_worlds.data import gibs
 
     calls = []
 
@@ -851,7 +851,7 @@ def test_download_lists_every_layer_with_its_box(monkeypatch, tmp_path):
 def test_static_layers_are_fetched_from_their_own_set_and_format(monkeypatch, tmp_path):
     # the Blue Marble (500 m set, served as .jpeg, stored as .jpg) and the water mask (250 m
     # set, PNG): the static URL had the Blue Marble's set and format written in
-    from orbital_earth.data import gibs
+    from orbital_worlds.data import gibs
 
     urls = []
     monkeypatch.setattr(gibs, "fetch", lambda url, path: (urls.append((url, path)), ("new", 1))[1])
@@ -875,7 +875,7 @@ def test_the_aerosol_is_fetched_without_the_species_the_aggregate_no_longer_serv
         monkeypatch, tmp_path):  # fmt: skip
     # on 2026-12-19 NCCS's aggregate no longer served brexttau (the download failed with
     # "subsection not found"): the share is taken from the continental species it serves
-    from orbital_earth.data import aerosol as A
+    from orbital_worlds.data import aerosol as A
 
     served = ["totexttau", "totangstr", "suexttau", "ocexttau", "bcexttau", "niexttau",
               "ssexttau", "duexttau"]  # fmt: skip
@@ -916,10 +916,10 @@ def test_the_aerosol_is_fetched_without_the_species_the_aggregate_no_longer_serv
         A.served_species(das.replace("    totexttau {", "    other {"))
 
 
-@pytest.mark.skipif(not os.environ.get("ORBITAL_EARTH_NETWORK"),
-                    reason="needs the network (ORBITAL_EARTH_NETWORK=1)")
+@pytest.mark.skipif(not os.environ.get("ORBITAL_WORLDS_NETWORK"),
+                    reason="needs the network (ORBITAL_WORLDS_NETWORK=1)")
 def test_geosfp_serves_the_fields_the_download_needs():
-    from orbital_earth.data import aerosol as A
+    from orbital_worlds.data import aerosol as A
 
     das = A._get(A.BASE + ".das").decode()
     cont, rest = A.served_species(das)
@@ -961,7 +961,7 @@ def _lake_and_reef_tile(tmp_path, depth_west, ocean, lake=None, day_patches=()):
     # degree (`depth_west`: the sea floor (m, negative) west of 10.5 E, -500 m east of it;
     # `ocean`: whether it is open to the ocean); `lake` a bool (512, 512) of GIBS's water;
     # `day_patches`: (rows, columns, reflectance) painted on the day
-    from orbital_earth.data.terrain import OCEAN_FILE
+    from orbital_worlds.data.terrain import OCEAN_FILE
 
     day, bm = tmp_path / "day" / "2026-09-22" / "7", tmp_path / "bm"
     day.mkdir(parents=True, exist_ok=True)
@@ -1018,7 +1018,7 @@ def test_a_lake_off_the_ocean_is_water_with_its_glint_and_the_days_colour(tmp_pa
     # coarse at these levels), the deep ocean's under the
     # cloud, which stays cloud; its relief not flattened to 0 m. As land (the earlier rule):
     # no glint
-    from orbital_earth.data.patch import build_patch
+    from orbital_worlds.data.patch import build_patch
 
     yy, xx = np.mgrid[:512, :512]
     lake = (yy - 256) ** 2 + (xx - 256) ** 2 < 120**2
@@ -1062,7 +1062,7 @@ def test_a_lakes_green_evaporation_ponds_keep_their_colour_a_grey_cloud_does_not
     # composite is the day itself. The ponds keep their colour (the deep ocean's plus their
     # excess); the land's chroma test (0.3, 0.6) took half of it for cloud. The cloud's
     # excess is grey: the lake under it is the deep ocean's
-    from orbital_earth.data.patch import build_patch, luma
+    from orbital_worlds.data.patch import build_patch, luma
 
     yy, xx = np.mgrid[:512, :512]
     lake = (yy - 256) ** 2 + (xx - 256) ** 2 < 120**2
@@ -1102,7 +1102,7 @@ def test_a_coloured_excess_over_a_shallow_sea_floor_is_its_bottom_not_cloud(tmp_
     # (its excess over the deep sea added to the deep ocean's surface, no cloud); the grey stays
     # cloud; over the deep floor the turquoise stays as before (cloud: a coloured haze of dust
     # over the deep sea)
-    from orbital_earth.data.patch import build_patch
+    from orbital_worlds.data.patch import build_patch
 
     reef = np.array([0.04, 0.09, 0.08])
     rows_reef, rows_cloud = slice(100, 116), slice(300, 316)

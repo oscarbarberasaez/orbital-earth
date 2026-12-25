@@ -1,7 +1,7 @@
 # Several vehicles in Blender
 
 `examples/blender_render_target.py` renders the steps' `"objects"` (the format is in
-`orbital_earth/steps.py`) in the same scene as the target, so the renderer itself decides
+`orbital_worlds/steps.py`) in the same scene as the target, so the renderer itself decides
 which vehicle hides which and casts their shadows on one another. Each step still gives one
 frame and, with `--compose`, one composition with the Earth. A step without `"objects"` (or
 with an empty list) renders exactly as a single-vehicle run, and its `run.json` has none of the
@@ -14,7 +14,7 @@ fields below.
              {"id": "deputy-2", "frame": "stage", "position": [30, 4, 0], "active": false}]}
 ```
 
-`python -m orbital_earth.steps --crossing 3 > crossing.jsonl` writes a ready-made crossing.
+`python -m orbital_worlds.steps --crossing 3 > crossing.jsonl` writes a ready-made crossing.
 
 ## The scene
 

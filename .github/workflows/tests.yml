@@ -62,7 +62,7 @@ jobs:
             --extra-index-url https://download.pytorch.org/whl/cpu -e ".[data]" "pytest>=8.0"
       - run: uv pip list
       - run: .venv/bin/python -m pytest -q
-  # the warp backend (orbital_earth.fast) on Warp's CPU backend, against the torch one and
+  # the warp backend (orbital_worlds.fast) on Warp's CPU backend, against the torch one and
   # against itself: a job of its own (the one above also checks the fallbacks without Warp).
   # Warp's CPU launches run on one thread: test_reuse took 35 min on an i7-14700KF, 21 of them
   # in its four sequences of 100 frames (the lattice's drift and the rolling camera), left to
@@ -85,7 +85,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ${{ env.WARP_CACHE_PATH }}
-          key: warp-cpu-${{ runner.os }}-${{ hashFiles('orbital_earth/fast/**', 'pyproject.toml') }}
+          key: warp-cpu-${{ runner.os }}-${{ hashFiles('orbital_worlds/fast/**', 'pyproject.toml') }}
           restore-keys: warp-cpu-${{ runner.os }}-
       - run: >-
           python -m pytest -q --durations=15 tests/test_fast.py tests/test_reuse.py

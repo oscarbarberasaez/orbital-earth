@@ -4,8 +4,8 @@ from datetime import datetime, timezone
 import numpy as np
 import pytest
 
-from orbital_earth._core import EARTH_RADIUS
-from orbital_earth.frames import (
+from orbital_worlds._core import EARTH_RADIUS
+from orbital_worlds.frames import (
     USD_FROM_OPTICAL,
     Camera,
     ecef_to_spherical,
@@ -112,8 +112,8 @@ def test_an_eci_camera_moves_with_the_earth_rotation():
 
 
 def test_geodetic_coordinates_round_trip_and_the_poles():
-    from orbital_earth._core import POLAR_RADIUS
-    from orbital_earth.frames import ecef_to_geodetic, geodetic_to_ecef
+    from orbital_worlds._core import POLAR_RADIUS
+    from orbital_worlds.frames import ecef_to_geodetic, geodetic_to_ecef
 
     assert np.allclose(geodetic_to_ecef(90.0, 0.0, 1000.0), (0, 0, POLAR_RADIUS + 1000.0),
                        atol=1e-6)  # fmt: skip
@@ -125,7 +125,7 @@ def test_geodetic_coordinates_round_trip_and_the_poles():
 
 
 def test_the_moon_at_the_2026_eclipses_and_its_light():
-    from orbital_earth.frames import moon_position, moonlight
+    from orbital_worlds.frames import moon_position, moonlight
 
     # total lunar eclipse, 2026-03-03 11:33 UTC (greatest eclipse): opposite the Sun
     when = datetime(2026, 3, 3, 11, 33, tzinfo=timezone.utc)
@@ -147,8 +147,8 @@ def test_a_stage_camera_projects_its_target_to_the_image_centre(tmp_path):
     # ECEF with the run's transform, as examples/compose.py reads it
     import json
 
-    from orbital_earth.frames import Camera, intrinsics, sun_direction
-    from orbital_earth.stage import RunWriter, StageFrame, look_at_gl
+    from orbital_worlds.frames import Camera, intrinsics, sun_direction
+    from orbital_worlds.stage import RunWriter, StageFrame, look_at_gl
 
     frame = StageFrame.enu(21.0, -157.5, 420e3)
     target = np.array([1.0, -2.0, 0.5])
@@ -198,7 +198,7 @@ def test_the_earth_sun_distance_over_2026():
     # first days of July, 1 AU on average
     from datetime import timedelta
 
-    from orbital_earth.frames import sun_distance, sun_irradiance
+    from orbital_worlds.frames import sun_distance, sun_irradiance
 
     days = [datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(hours=6 * i)
             for i in range(4 * 365)]  # fmt: skip

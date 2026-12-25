@@ -19,7 +19,7 @@ the numbers as the docs state them.
 | Claim | Where | Script | Checks | Last result | Time |
 |---|---|---|---|---|---|
 | The stretched sphere gives the WGS84 ground point within 0.1 mm and its geodetic latitude within 1e-10° | docs/model.md, opening section | `geometry.py` | worst gap ≤ 1e-4 m, worst latitude ≤ 1e-10° over 100 000 rays, 200–36 000 km | 4.4e-6 m, 3.7e-11° | 20 s |
-| The Sun's direction within 0.011° and distance within 8.5e-5 AU (1950–2050); ECI → ECEF within 0.0042° (1972–2050), against ERFA | orbital_earth/frames.py | `frames_vs_erfa.py` | worst ≤ 0.011°, ≤ 1e-4 AU, ≤ 0.005° | 0.0101°, 8.5e-5 AU, 0.0042° | 1 s |
+| The Sun's direction within 0.011° and distance within 8.5e-5 AU (1950–2050); ECI → ECEF within 0.0042° (1972–2050), against ERFA | orbital_worlds/frames.py | `frames_vs_erfa.py` | worst ≤ 0.011°, ≤ 1e-4 AU, ≤ 0.005° | 0.0101°, 8.5e-5 AU, 0.0042° | 1 s |
 | The eclipse table follows the full model within 0.013 | docs/assets.md, Light in the Earth's units (Eclipses) | `eclipse.py` | worst ≤ 0.013 over 800 penumbra cases, 180–40 000 km | 0.00442 (with the table's altitudes denser between 2000 and 100 000 km; 0.01364 before, where the solar limb darkening per channel steepened the penumbra between the old nodes; 0.0043 over 800 other cases, seed 7) | 15 s |
 | The clear-sky radiance at the top errs by −3.2 to −3.8 % on average against a Monte Carlo, 19 % at worst (OPAC maritime aerosol) | docs/model.md, Atmosphere (Higher orders) | `atmosphere_mc.py` | mean per albedo in [−3.85, −3.15] %, mean \|error\| ≤ 3.95 %, worst ≤ 19 %; the file's coefficients (and phase) = the defaults; Monte Carlo noise ≤ 0.1 % | −3.2 / −3.2 / −3.8 %; 18.9 % | 4 s |
 | The day's aerosol: the profile's tables under τ × k | docs/model.md, Atmosphere (The day's aerosol) | `atmosphere_mc.py --aerosol-scale 0.25` and `2.5` | mean \|error\| per albedo and worst within the measured (k 0.25: worst 6 %; k 2.5: mean \|error\| 10.6 / 7.55 / 5.75 %, worst 29.5 %, measured again on 2026-12-19 with the final atmosphere, from 10.5 % and 29 %); noise ≤ 0.3 % | k 0.25: +1.5 / −0.9 / −3.0 %, worst 5.8 %; k 2.5: −10.5 / −7.5 / −5.7 %, worst 29.2 % | 5–10 s |
@@ -38,8 +38,8 @@ Covered by the unit tests as stated (synthetic inputs, CPU, seconds):
 ## With the data of 2026-09-22 (GPU)
 
 These need the global product (and the tiled one), passed as `--globe` / `--tiles` or
-`ORBITAL_EARTH_GLOBE`. The data are public (NASA, NOAA, EUMETSAT OSI SAF) and are built with
-`orbital-earth download`, `clear`, `terrain` and `globe` (and `tiles`); their SHA-256 manifests are in docs/data.md.
+`ORBITAL_WORLDS_GLOBE`. The data are public (NASA, NOAA, EUMETSAT OSI SAF) and are built with
+`orbital-worlds download`, `clear`, `terrain` and `globe` (and `tiles`); their SHA-256 manifests are in docs/data.md.
 
 | Claim | Where | Script | Last result |
 |---|---|---|---|

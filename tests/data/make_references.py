@@ -25,10 +25,10 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:  # run as a script from a checkout
     sys.path.insert(0, str(ROOT))
 
-from orbital_earth import Camera, CameraModel, EarthRenderer  # noqa: E402
-from orbital_earth._core import EARTH_RADIUS  # noqa: E402
-from orbital_earth.atmosphere import Atmosphere  # noqa: E402
-from orbital_earth.globe import Globe, Texture  # noqa: E402
+from orbital_worlds import Camera, CameraModel, EarthRenderer  # noqa: E402
+from orbital_worlds._core import EARTH_RADIUS  # noqa: E402
+from orbital_worlds.atmosphere import Atmosphere  # noqa: E402
+from orbital_worlds.globe import Globe, Texture  # noqa: E402
 
 PATH = Path(__file__).with_name("references.npz")
 WHEN = "2026-09-22T12:00:00Z"
@@ -102,7 +102,7 @@ def _tiled_product(folder):
 
 def _with_tiles(r, folder):
     """`r` drawing the tiled product in `folder` through one patch of 2 x 2 blocks, fixed."""
-    from orbital_earth.tiled import TiledLayer
+    from orbital_worlds.tiled import TiledLayer
 
     r.tiled = TiledLayer(folder, r.atmosphere, r.globe.g)
     r.tiled_deg = 2 * r.tiled.block_deg
@@ -158,17 +158,17 @@ def load():
 def _metadata():
     import cv2
 
-    import orbital_earth
+    import orbital_worlds
 
     try:
         commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True,
                                 text=True, check=True).stdout.strip()  # fmt: skip
-        status = subprocess.run(["git", "status", "--porcelain", "orbital_earth"], cwd=ROOT,
+        status = subprocess.run(["git", "status", "--porcelain", "orbital_worlds"], cwd=ROOT,
                                 capture_output=True, text=True).stdout  # fmt: skip
         dirty = bool(status.strip())
     except (OSError, subprocess.CalledProcessError):
         commit, dirty = "unknown", True
-    return {"orbital_earth": orbital_earth.__version__, "commit": commit,
+    return {"orbital_worlds": orbital_worlds.__version__, "commit": commit,
             "renderer_modified": dirty, "backend": "torch", "device": "cpu",
             "torch": torch.__version__, "numpy": np.__version__, "opencv": cv2.__version__,
             "python": platform.python_version(), "platform": platform.platform(),

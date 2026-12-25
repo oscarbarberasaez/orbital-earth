@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 
-from orbital_earth.data import ozone
-from orbital_earth.radiometry import (
+from orbital_worlds.data import ozone
+from orbital_worlds.radiometry import (
     LUMA,
     XYZ_TO_SRGB,
     CameraModel,

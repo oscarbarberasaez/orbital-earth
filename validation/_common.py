@@ -59,7 +59,7 @@ def _gpu():
 
 def environment():
     versions = {}
-    for name in ("orbital-earth", "numpy", "torch", "warp-lang", "miepython", "PythonicDISORT",
+    for name in ("orbital-worlds", "numpy", "torch", "warp-lang", "miepython", "PythonicDISORT",
                  "scipy", "opencv-python-headless"):
         with contextlib.suppress(metadata.PackageNotFoundError):
             versions[name] = metadata.version(name)

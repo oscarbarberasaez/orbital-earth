@@ -7,8 +7,8 @@ The same server, client, steps and engines with Mars under the satellite. A prod
 
 ```bash
 pip install -e ".[fast,mars]"
-orbital-earth mars-download --raw ~/mars/raw                       # ~20 GB, once
-orbital-earth mars-build --raw ~/mars/raw --output ~/mars/product  # 13 GB, ~15 minutes
+orbital-worlds mars-download --raw ~/mars/raw                       # ~20 GB, once
+orbital-worlds mars-build --raw ~/mars/raw --output ~/mars/product  # 13 GB, ~15 minutes
 python examples/moon_mars_orbit.py --globe ~/mars/product --body mars --output runs/mars
 ```
 
@@ -20,9 +20,9 @@ The first renderer of a product makes the tables of the light its air scatters m
 
 ## With an engine
 
-- The stage is `orbital_earth.mars.MarsStage` in place of `StageFrame` (same methods), and
-  `circular_orbit` that of `orbital_earth.mars`.
-- In a steps file, `"body": "mars"`; `python -m orbital_earth.steps --body mars` writes a demo.
+- The stage is `orbital_worlds.mars.MarsStage` in place of `StageFrame` (same methods), and
+  `circular_orbit` that of `orbital_worlds.mars`.
+- In a steps file, `"body": "mars"`; `python -m orbital_worlds.steps --body mars` writes a demo.
 - The frame called `ecef` in the protocol is Mars's fixed one (IAU, planetocentric x to the prime
   meridian); `eci`, the ICRF's axes at Mars's centre.
 - 224 km over Mars is what 420 km is over the Earth: the same share of the radius. The product's

@@ -4,7 +4,7 @@ import os
 import numpy as np
 import pytest
 
-from orbital_earth.look import (
+from orbital_worlds.look import (
     COLOUR_AREA,
     COLOUR_FLOOR,
     COLOUR_LEVEL,
@@ -123,13 +123,13 @@ def test_a_sequence_night_keeps_its_ratio_to_a_still_night():
     """NIGHT_WHITE was fitted on a night photograph (ISS070-E-75895, docs/model.md, Night side)
     and SEQUENCE_NIGHT_WHITE scaled with it: a sequence's night stays 1.15 EV darker than a
     still's, as the former 2e-6 against 9e-7."""
-    from orbital_earth import look
+    from orbital_worlds import look
 
     assert pytest.approx(2e-6 / 9e-7, rel=0.01) == look.SEQUENCE_NIGHT_WHITE / NIGHT_WHITE
 
 
 def test_the_night_target_rule_leaves_a_sunlit_or_low_sun_ground_unchanged():
-    from orbital_earth.look import _earth_white
+    from orbital_worlds.look import _earth_white
 
     image, alpha = eclipse()
     for sun_cosine in (1e-3, 0.1, 0.2, 0.6):  # the ground under any Sun above the horizon
@@ -168,7 +168,7 @@ def test_the_solar_disc_glare_is_round_and_leaves_the_frame_dark_away_from_it():
 def test_the_glare_of_a_coloured_source_keeps_its_colour():
     # an orange disc far above the white: its glare (bloom and wings) is orange, not the
     # yellow-olive a split per channel (red clipped at the knee, green not) made of it
-    from orbital_earth.look import glare_parts
+    from orbital_worlds.look import glare_parts
 
     h, w = 256, 256
     yy, xx = np.mgrid[0:h, 0:w]
@@ -189,7 +189,7 @@ def test_the_glare_of_a_coloured_source_keeps_its_colour():
 def test_the_dither_keeps_a_smooth_gradient_without_steps_and_black_and_white_exact():
     # a gradient of a tenth of a code a pixel: without the dither 8-bit codes draw steps ten
     # pixels wide; with it a column's mean follows the gradient to a few hundredths of a code
-    from orbital_earth.look import quantise
+    from orbital_worlds.look import quantise
 
     h, w = 400, 300
     v = (100.0 + 0.1 * np.arange(w)) / 255.0
@@ -228,7 +228,7 @@ def test_a_reddened_solar_disc_in_the_frame_does_not_close_the_exposure():
 
 
 def test_daylight_balance_turns_sunlit_white_into_neutral_grey():
-    from orbital_earth.radiometry import CameraModel
+    from orbital_worlds.radiometry import CameraModel
 
     model = CameraModel()
     white_panel = np.array(model.k) * np.asarray(model.balance)
@@ -236,7 +236,7 @@ def test_daylight_balance_turns_sunlit_white_into_neutral_grey():
 
 
 def test_auto_balance_neutralises_the_lit_background_and_ignores_the_target():
-    from orbital_earth.look import auto_balance
+    from orbital_worlds.look import auto_balance
 
     image = scene(0.0)
     image[16:] = (0.3, 0.4, 0.6)  # a bluish lit Earth below black space
@@ -252,7 +252,7 @@ def test_auto_balance_neutralises_the_lit_background_and_ignores_the_target():
 
 
 def test_camera_model_auto_balance():
-    from orbital_earth.radiometry import CameraModel
+    from orbital_worlds.radiometry import CameraModel
 
     auto = CameraModel(white_balance="auto")
     assert auto.automatic and not CameraModel().automatic
@@ -265,7 +265,7 @@ def test_camera_model_auto_balance():
 def test_a_camera_in_manual_mode_renders_the_iso_mid_grey_at_18_percent():
     # CIPA DC-004 (ISO 12232): the luminance 10 N^2 / (q S t) renders as 18 % grey; twice the
     # exposure time, twice the linear output (the ISO response is linear below its soft clip)
-    from orbital_earth import look
+    from orbital_worlds import look
 
     t, n, s = 1 / 640, 22.0, 640.0
     grey = 10 * n**2 / (look.ISO_Q * s * t)  # cd m-2
@@ -284,7 +284,7 @@ def test_a_camera_in_manual_mode_renders_the_iso_mid_grey_at_18_percent():
 def test_the_look_on_tensors_matches_numpy():
     import torch
 
-    from orbital_earth import look
+    from orbital_worlds import look
 
     rng = np.random.default_rng(1)
     rad = (rng.random((96, 128, 3)) ** 3).astype(np.float32) * 0.8
@@ -309,7 +309,7 @@ def test_the_tone_curve_is_aces_on_the_luminance_alike_in_numpy_torch_and_warp(m
 
     import torch
 
-    from orbital_earth import _look_torch, look
+    from orbital_worlds import _look_torch, look
 
     assert look.TOE == 0.0 and look.MID_GREY == 0.18
     x = np.array([[0.02, 0.08, 0.3], [0.6, 0.3, 0.05], [3.0, 1.5, 0.2]], np.float32)
@@ -333,8 +333,8 @@ def test_the_tone_curve_is_aces_on_the_luminance_alike_in_numpy_torch_and_warp(m
             if fast and importlib.util.find_spec("warp") is None:
                 continue
             fast_look = None
-            if fast:  # orbital_earth.fast needs Warp: imported only with it
-                from orbital_earth.fast import look as fast_look
+            if fast:  # orbital_worlds.fast needs Warp: imported only with it
+                from orbital_worlds.fast import look as fast_look
 
             monkeypatch.setattr(_look_torch, "_fast_look", lambda dev, m=fast_look: m)
             out = look.camera_look(torch.from_numpy(rad).to(device), white).cpu().numpy()
@@ -344,7 +344,7 @@ def test_the_tone_curve_is_aces_on_the_luminance_alike_in_numpy_torch_and_warp(m
 
 
 def test_a_sequence_exposure_is_planned_without_lag():
-    from orbital_earth import look
+    from orbital_worlds import look
 
     # a step from day to night at frame 50 (17 stops) and a frame with nothing to meter
     metered = [0.4] * 50 + [1e-7] * 50
@@ -371,7 +371,7 @@ def test_a_sequence_exposure_is_planned_without_lag():
 
 
 def test_a_live_sequence_exposure_goes_through_a_dawn_without_a_jump():
-    from orbital_earth import look
+    from orbital_worlds import look
 
     # the terminator crossing the ground seen, a twilight over 15 % of it between a night at
     # 2e-6 and a sunlit ground at 0.3, the mean Sun cosine growing with the lit part
@@ -395,7 +395,7 @@ def test_a_live_sequence_exposure_goes_through_a_dawn_without_a_jump():
 
 
 def test_a_live_sequence_exposure_follows_the_light_by_day():
-    from orbital_earth import look
+    from orbital_worlds import look
 
     day = sun_white(1.0)
     sea, overcast = np.full(1000, 0.02, np.float32), np.full(1000, 0.6, np.float32)
@@ -428,7 +428,7 @@ def test_a_live_sequence_exposure_follows_the_light_by_day():
 
 
 def test_a_live_sequence_exposure_goes_one_way_through_an_orbital_dawn():
-    from orbital_earth import look
+    from orbital_worlds import look
 
     # an orbital dawn as the server sees it: the arc of the air lit beyond the limb (600 px)
     # brightening from the night to the day's brightness while the ground below (4000 px)
@@ -469,7 +469,7 @@ def test_a_live_sequence_exposure_goes_one_way_through_an_orbital_dawn():
 
 
 def test_a_live_sequence_exposure_moves_by_steps_in_a_time_lapse():
-    from orbital_earth import look
+    from orbital_worlds import look
 
     # at real speed (30 steps a second) the camera's lag of 0.3 s; in a time-lapse whose
     # steps are 0.774 s apart, still a time constant of SEQUENCE_LAG_STEPS steps (2 when the
@@ -629,7 +629,7 @@ def _devices():
 
     import torch
 
-    # "cpu-warp": the CPU with orbital_earth.fast.look's Warp kernels (Warp's CPU backend; the
+    # "cpu-warp": the CPU with orbital_worlds.fast.look's Warp kernels (Warp's CPU backend; the
     # look takes them on CUDA only), for the CI without a GPU
     warp = importlib.util.find_spec("warp") is not None
     return (["cpu"] + (["cpu-warp"] if warp else [])
@@ -641,8 +641,8 @@ def _on(device, monkeypatch):
     for "cpu-warp"."""
     if device != "cpu-warp":
         return device
-    from orbital_earth import _look_torch
-    from orbital_earth.fast import look
+    from orbital_worlds import _look_torch
+    from orbital_worlds.fast import look
 
     monkeypatch.setattr(_look_torch, "_fast_look", lambda dev: look)
     return "cpu"
@@ -652,7 +652,7 @@ def _on(device, monkeypatch):
 def test_the_fast_tensor_look_matches_its_first_implementation(device, monkeypatch):
     import torch
 
-    from orbital_earth import _look_torch
+    from orbital_worlds import _look_torch
 
     device = _on(device, monkeypatch)
     rng = np.random.default_rng(7)
@@ -677,7 +677,7 @@ def test_the_fast_tensor_look_matches_its_first_implementation(device, monkeypat
 def test_the_fast_metering_gives_the_same_whites(device, monkeypatch):
     import torch
 
-    from orbital_earth import _look_torch
+    from orbital_worlds import _look_torch
 
     device = _on(device, monkeypatch)
     rng = np.random.default_rng(11)
@@ -697,19 +697,19 @@ def test_the_fast_metering_gives_the_same_whites(device, monkeypatch):
 
 @pytest.mark.gpu
 @pytest.mark.data
-@pytest.mark.skipif(not os.environ.get("ORBITAL_EARTH_GLOBE"), reason="ORBITAL_EARTH_GLOBE unset")
+@pytest.mark.skipif(not os.environ.get("ORBITAL_WORLDS_GLOBE"), reason="ORBITAL_WORLDS_GLOBE unset")
 def test_the_fast_look_on_rendered_frames():
     """1080p views of the global product (day, limb, dawn terminator, twilight limb, the solar
     disc in the frame, the city lights of Europe at night): the same white, the same image
     within an 8-bit level on 99.99 % of the pixels."""
     import torch
 
-    from orbital_earth import Camera, EarthRenderer, _look_torch
-    from orbital_earth.frames import geodetic_to_ecef, intrinsics, look_at, sun_direction
+    from orbital_worlds import Camera, EarthRenderer, _look_torch
+    from orbital_worlds.frames import geodetic_to_ecef, intrinsics, look_at, sun_direction
 
     if not torch.cuda.is_available():
         pytest.skip("no CUDA GPU")
-    r = EarthRenderer(os.environ["ORBITAL_EARTH_GLOBE"])
+    r = EarthRenderer(os.environ["ORBITAL_WORLDS_GLOBE"])
     day, dawn = "2026-09-22T22:30:00Z", "2026-09-22T16:00:00Z"
     pos = geodetic_to_ecef(0.0, -160.0, 420e3)
     up = pos / np.linalg.norm(pos)

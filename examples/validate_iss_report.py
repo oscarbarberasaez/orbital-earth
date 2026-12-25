@@ -22,7 +22,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from orbital_earth import look
+from orbital_worlds import look
 
 ISO_GREY_EXPOSURE = 10.0 / look.ISO_Q  # E = L t S / N^2 that CIPA DC-004 renders as 18 % grey
 
@@ -50,8 +50,8 @@ def water_in_view(water_map, meta, pose, shape):
     import sys
 
     sys.path.insert(0, str(Path(__file__).parent))
-    from orbital_earth._core import EARTH_RADIUS, POLAR_RADIUS
-    from orbital_earth.frames import E2, enu_axes, geodetic_to_ecef
+    from orbital_worlds._core import EARTH_RADIUS, POLAR_RADIUS
+    from orbital_worlds.frames import E2, enu_axes, geodetic_to_ecef
     from validate_iss import SENSOR_WIDTH_MM, rotation
 
     h, w = shape[:2]

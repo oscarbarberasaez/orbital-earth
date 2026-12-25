@@ -66,7 +66,7 @@ SUMMARY = ("photos", "exposure_range_stops", "offset_spread_stops_sd", "offset_r
 
 
 def _get(url, byte_range=None):
-    headers = {"User-Agent": "orbital-earth/0.1"}
+    headers = {"User-Agent": "orbital-worlds/0.1"}
     if byte_range:
         headers["Range"] = byte_range
     with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=60) as r:

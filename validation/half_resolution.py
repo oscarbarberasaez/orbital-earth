@@ -23,7 +23,7 @@ drawn on a GPU that may be shared. Needs a CUDA GPU; ~1.5 min on an RTX 5080.
 
     python validation/half_resolution.py [--globe <globe>] [--tiles <tiles>]
 
-(--globe and --tiles default to $ORBITAL_EARTH_GLOBE and $ORBITAL_EARTH_TILES.)
+(--globe and --tiles default to $ORBITAL_WORLDS_GLOBE and $ORBITAL_WORLDS_TILES.)
 """
 
 import argparse
@@ -35,7 +35,7 @@ import numpy as np
 import torch
 from _common import report
 
-from orbital_earth import Camera, EarthRenderer
+from orbital_worlds import Camera, EarthRenderer
 
 DAY = "2026-09-22T22:30:00Z"
 NIGHT = "2026-09-22T10:30:00Z"
@@ -82,11 +82,11 @@ def timed(fn, repeats=3):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("--globe", default=os.environ.get("ORBITAL_EARTH_GLOBE"))
-    p.add_argument("--tiles", default=os.environ.get("ORBITAL_EARTH_TILES"))
+    p.add_argument("--globe", default=os.environ.get("ORBITAL_WORLDS_GLOBE"))
+    p.add_argument("--tiles", default=os.environ.get("ORBITAL_WORLDS_TILES"))
     a = p.parse_args()
     if not a.globe or not a.tiles:
-        p.error("--globe and --tiles (or $ORBITAL_EARTH_GLOBE and $ORBITAL_EARTH_TILES)")
+        p.error("--globe and --tiles (or $ORBITAL_WORLDS_GLOBE and $ORBITAL_WORLDS_TILES)")
     t0 = time.time()
     # tiled_px fixed: chosen from the free memory, the patch's box would follow the load
     r = EarthRenderer(a.globe, tiles=a.tiles, texture_bits=16, globe_reduce=1, tiled_px=4096)

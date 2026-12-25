@@ -22,7 +22,7 @@ Also the hash jitter (the warp backend's default), on the oblique view and on ti
 bit-identical whatever the chunk, the split into rows and the call, and its difference from
 PyTorch (another realisation of the same dither) beside the exact jitter's.
 
-Claim (README, "Backends and quality tiers"; orbital_earth/render.py, EarthRenderer): with
+Claim (README, "Backends and quality tiers"; orbital_worlds/render.py, EarthRenderer): with
 jitter="exact" the same image up to rounding, relative p99 < 1e-3. Measured when the kernel
 was written: p99 2.1-2.8e-4 on the global product, 6.1e-4 on the tiled one. Needs a CUDA GPU
 and warp-lang; ~3 min on an RTX 5080 (longer the first time, while the
@@ -30,7 +30,7 @@ kernels compile).
 
     python validation/exact_vs_torch.py [--globe <globe>] [--tiles <tiles>]
 
-(--globe and --tiles default to $ORBITAL_EARTH_GLOBE and $ORBITAL_EARTH_TILES.)
+(--globe and --tiles default to $ORBITAL_WORLDS_GLOBE and $ORBITAL_WORLDS_TILES.)
 """
 
 import argparse
@@ -45,8 +45,8 @@ import numpy as np
 import torch
 from _common import report
 
-from orbital_earth import Camera, EarthRenderer
-from orbital_earth.frames import as_utc, eci_to_ecef
+from orbital_worlds import Camera, EarthRenderer
+from orbital_worlds.frames import as_utc, eci_to_ecef
 
 DAY = "2026-09-22T22:30:00Z"
 NIGHT = "2026-09-22T10:30:00Z"
@@ -136,7 +136,7 @@ def compare(results, name, fast, ref, method, *args, **kwargs):
 
 def hash_jitter(r, camera, when):
     """The hash jitter's determinism and its difference from PyTorch's (see the module)."""
-    from orbital_earth.fast import FastRenderer
+    from orbital_worlds.fast import FastRenderer
 
     h = FastRenderer(r, jitter="hash")
     x = FastRenderer(r, jitter="exact")
@@ -162,7 +162,7 @@ def hash_jitter(r, camera, when):
 
 
 def run_global(globe):
-    from orbital_earth.fast import FastRenderer
+    from orbital_worlds.fast import FastRenderer
 
     t0 = time.time()
     r = EarthRenderer(globe, texture_bits=16, globe_reduce=1)
@@ -186,7 +186,7 @@ def run_global(globe):
 
 
 def run_tiled(globe, tiles):
-    from orbital_earth.fast import FastRenderer
+    from orbital_worlds.fast import FastRenderer
 
     t0 = time.time()
     # tiled_px fixed: chosen from the free memory, the patch's box would follow the load
@@ -211,11 +211,11 @@ def run_tiled(globe, tiles):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("--globe", default=os.environ.get("ORBITAL_EARTH_GLOBE"))
-    p.add_argument("--tiles", default=os.environ.get("ORBITAL_EARTH_TILES"))
+    p.add_argument("--globe", default=os.environ.get("ORBITAL_WORLDS_GLOBE"))
+    p.add_argument("--tiles", default=os.environ.get("ORBITAL_WORLDS_TILES"))
     a = p.parse_args()
     if not a.globe or not a.tiles:
-        p.error("--globe and --tiles (or $ORBITAL_EARTH_GLOBE and $ORBITAL_EARTH_TILES)")
+        p.error("--globe and --tiles (or $ORBITAL_WORLDS_GLOBE and $ORBITAL_WORLDS_TILES)")
     t0 = time.time()
     glob_res, glob_jitter = run_global(a.globe)
     gc.collect()  # the global renderer's GPU memory back, for the tiled one's memory plan
