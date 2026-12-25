@@ -73,6 +73,7 @@ def test_sunlight_at_the_edge_of_the_shadow():
     behind = lambda h: (frames.MARS_RADIUS + h) * side - 1.25e6 * sun  # noqa: E731
     assert atmosphere.sunlight(sun * 3.6e6, UTC) == pytest.approx(1.0)
     assert atmosphere.sunlight(-sun * 3.6e6, UTC) == pytest.approx(0.0)
+    assert (atmosphere.sunlight([-3.6e6, 0, 0], UTC, sun=[1, 0, 0]) == 0).all()  # (its very axis)
     light = np.array([atmosphere.sunlight(behind(h), UTC) for h in np.arange(-10e3, 100e3, 5e3)])
     assert (np.diff(light, axis=0) > -1e-6).all() and light[0].max() == 0
     assert light[-1] == pytest.approx(1.0, abs=0.01)
@@ -685,6 +686,8 @@ def test_the_exposure_follows_the_suns_distance(renderer):
 
 def test_the_exposure_looks_at_the_air():
     """A ground in shadow under a bright limb: the air is not burnt; a dim one changes nothing."""
+    pytest.importorskip("warp")
+    pytest.importorskip("torch")
     from orbital_earth.moon.render import sequence_white
 
     ground = np.full(5000, 0.002)

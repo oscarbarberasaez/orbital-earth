@@ -407,6 +407,8 @@ def test_eclipse_on_the_ground(renderer):
 
 
 def test_a_satellite_keeps_its_light_under_the_white():
+    pytest.importorskip("warp")
+    pytest.importorskip("torch")
     from orbital_earth.moon.render import sequence_white
 
     ground = np.full(5000, 0.05)
@@ -419,7 +421,18 @@ def test_a_satellite_keeps_its_light_under_the_white():
     assert sequence_white(ground, 0.7, np.full(5000, 40.0), 0.4) == pytest.approx(0.4)
 
 
+def test_an_atlas_too_small_is_refused(product):
+    pytest.importorskip("warp")
+    pytest.importorskip("torch")
+    from orbital_earth.moon.render import MoonRenderer
+
+    with pytest.raises(ValueError, match="coarsest"):
+        MoonRenderer(product, device="cpu", slots=4)
+
+
 def test_the_exposure_opens_to_the_earthlight():
+    pytest.importorskip("warp")
+    pytest.importorskip("torch")
     from orbital_earth import look
     from orbital_earth.moon.render import moon_white, sequence_white
 

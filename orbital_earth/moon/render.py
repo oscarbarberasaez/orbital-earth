@@ -125,6 +125,9 @@ class Atlas:
         self.radii = np.float32(self.radii * 1.07)
         self.centres = np.float32(centres * grid.radius)
         self.always = self.level >= grid.levels - 2
+        if self.slots < self.always.sum():
+            raise ValueError(f"slots={self.slots}: the two coarsest levels alone need "
+                             f"{self.always.sum()}")  # fmt: skip
         self.page_wp = None
         row, col = (np.concatenate(x) for x in zip(*[grid.blocks(n) for n in range(grid.levels)],
                                                    strict=True))  # fmt: skip

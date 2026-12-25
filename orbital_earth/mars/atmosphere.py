@@ -186,7 +186,9 @@ def sunlight(position, when, sun=None):
     x = np.linspace(-1, 1, 65)
     weight = np.sqrt(np.maximum(1 - x * x, 0))
     heights = low + x * radius * -along
-    lat = math.degrees(math.asin(np.clip((p - along * d)[2] / (MARS_RADIUS + low), -1, 1)))
+    # (on the shadow's axis itself no side is the nearest one: the equator's)
+    sine = (p - along * d)[2] / max(MARS_RADIUS + low, 1.0)
+    lat = math.degrees(math.asin(np.clip(sine, -1, 1)))
     top = np.clip(dust_top(lat, season(when)), TOPS[0], TOPS[-1])
     f = np.interp(top, TOPS, np.arange(len(TOPS)))
     k = min(int(f), len(TOPS) - 2)
