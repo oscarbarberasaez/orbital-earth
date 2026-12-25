@@ -70,6 +70,7 @@ from isaac_vehicles import (  # noqa: E402
     active_ids,
     build_vehicles,
     check_usd,
+    drop_domes,
     formation_box,
     frame_lags,
     frame_objects,
@@ -572,7 +573,12 @@ for model in sorted(({e["model"] for e in plan} | {target_model}) - {BUILTIN}):
 gold, panel, white = satellite_materials(stage, "/World/Looks")
 target = UsdGeom.Xform.Define(stage, "/World/Target")
 if args.target_usd:  # its child untyped: the file's default prim keeps its own type (a Mesh too)
-    stage.DefinePrim("/World/Target/Asset").GetReferences().AddReference(target_model)
+    asset = stage.DefinePrim("/World/Target/Asset")
+    asset.GetReferences().AddReference(target_model)
+    # RTX draws one dome light, which has to be the Earth's
+    for path in drop_domes(asset):
+        print(f"the model's dome light {path} is left out: the scene's light is the Sun and the "
+              "Earth", flush=True)  # fmt: skip
 else:
     satellite(stage, "/World/Target", gold, panel, white)
 # the other vehicles: instances of one prototype per model (the built-in satellite, a USD file),
@@ -800,8 +806,11 @@ if earth_light:
         for _ in range(updates):
             rep.orchestrator.step(rt_subframes=1, delta_time=0.0)
         once = capture(hdr_cal, 1)[h2 - 8 : h2 + 8, w2 - 8 : w2 + 8, :3].astype(np.float64)
-        return float(once.mean() / panel_radiance().mean() - 1)
+        settled = float(panel_radiance().mean())
+        dome_levels[i % 2] = settled
+        return float(once.mean() / settled - 1)
 
+    dome_levels = [0.0, 0.0]  # the settled panel under the texture of 2 and that of 1
     panel_radiance()
     for load_updates in range(9):
         switch_errors = [switch_error(2 * load_updates + k, load_updates) for k in (0, 1)]
@@ -810,6 +819,12 @@ if earth_light:
             break
     print(f"a new dome texture lights a capture after {load_updates} single updates "
           f"(errors {dome_switches})", flush=True)  # fmt: skip
+    # twice the texture has to light the panel twice as much: else the light on it is not this
+    # dome's, and neither the calibration nor the Earth's light means anything
+    if not 1.8 <= dome_levels[0] / max(dome_levels[1], 1e-30) <= 2.2:
+        raise RuntimeError("the Earth's dome light does not light the scene (a texture twice as "
+                           f"bright took the panel from {dome_levels[1]:.3g} to "
+                           f"{dome_levels[0]:.3g}): is there another dome light in it?")
     # check: the panel facing the Earth (nadir) and each horizontal direction away from the Sun,
     # lit by the first map alone (with its gain), against the irradiance of the map, albedo E/pi
     first_map, new = earth_light.at(first)

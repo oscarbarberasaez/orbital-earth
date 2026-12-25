@@ -68,7 +68,9 @@ def scene(case):
     gold, panel, white = iv.satellite_materials(stage, "/World/Looks")
     target = UsdGeom.Xform.Define(stage, "/World/Target")
     if case.get("target_usd"):
-        stage.DefinePrim("/World/Target/Asset").GetReferences().AddReference(target_model)
+        asset = stage.DefinePrim("/World/Target/Asset")
+        asset.GetReferences().AddReference(target_model)
+        iv.drop_domes(asset)
     else:
         iv.satellite(stage, "/World/Target", gold, panel, white)
     vehicles = iv.build_vehicles(
@@ -95,6 +97,8 @@ def scene(case):
     out["prototypes_traversed"] = [str(p.GetPath()) for p in stage.Traverse()
                                    if str(p.GetPath()).startswith(iv.PROTOTYPES_PATH)]
     out["prototypes_class"] = stage.GetPrimAtPath(iv.PROTOTYPES_PATH).IsAbstract()
+    out["lights"] = sorted(str(p.GetPath()) for p in Usd.PrimRange(stage.GetPseudoRoot(), PROXIES)
+                           if "Light" in str(p.GetTypeName()))
     out["drawn"] = sorted(str(p.GetPath()) for p in gprims(stage.GetPseudoRoot()))
     out["steps"] = []
     for step in steps:
@@ -290,6 +294,43 @@ OUTSIDE = ('#usda 1.0\n(\n    defaultPrim = "Sat"\n)\ndef Xform "Sat"\n{\n'
            '        rel material:binding = </Sat/Looks/Blue>\n    }\n'
            '    def Scope "Looks"\n    {\n        def Material "Blue"\n        {\n        }\n'
            '    }\n}\ndef Scope "Looks"\n{\n    def Material "Red"\n    {\n    }\n}\n')
+# a model with dome lights of its own, as Blender exports its world (env_light), one of them
+# inside an instance, and a lamp
+DOMES = '''#usda 1.0
+(
+    defaultPrim = "root"
+)
+class Xform "Unit"
+{
+    def Cube "Bar"
+    {
+        double size = 0.2
+    }
+    def DomeLight_1 "Sky"
+    {
+    }
+}
+def Xform "root"
+{
+    def Cube "Body"
+    {
+        double size = 1
+    }
+    def SphereLight "Lamp"
+    {
+    }
+    def DomeLight "env_light"
+    {
+        float inputs:intensity = 1
+    }
+    def Xform "A" (
+        instanceable = true
+        references = </Unit>
+    )
+    {
+    }
+}
+'''
 # a URI no resolver here opens (an unknown scheme: fails at once, no network)
 UNRESOLVED_URI = "oe-unresolved-test://nowhere.invalid/sat.usd"
 # the built-in satellite: (size, centre) of its boxes, metres
@@ -344,13 +385,18 @@ def usd(tmp_path_factory):
         else:
             (files / name).write_text(text, encoding="utf-8")
     (files / "outside.usda").write_text(OUTSIDE, encoding="utf-8")
+    (files / "domes.usda").write_text(DOMES, encoding="utf-8")
     steps = formation_steps(files)
+    domes = [{**d, "objects": [{**d["objects"][0], "asset": "domes.usda"}]}
+             for d in crossing_steps(2, seconds=0.2, fps=10)]  # fmt: skip
     outside = [{**d, "objects": [{**d["objects"][0], "asset": "outside.usda"}]}
                for d in crossing_steps(2, seconds=0.2, fps=10)]  # fmt: skip
     config = {"scenes": [{"steps": steps, "cwd": str(files)},
                          {"steps": steps, "cwd": str(files),
                           "target_usd": str(files / "mesh_root.usda")},
-                         {"steps": outside, "cwd": str(files)}],
+                         {"steps": outside, "cwd": str(files)},
+                         {"steps": domes, "cwd": str(files),
+                          "target_usd": str(files / "domes.usda")}],
               "parts_of": [(files / n).resolve().as_posix() for n in GOOD],
               "check": [str(files / n) for n in [*GOOD, *BAD, "outside.usda"]]
               + [UNRESOLVED_URI]}  # fmt: skip
@@ -416,6 +462,16 @@ def test_a_material_outside_the_default_prim_is_not_brought(usd):
     # Body: no material (""); Inner: Blue, brought with the default prim (seen through the
     # instance: the vehicle's Model/Root)
     assert deputy["materials"] == ["", "/World/Objects/v0001_deputy_01/Model/Root/Looks/Blue"]
+
+
+def test_the_models_dome_lights_are_left_out(usd):
+    """RTX draws one dome light: the Earth's. The target's and the vehicles' models lose theirs
+    (one inside an instance too) and keep their lamps and every part."""
+    out = usd["scenes"][3]
+    roots = ["/World/Objects/v0001_deputy_01/Model/Root", "/World/Target/Asset"]
+    assert out["lights"] == [f"{r}/Lamp" for r in roots]
+    assert out["drawn"] == sorted(f"{r}/{p}" for r in roots for p in ("Body", "A/Bar"))
+    assert out["vehicles"]["deputy-01"]["instance"]
 
 
 @pytest.mark.parametrize("scene", [0, 1], ids=["builtin-target", "mesh-target"])

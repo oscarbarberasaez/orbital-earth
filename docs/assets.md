@@ -576,7 +576,8 @@ its own light by `k_rgb / k_server`:
   the light's through the dome's colour and intensity (RTX scales a dome by its colour per
   channel as by its texture, to 0.1 %), and the brightest face is computed in a thread as the
   map arrives, so the step that takes a new map costs no more than the others. RTX draws one
-  dome light (with several, the last defined wins) and lights with a new texture within the
+  dome light (with several, the last defined wins), so those a USD model brings (Blender's export
+  adds its world as one, `env_light`) are left out; it lights with a new texture within the
   capture that follows (measured at the start: single updates are added if not). RTX's diffuse is weighted by Fresnel, which
   limits the match to ±2.5 % (see the README's Earthshine section). Measured on panels against
   the map: within 1.9 % in daylight, 2.3 % at night (1e-8 of the Sun); at sunset, when the light

@@ -23,6 +23,7 @@ MODEL = "Model"  # a vehicle's instanceable child, under the prim the steps pose
 PROTOTYPES_PATH = "/Prototypes"  # an abstract (class) root: never drawn, only referenced
 BUILTIN_PROTOTYPE = f"{PROTOTYPES_PATH}/Builtin"
 FILE_ROOT = "Root"  # under a file's prototype: the prim that references the file's default prim
+DOME_TYPES = ("DomeLight", "DomeLight_1")  # UsdLux's lights of the whole scene
 MAX_SHAPES = 4096  # the shapes' boxes kept per model for the projected box (as the target's)
 # a URI (omniverse://, https://, any scheme://): USD's asset resolver opens it, not the file
 # system (a scheme of 2 characters or more: a Windows drive, C:/ or C:\, stays a path)
@@ -327,6 +328,32 @@ def check_usd(path):
     return {"default_prim": str(root.GetPath()), "type": str(root.GetTypeName())}
 
 
+def drop_domes(prim):
+    """Deactivate the dome lights a referenced model brings under `prim` and return their
+    paths. A dome lights the whole scene, and RTX draws only one: a model's own (Blender's USD
+    export writes its world as one, `env_light`) would take the place of the Earth's light. An
+    instance that holds one is made a plain copy first (nothing under an instance can be
+    edited). Other lights are the model's own lamps and stay. For prototypes, before they are
+    instanced."""
+    from pxr import Usd
+
+    every = Usd.TraverseInstanceProxies(Usd.PrimAllPrimsPredicate)
+    dropped = []
+    while True:
+        dome = next((p for p in Usd.PrimRange(prim, every) if p.IsActive()
+                     and str(p.GetTypeName()) in DOME_TYPES), None)  # fmt: skip
+        if dome is None:
+            return dropped
+        above = [p for p in dome.GetPath().GetPrefixes() if p.HasPrefix(prim.GetPath())]
+        shared = next((q for p in above if (q := prim.GetStage().GetPrimAtPath(p))
+                       .IsInstanceable()), None)  # the outermost: what is under it is a proxy
+        if shared is not None:
+            shared.SetInstanceable(False)
+            continue
+        dome.SetActive(False)
+        dropped.append(str(dome.GetPath()))
+
+
 def shape_corners(prim, limit=MAX_SHAPES):
     """The corners (N x 4, homogeneous) of the boxes of the shapes under `prim` (each shape's
     own box, instance proxies included), in `prim`'s frame: what the projected box of a frame
@@ -367,7 +394,7 @@ def build_prototypes(stage, plan, builtin=None):
     built-in satellite (`builtin(stage, root)` builds it under `root`, its materials inside it)
     and, per USD file, an Xform whose child Root references the file's default prim. Root is
     defined without a type of its own: the default prim's type (Xform, Scope, or a Mesh or Cube
-    root) and its own transform ops are the file's."""
+    root) and its own transform ops are the file's, its dome lights left out (drop_domes)."""
     from pxr import UsdGeom
 
     made = {}
@@ -383,7 +410,9 @@ def build_prototypes(stage, plan, builtin=None):
                 raise ValueError("the built-in satellite is needed but no builder was given")
             builtin(stage, path)
         else:
-            stage.DefinePrim(f"{path}/{FILE_ROOT}").GetReferences().AddReference(entry["model"])
+            root = stage.DefinePrim(f"{path}/{FILE_ROOT}")
+            root.GetReferences().AddReference(entry["model"])
+            drop_domes(root)
         made[path] = entry["model"]
     return made
 

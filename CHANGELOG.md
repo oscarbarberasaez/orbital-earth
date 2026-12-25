@@ -112,6 +112,14 @@ All notable changes to orbital-worlds. The format follows
   ("HighQoS"): without a window in the foreground, Windows may run them on a hybrid CPU's
   efficiency cores.
 
+### Fixed
+
+- **Isaac Sim: the Earth's light on satellites that bring a dome light of their own**, as Blender's
+  USD export adds (`env_light`, its world). RTX draws one dome light, the model's took the place of
+  the Earth's, and the satellite was lit by the Sun alone, with black shadows. The example leaves
+  the models' dome lights out, and stops with an error when the Earth's does not light the scene
+  (it only warned).
+
 ## [2.0.0] - 2026-12-21
 
 The images change: the clouds are shaded from a radiative-transfer table instead of the
