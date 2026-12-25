@@ -51,6 +51,8 @@ class Field:  # the light scattered more than once: optics.field, its axes and i
 class Air:
     column: wp.array2d(dtype=float)  # (tops, heights): optics.profiles
     density: wp.array2d(dtype=float)
+    thin: wp.array2d(dtype=float)  # what of it is the haze's
+    finer: wp.array(dtype=wp.vec4)  # `optics.finer`: its light over the dust's, of the angle
     top0: float  # m, the first of the tops, and between them
     top1: float
     low: float  # m, the first of the heights, and between them
@@ -63,6 +65,9 @@ class Air:
     peak: wp.vec4  # the depth of the turns in the forward peak over the scaled one: dust, ice
     single: wp.vec3  # omega / (1 - omega f) of the dust
     extinct: wp.vec3  # its extinction in the channels, scaled, over the map's
+    storm: wp.vec3  # what a storm's adds to `single`, over it, and by its depth (`optics.omega`)
+    calm: float
+    rough: float
     rayleigh: wp.vec3  # the CO2's vertical depth
     scale: float  # m, its scale height
     dust: wp.array2d(dtype=float)  # (lat, lon): the depth at the areoid's pressure
@@ -70,8 +75,7 @@ class Air:
     ice: wp.array2d(dtype=float)  # (lat, lon): the clouds of water ice, their depth, scaled
     layer: wp.array2d(dtype=float)  # optics.layer
     ice_at: wp.array(dtype=wp.vec2)  # m, by latitude: their height and its deviation
-    frost: wp.array2d(dtype=float)  # (lat, lon): the share of the ground under frost
-    frosty: wp.vec3  # its factor
+    frost: wp.array2d(dtype=wp.vec4)  # (lat, lon): the share under frost, and its factor by it
     albedo: wp.array2d(dtype=wp.vec3)  # (lat, lon): the ground's, for the light it gives back
     fit: wp.vec4  # the ground's gamma from its factor (`photometry.gamma_fit`)
     hemisphere: float  # the ground's albedo over its factor
@@ -111,6 +115,20 @@ def _wrap(a: wp.array2d(dtype=float), lat: float, lon: float) -> float:
 
 @wp.func
 def _wrap3(a: wp.array2d(dtype=wp.vec3), lat: float, lon: float) -> wp.vec3:
+    h, w = a.shape[0], a.shape[1]
+    y = wp.clamp((0.5 - lat / PI) * float(h) - 0.5, 0.0, float(h) - 1.001)
+    x = lon / (2.0 * PI) * float(w) - 0.5
+    if x < 0.0:
+        x += float(w)
+    i, j = int(y), int(x)
+    fy, fx = y - float(i), x - float(j)
+    j0, j1 = j % w, (j + 1) % w
+    return (a[i, j0] * (1.0 - fx) + a[i, j1] * fx) * (1.0 - fy) + (
+        a[i + 1, j0] * (1.0 - fx) + a[i + 1, j1] * fx) * fy  # fmt: skip
+
+
+@wp.func
+def _wrap4(a: wp.array2d(dtype=wp.vec4), lat: float, lon: float) -> wp.vec4:
     h, w = a.shape[0], a.shape[1]
     y = wp.clamp((0.5 - lat / PI) * float(h) - 0.5, 0.0, float(h) - 1.001)
     x = lon / (2.0 * PI) * float(w) - 0.5
@@ -537,6 +555,13 @@ def glow_k(s: Scene, a: Air, view: View, g: Glow, given: wp.array(dtype=wp.vec3)
         icy = depth + crossed(a, s.radius, z, mu_s, about, clouds[0], clouds[1])
         g.wide[at] = broader(a, wp.vec4(way[0], way[1], way[2], icy),
                              wp.dot(d, s.sun))  # fmt: skip
+        # (the light scattered once: less by the dust of a storm, and the haze's its own)
+        more = wp.clamp(wp.log(wp.max(column[0], 1.0e-6) / a.calm) * a.rough, 0.0, 1.2)
+        thin, own = _profile(a.thin, a, column[1], z), _phase(a.finer, wp.dot(d, s.sun))
+        thin *= wp.min(a.calm / wp.max(column[0], 1.0e-6), 1.0)  # (`optics.hazed`)
+        for c in range(3):
+            g.wide[at][c] = (g.wide[at][c] * (1.0 + a.storm[c] * more) * (1.0 - thin)
+                             + own[c] * thin)  # fmt: skip
 
 
 @wp.func
@@ -631,8 +656,9 @@ def ground_light(s: Scene, a: Air, o: wp.vec3, d: wp.vec3, t: float, pixel: floa
     up, lat, lon, q, n, _lev = moon.met(s, o, d, t, pixel)
     mu = wp.max(-wp.dot(n, d), 0.02)
     # (the frost is even: the ground's own marks are under it)
-    cover = _wrap(a.frost, lat, lon)
-    factor = moon.tint(s, lat, lon) * (q[3] * (1.0 - cover)) + a.frosty * cover
+    frost = _wrap4(a.frost, lat, lon)
+    factor = moon.tint(s, lat, lon) * (q[3] * (1.0 - frost[3])) + wp.vec3(
+        frost[0], frost[1], frost[2])  # fmt: skip
     mu_s = wp.dot(up, s.sun)
     if mu_s < a.many.suns[0]:
         return wp.vec3(0.0)

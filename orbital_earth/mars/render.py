@@ -82,8 +82,9 @@ class MarsRenderer(MoonRenderer):
 
     def _tables(self):
         a = k.Air()
-        column, density = optics.profiles()
+        column, density, thin = optics.profiles()
         a.column, a.density = self._array(column), self._array(density)
+        a.thin, a.finer = self._array(thin), self._array(optics.finer(), wp.vec4)
         a.top0, a.top1 = float(optics.TOPS[0]), float(optics.TOPS[1] - optics.TOPS[0])
         a.low, a.rise = float(optics.HEIGHTS[0]), float(optics.HEIGHTS[1] - optics.HEIGHTS[0])
         a.towards = self._array(np.log(optics.sunlit_columns() + 1e-12), wp.vec2)
@@ -94,10 +95,11 @@ class MarsRenderer(MoonRenderer):
         cloud = optics.ice()
         a.peak = wp.vec4(*(optics.OMEGA * f / keep), cloud / (1 - cloud))
         a.single = wp.vec3(*(optics.OMEGA / keep))
+        a.storm, calm = wp.vec3(*(optics.STORM / optics.OMEGA)), optics.STORM_DEPTHS
+        a.calm, a.rough = calm[0], 1 / math.log(calm[1] / calm[0])
         a.layer = self._array(optics.layer())
         a.extinct = wp.vec3(*(optics.EXTINCTION * keep))
         a.rayleigh, a.scale = wp.vec3(*optics.RAYLEIGH), optics.SCALE_HEIGHT
-        a.frosty = wp.vec3(*photometry.FROST)
         a.fit = wp.vec4(*photometry.gamma_fit())
         a.hemisphere = photometry.hemisphere()
         a.bend = optics.BEND
@@ -124,15 +126,17 @@ class MarsRenderer(MoonRenderer):
         if getattr(self, "_hour", None) != hour:
             self._hour = hour
             a = self.air
-            a.dust = self._array(atmosphere.dust_map(self.globe.dust, hour))
+            a.dust = self._array(atmosphere.dust_map(self.globe.dust, hour, self.globe.folder))
             a.tops = self._array(atmosphere.dust_tops(hour))
             a.ice = self._array(atmosphere.ice_map(self.globe.folder, hour) * (1 - optics.ice()))
             a.ice_at = self._array(np.stack(atmosphere.ice_heights(hour), 1), wp.vec2)
             cover = atmosphere.frost_map(self.globe.folder, hour)
-            a.frost = self._array(cover)
+            factor = atmosphere.frost_factor(hour, len(cover))[:, None]
+            frost = np.concatenate([factor * cover[..., None], cover[..., None]], 2)
+            a.frost = self._array(frost, wp.vec4)
             around = self.globe.around
-            wide = cv2.resize(cover, around.shape[1::-1], interpolation=cv2.INTER_AREA)[..., None]
-            around = around * (1 - wide) + photometry.FROST * wide
+            wide = cv2.resize(frost, around.shape[1::-1], interpolation=cv2.INTER_AREA)
+            around = around * (1 - wide[..., 3:]) + wide[..., :3]
             a.albedo = self._array(np.clip(around * a.hemisphere, 0, 0.9), wp.vec3)
 
     def _heavens(self, s, when, origin, planes):

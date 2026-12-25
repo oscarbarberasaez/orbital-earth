@@ -90,11 +90,16 @@ def sun_irradiance(when):
 def season(when):
     """The areocentric longitude of the Sun, Ls (deg): 0 the north's spring (Allison and McEwen
     2000, without the planets' terms, 0.01 deg)."""
+    return seasons(when) % 360.0
+
+
+def seasons(when):
+    """360 deg a Mars year and `season`: the year 1 began in April 1955 (Clancy et al. 2000)."""
     d = _days(when)
     m = math.radians(19.3871 + 0.52402073 * d)
     centre = ((10.691 + 3.0e-7 * d) * math.sin(m) + 0.623 * math.sin(2 * m)
               + 0.050 * math.sin(3 * m) + 0.005 * math.sin(4 * m))  # fmt: skip
-    return (270.3871 + 0.524038496 * d + centre) % 360.0
+    return 24 * 360 + 270.3871 + 0.524038496 * d + centre
 
 
 def geodetic_to_mars(lat_deg, lon_deg, altitude_m=0.0):

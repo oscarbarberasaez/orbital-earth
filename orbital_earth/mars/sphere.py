@@ -36,6 +36,8 @@ class Space:
     nodes: wp.array(dtype=float)  # the quadrature's vertical cosines
     dust: wp.vec3  # the scaled depths
     ice: float
+    thin: wp.array(dtype=float)  # by height: what of the dust is its haze (`optics.haze`)
+    single: wp.vec3  # what the dust scatters over `Solver`'s, a storm's being darker
     radius: float
     high: float
     away: int
@@ -44,6 +46,13 @@ class Space:
 
 @wp.func
 def _lin(a: wp.array(dtype=float), x: float) -> float:
+    y = wp.clamp(x, 0.0, float(a.shape[0]) - 1.001)
+    i = int(y)
+    return wp.lerp(a[i], a[i + 1], y - float(i))
+
+
+@wp.func
+def _lin3(a: wp.array(dtype=wp.vec3), x: float) -> wp.vec3:
     y = wp.clamp(x, 0.0, float(a.shape[0]) - 1.001)
     i = int(y)
     return wp.lerp(a[i], a[i + 1], y - float(i))
@@ -70,8 +79,8 @@ def _columns(s: Space, z: float, mu: float) -> wp.vec2:
 
 
 @wp.kernel
-def rays_k(s: Space, source: wp.array4d(dtype=wp.vec3), phase: wp.array(dtype=wp.vec4), mode: int,
-           light: wp.array4d(dtype=wp.vec3)):  # fmt: skip
+def rays_k(s: Space, source: wp.array4d(dtype=wp.vec3), phase: wp.array(dtype=wp.vec4),
+           fine: wp.array(dtype=wp.vec3), mode: int, light: wp.array4d(dtype=wp.vec3)):  # fmt: skip
     """The light that comes to each (Sun, level) from each direction of the quadrature. `mode` 0:
     of `source` (Sun, level, direction, dust or ice); 1: of the sunbeam scattered once; 2: of a
     ground of radiance 1."""
@@ -90,7 +99,8 @@ def rays_k(s: Space, source: wp.array4d(dtype=wp.vec3), phase: wp.array(dtype=wp
                                      wp.sqrt(wp.max(far * far - r * r * (1.0 - mu * mu), 0.0))),
                   0.0)  # fmt: skip
     left, out = wp.vec3(1.0), wp.vec3(0.0)
-    beam = _lin4(phase, wp.acos(nu) / wp.pi * float(phase.shape[0] - 1))
+    at_beam = wp.acos(nu) / wp.pi * float(phase.shape[0] - 1)
+    beam, haze = _lin4(phase, at_beam), _lin3(fine, at_beam)
     ahead = wp.clamp(wp.pow(wp.acos(nu) / wp.pi, 2.0 / 3.0) * float(s.away - 1), 0.0,
                      float(s.away) - 1.001)  # fmt: skip
     q0 = int(ahead)
@@ -129,10 +139,10 @@ def rays_k(s: Space, source: wp.array4d(dtype=wp.vec3), phase: wp.array(dtype=wp
                 dust += w * source[x0 + n1, l0 + n0, at, 0]
                 ice += w * source[x0 + n1, l0 + n0, at, 1]
         elif mode == 1 and (s1 >= 0.0 or r1 * wp.sqrt(1.0 - s1 * s1) > s.radius):
-            column = _columns(s, z, s1)
+            column, thin = _columns(s, z, s1), _lin(s.thin, z / _FINE)
             for c in range(3):
                 e = wp.exp(-column[0] * s.dust[c] - column[1] * s.ice)
-                dust[c] = beam[c] * e
+                dust[c] = (beam[c] * s.single[c] * (1.0 - thin) + haze[c] * thin) * e
                 ice[c] = beam[3] * e
         for c in range(3):
             a = here[0] * s.dust[c]
@@ -173,11 +183,15 @@ class Solver:
         chi = (optics.moments()[: optics.MOMENTS] - f) / (1 - f)
         ice = optics.ice()
         cloud = (optics.ice_moments()[: optics.MOMENTS] - ice) / (1 - ice)
-        chi = np.concatenate([chi * optics.OMEGA * (1 - f) / keep, cloud[:, None]], 1)
-        self.over, self.ice = keep * optics.EXTINCTION, 1 - ice
+        # (the haze takes no light; it dims as the dust it is counted with, 4 % off at most)
+        haze = optics.fine_moments()
+        haze = (haze[: optics.MOMENTS] - haze[optics.MOMENTS]) / (1 - haze[optics.MOMENTS])
+        chi = np.concatenate([chi * optics.OMEGA * (1 - f) / keep, cloud[:, None], haze], 1)
+        self.peak, self.ice = f, 1 - ice
         degree = (2 * np.arange(optics.MOMENTS) + 1)[:, None] * chi
         x = np.linspace(-1, 1, 20001)
-        table = np.polynomial.legendre.legval(x, degree)  # (4, cosines)
+        # (the dust's 3, the ice's, the haze's 3; cosines)
+        table = np.polynomial.legendre.legval(x, degree)
         self.mu, w = _nodes()
         half = TURNS // 2 + 1
         turn = np.linspace(0, 2 * np.pi, TURNS, endpoint=False)
@@ -185,18 +199,19 @@ class Solver:
         come = np.stack([flat * np.cos(turn), flat * np.sin(turn),
                          np.broadcast_to(self.mu[:, None], (len(self.mu), TURNS))], -1)  # fmt: skip
         # J = omega / (4 pi) int P I, over half the directions (the light is the same on both sides
-        # of the Sun's plane): (Suns, the light's directions, the source's) for the dust and the ice
+        # of the Sun's plane): (Suns, the light's directions, the source's) for each of `table`
         self.kernels = {}
         for name, suns in (("sun", optics.SUNS), ("ground", np.array([-1.0, 1.0]))):
             c = np.einsum("svx,kmx->skmv", _directions(suns), come).clip(-1, 1)
             p = np.stack([np.interp(c, x, t) for t in table], -1)
             p[:, :, 1 : half - 1] += p[:, :, : half - 1 : -1]
             p = p[:, :, :half] * (w[:, None, None, None] / (2 * TURNS))
-            p = np.float32(p.reshape(len(suns), len(self.mu) * half, -1, 4))
+            p = np.float32(p.reshape(len(suns), len(self.mu) * half, -1, len(table)))
             self.kernels[name] = torch.as_tensor(p, device=self.torch).permute(3, 0, 1, 2)
         ends = np.cos(np.linspace(0, np.pi, 1441))
         phase = np.stack([np.interp(ends, x, t) for t in table], -1) / 4
-        self.phase = wp.array(np.float32(phase), dtype=wp.vec4, device=self.device)
+        self.phase = wp.array(np.float32(phase[:, :4]), dtype=wp.vec4, device=self.device)
+        self.fine = wp.array(np.float32(phase[:, 4:]), dtype=wp.vec3, device=self.device)
         twice = np.where((np.arange(half) == 0) | (np.arange(half) == half - 1), 1.0, 2.0) / TURNS
         down = 2 * (w * np.abs(self.mu))[:, None] * twice  # (an irradiance's, over pi)
         down[optics.STREAMS :] = 0  # (what comes from over it)
@@ -204,7 +219,7 @@ class Solver:
         self.shape = (len(self.mu), half)
 
     def _space(self, suns, top, dust, ice, at, deep):
-        z, each, towards = _layers(top, at, deep)
+        z, each, thin, towards = _layers(top, at, deep)
         f = lambda x: wp.array(np.float32(x), dtype=float, device=self.device)  # noqa: E731
         s, levels = Space(), optics.LEVELS
         s.height, s.level = f(levels), f(np.interp(z, levels, np.arange(len(levels))))
@@ -212,7 +227,15 @@ class Solver:
         s.towards = wp.array(np.float32(towards), dtype=wp.vec2, device=self.device)
         s.suns, s.nodes = f(suns), f(self.mu)
         s.sun_at = f(np.interp(np.linspace(-1, 1, 4001), suns, np.arange(len(suns))))
-        s.dust, s.ice = wp.vec3(*(self.over * dust)), float(self.ice * ice)
+        # (the dust of a storm takes more light: its scaling is its own)
+        omega = optics.omega(dust)
+        keep = 1 - omega * self.peak
+        self.single = omega / optics.OMEGA * optics.scaled()[1] / keep
+        thin = thin * optics.hazed(dust)
+        s.single, s.thin = wp.vec3(*self.single), f(thin)
+        self.thin = torch.as_tensor(np.float32(np.interp(levels, z, thin)),
+                                    device=self.torch)[:, None]  # fmt: skip
+        s.dust, s.ice = wp.vec3(*(keep * optics.EXTINCTION * dust)), float(self.ice * ice)
         s.radius, s.high = float(optics.MARS_RADIUS), HIGH
         s.away, s.round = optics.AWAY_SUN, optics.ROUND
         return s
@@ -226,15 +249,18 @@ class Solver:
 
         def rays(mode):
             wp.launch(rays_k, dim=light.shape[:4], device=self.device,
-                      inputs=[s, wp.from_torch(source, dtype=wp.vec3), self.phase, mode,
-                              wp.from_torch(light, dtype=wp.vec3)])  # fmt: skip
+                      inputs=[s, wp.from_torch(source, dtype=wp.vec3), self.phase, self.fine,
+                              mode, wp.from_torch(light, dtype=wp.vec3)])  # fmt: skip
             wp.synchronize_device(self.device)
             return light.reshape(*n, -1, 3)
 
         def turned(i):
             i = i.permute(3, 0, 1, 2)
-            dust = torch.stack([i[c] @ kernel[c] for c in range(3)], -1)
-            return torch.stack([dust, torch.stack([i[c] @ kernel[3] for c in range(3)], -1)], -2)
+            dust = [i[c] @ kernel[c] * float(self.single[c]) * (1 - self.thin)
+                    + i[c] @ kernel[4 + c] * self.thin
+                    for c in range(3)]  # fmt: skip
+            ice = [i[c] @ kernel[3] for c in range(3)]
+            return torch.stack([torch.stack(dust, -1), torch.stack(ice, -1)], -2)
 
         def next_order(j):
             source.copy_(j)
@@ -279,12 +305,13 @@ def _of_top(table, top, z):
 
 @cache
 def _layers(top, at, deep):
-    """(the heights, the dust's and the clouds' densities there for a depth of 1, `_towards`)."""
+    """(the heights, the dust's and the clouds' densities there for a depth of 1, what of the
+    dust is its haze, `_towards`)."""
     z = np.arange(0, HIGH + 1, FINE)
-    column, density = optics.profiles()
+    column, density, share = optics.profiles()
     layer = np.exp(-0.5 * ((z - at) / deep) ** 2) / (math.sqrt(2 * math.pi) * deep)
     each = _of_top(density, top, z) / _of_top(column, top, 0.0), layer
-    return z, each, _towards(z, each)
+    return z, each, _of_top(share, top, z), _towards(z, each)
 
 
 def _towards(z, densities):

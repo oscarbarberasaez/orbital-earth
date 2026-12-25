@@ -31,12 +31,21 @@ SCALE_HEIGHT = 10_800.0  # m, of the air (CO2 at 210 K)
 RAYLEIGH = np.array([0.0016, 0.0029, 0.0053])  # its vertical depth at P0
 BEND = 1.55e-4  # rad (32"): what a ray that grazes the areoid turns
 OMEGA = np.array([0.9585, 0.8955, 0.8190])
+# The dust of a storm takes more light, its grains being larger (Wolff et al. 2009: 0.955, 0.877 and
+# 0.793 in the one of 2007): what is added to OMEGA at a depth of 3 over the ground, from nothing at
+# 0.8 by its logarithm (`omega`). From Hubble's visit of September 2001 (docs/mars.md)
+STORM, STORM_DEPTHS = np.array([-0.0061, -0.0232, -0.0900]), (0.8, 3.0)
 EXTINCTION = np.array([1.015, 1.0, 0.985])  # over the one of the maps (visible, 0.54 um)
 _ANGLES = np.array([0, 5, 15, 25, 35, 45, 55, 65, 75, 85, 95, 105, 115, 125, 155, 165, 175, 180.0])
 _LOG_P = {0.44: [5.5, 4.3, 1.85, 0.78, 0.15, -0.3, -0.65, -0.95, -1.15, -1.35, -1.55, -1.7, -1.8,
                  -1.87, -1.87, -1.8, -1.72, -1.65],
           0.90: [4.0, 3.65, 2.2, 1.25, 0.6, 0.1, -0.3, -0.65, -0.95, -1.18, -1.4, -1.55, -1.65,
                  -1.68, -1.68, -1.6, -1.5, -1.48]}  # fmt: skip
+# How much more it scatters back, by channel: the logarithm at 180 deg, from nothing at 90 deg.
+# From the rovers' skies the phase function is known to some 150 - 160 deg (Chen-Chen et al. 2019,
+# sec. 5; the models that fit them alike differ by 4 at 180 deg: their fig. 3); the Earth sees Mars
+# from 140 to 180 deg, and these are what Hubble's visits from 1997 to 2007 ask for (docs/mars.md)
+BACK = np.array([1.03, 0.84, 0.23])
 
 # The clouds of water ice take no light. Their phase function is the one their maps' depths were
 # retrieved with: the droxtals of 3 um of Wolff et al. 2019 (fig. 9, 0.32 um; its line read off the
@@ -66,7 +75,7 @@ AWAY_SUN, ROUND = 21, 9  # its directions about the Sun's
 DEEPS = (5e3, 7.5e3, 11e3)
 # What the scattered light is tabulated for: the tops of the dust (m), its depth over the ground,
 # the clouds' depth and their height (m)
-AXES = {"tops": (20e3, 30e3, 40e3, 60e3, 80e3), "dusts": (0.05, 0.15, 0.35, 0.8, 1.8, 4.0),
+AXES = {"tops": (20e3, 30e3, 40e3, 50e3, 60e3, 80e3), "dusts": (0.05, 0.15, 0.35, 0.8, 1.8, 4.0),
         "ices": (0.0, 0.05, 0.14, 0.35, 0.8, 1.6), "heights": (10e3, 16e3, 24e3, 36e3)}  # fmt: skip
 
 
@@ -175,9 +184,11 @@ def phase(n=721):
     t = np.linspace(0, math.pi, n)
     out = np.zeros((n, 3))
     logs = {k: np.interp(np.degrees(t), _ANGLES, v) for k, v in _LOG_P.items()}
+    behind = np.clip(2 * t / math.pi - 1, 0, 1)
+    behind = behind * behind * (3 - 2 * behind)
     for c, wave in enumerate(CHANNELS):
         x = math.log(wave / 0.44) / math.log(0.90 / 0.44)
-        p = np.exp((1 - x) * logs[0.44] + x * logs[0.90])
+        p = np.exp((1 - x) * logs[0.44] + x * logs[0.90] + BACK[c] * behind)
         out[:, c] = p / (0.5 * _integral(p * np.sin(t), t))
     return t, out
 
@@ -198,21 +209,86 @@ def scaled():
     return f, 1 - OMEGA * f
 
 
+def omega(depth):
+    """(3,): the dust's single scattering albedo where its depth over the ground is `depth`."""
+    a, b = STORM_DEPTHS
+    return OMEGA + STORM * min(max(math.log(max(depth, 1e-6) / a) / math.log(b / a), 0.0), 1.2)
+
+
+# The thin haze over the dust, of fine grains (most of them ice), by the top of the dust: how much
+# of it there is at its heights, 1/m for a depth of 1. The medians of NOMAD-UVIS's occultations by
+# the share of them that see any (docs/mars.md): it begins between HAZE_LOW, and goes away about
+# 48 km where the dust's top is there and higher as it rises
+HAZE_TOPS, HAZE = (20e3, 30e3, 50e3, 70e3), (0.0, 0.7e-6, 3.5e-6, 5.0e-6)
+HAZE_LOW = 25e3, 42e3
+# Its phase function, the logarithm by angle and channel: Mie's for spheres of ice (1.31) of 0.5 um
+# (their effective variance, 0.2), NOMAD-UVIS's median at 60 km. It takes no light
+_FINE_ANGLES = np.array([0, 2, 4, 7, 10, 15, 20, 25, 30, 40, 50, 60, 75, 90, 105, 120, 135, 150,
+                         165, 180.0])
+_FINE = [[3.48, 3.46, 3.41, 3.27, 3.07, 2.66, 2.2, 1.71, 1.22, 0.32, -0.45, -1.09, -1.86,
+          -2.39, -2.71, -2.79, -2.67, -2.43, -2.35, -2.37],
+         [3.62, 3.6, 3.53, 3.36, 3.13, 2.67, 2.16, 1.64, 1.14, 0.25, -0.5, -1.12, -1.88, -2.4,
+          -2.7, -2.75, -2.59, -2.34, -2.22, -2.33],
+         [3.78, 3.75, 3.66, 3.45, 3.18, 2.64, 2.09, 1.56, 1.07, 0.22, -0.51, -1.12, -1.87,
+          -2.39, -2.67, -2.69, -2.48, -2.22, -2.04, -2.19]]
+
+
+@lru_cache(maxsize=1)
+def fine(n=721):
+    """(n, 3): the haze's phase function, 1 its mean over the sphere."""
+    t = np.linspace(0, math.pi, n)
+    p = np.exp([np.interp(np.degrees(t), _FINE_ANGLES, v) for v in _FINE]).T
+    return p / (0.5 * _integral(p * np.sin(t)[:, None], t, axis=0))
+
+
+@lru_cache(maxsize=1)
+def fine_moments():
+    """(MOMENTS + 1, 3): the Legendre moments of the haze's phase function, chi_0 = 1."""
+    t, p = np.linspace(0, math.pi, 721), fine()
+    legendre = np.polynomial.legendre.legvander(np.cos(t), MOMENTS)
+    return 0.5 * _integral(legendre[..., None] * p[:, None] * np.sin(t)[:, None, None], t,
+                           axis=0)  # fmt: skip
+
+
+def finer(n=721):
+    """(n, 4): the light the haze scatters once over what as much dust would (and 1)."""
+    dust = OMEGA * EXTINCTION * phase(n)[1]
+    return np.concatenate([fine(n) / dust, np.ones((n, 1))], 1)
+
+
+def hazed(depth):
+    """What is left of the haze's share where the dust's depth over the ground is `depth`: from a
+    storm's on, the haze is what it was and what is over it is the storm's dust."""
+    return min(1.0, STORM_DEPTHS[0] / max(depth, 1e-6))
+
+
+def haze(top, z):
+    """The haze at the heights `z` for a depth of 1 of Conrath's dust."""
+    x = np.clip((z - HAZE_LOW[0]) / (HAZE_LOW[1] - HAZE_LOW[0]), 0, 1)
+    half = 48e3 + 0.55 * (top - 48e3)
+    ends = 1 / (1 + np.exp(np.clip((z - half) / 3.5e3, -50, 50)))
+    return np.interp(top, HAZE_TOPS, HAZE) * x * x * (3 - 2 * x) * ends
+
+
 @lru_cache(maxsize=1)
 def profiles():
-    """(column (tops, heights), density (tops, heights) in 1/m): the dust over a height, and at
-    it, for a depth of 1 over the areoid."""
+    """(column (tops, heights), density (tops, heights) in 1/m, share (tops, heights)): the dust and
+    its haze over a height, and at it, for a depth of 1 over the areoid; what of it is the haze."""
     z = np.linspace(LOW, 150e3, 6400)
     p = P0 * np.exp(-z / SCALE_HEIGHT)
-    column, density = [], []
+    column, density, share = [], [], []
     for top in TOPS:
         q = np.exp(NU * (1 - np.maximum(REFERENCE / p, 1.0) ** (70e3 / top)))
         beta = q * p / P0 / SCALE_HEIGHT
+        beta = beta / (((beta[1:] + beta[:-1]) / 2 * (z[1] - z[0]))[z[1:] > 0].sum())
+        thin = haze(top, z)
+        beta = beta + thin
         c = np.concatenate([np.cumsum((beta[1:] + beta[:-1])[::-1] / 2)[::-1], [0]]) * (z[1] - z[0])
         unit = np.interp(0, z, c)
         column.append(np.interp(HEIGHTS, z, c / unit))
         density.append(np.interp(HEIGHTS, z, beta / unit))
-    return np.array(column), np.array(density)
+        share.append(np.interp(HEIGHTS, z, thin / np.maximum(beta, 1e-30)))
+    return np.array(column), np.array(density), np.array(share)
 
 
 COSINES = 128
@@ -229,7 +305,7 @@ def sunlit_columns():
     """(tops, heights / 2, cosines, 2): the columns of dust and of air (in units of the vertical
     ones at the areoid) from a point towards the Sun, through the whole spherical atmosphere; the
     planet's own shadow is not in it (`lowest`)."""
-    column, density = profiles()
+    _, density, _ = profiles()
     z = HEIGHTS[::2]
     mu = cosine_axis()
     r = MARS_RADIUS + z[:, None]
@@ -258,6 +334,7 @@ def _gauss():
     x, w = np.polynomial.legendre.leggauss(STREAMS)
     return (x + 1) / 2, w / 2  # (0, 1)
 
+
 THIN = 0.3  # between them the source goes as the logarithm of the ice and this
 
 
@@ -275,13 +352,14 @@ def field(folder=None, device="cpu", axes=AXES):
     and of its tables, whose first axis is `slots`'s: `Solver.solve`'s for a cloud of the middle one
     of `DEEPS`, the source as its logarithm; and `deep`, how much the other two's is over it at
     `stretched`: (LEVELS, SUNS, 2 x 2, 3), a share for all directions and one that goes as `ahead`.
-    Kept in `folder` (a product's) if given, and there it is taken with the axes it has. Two minutes
-    on a GPU; hours on a CPU."""
+    Kept in `folder` (a product's) if given, and there it is taken with the axes it has. Three
+    minutes on a GPU; hours on a CPU."""
     from pathlib import Path
 
     key = repr((MOMENTS, AWAY_SUN, ROUND, LEVELS.tolist(), SUNS.tolist(), DEEPS, OMEGA.tolist(),
-                EXTINCTION.tolist(), _LOG_P, SCALE_HEIGHT, ice_moments().round(6).tolist(),
-                "9"))  # fmt: skip
+                STORM.tolist(), STORM_DEPTHS, HAZE_TOPS, HAZE, HAZE_LOW,
+                EXTINCTION.tolist(), _LOG_P, _FINE, BACK.tolist(), SCALE_HEIGHT,
+                ice_moments().round(6).tolist(), "12"))  # fmt: skip
     names = (*axes, *_PARTS)
     path = None if folder is None else Path(folder) / "air.npz"
     if path is not None and path.exists():

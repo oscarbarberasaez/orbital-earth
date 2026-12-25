@@ -5,12 +5,13 @@
   areoid (over the ellipsoid here: its distance to the areoid, up to some km over thousands, is
   left out);
 - how bright: TES's albedo (Christensen et al. 2001; 8 texels/deg), carried to the radiance factor
-  at 620 nm with the spectra of Erard and Calvin 1997, and on it the finer contrasts of HRSC's
-  mosaic (Michael et al. 2025, 2 km) and of the Viking's (MDIM 2.1, 232 m, its shading taken out);
+  at 620 nm with the spectra of Erard and Calvin 1997 and Hubble's photographs, and on it the finer
+  contrasts of HRSC's mosaic (Michael et al. 2025, 2 km) and of the Viking's (MDIM 2.1, 232 m, its
+  shading taken out);
 - its colour: the ratios of the channels by the brightness, of the same spectra, with HRSC's local
   ones; and the ice of the caps: the south's, HRSC's; the north's, where the Viking's colour mosaic
   (925 m) has it, as bright as OMEGA saw it (Langevin et al. 2005);
-- the dust in the air: Montabone et al. 2015, Mars year 33;
+- the dust in the air: Montabone et al. 2015, Mars years 24 to 36;
 - the clouds of water ice: MARCI's daily maps of that year (Wolff et al. 2019; MSSS);
 - the frost of CO2: how likely it is by season (Diniega et al. 2025; ASU).
 
@@ -37,16 +38,22 @@ FILES = {
     "viking925.tif": USGS + "Mars_Viking_ClrMosaic_global_925m.tif",
     "tes_albedo.vic": ASU + "?SERVICE=WMS&REQUEST=GetMap&FORMAT=image/vicar&WIDTH=2880&HEIGHT=1440"
     "&SRS=JMARS:4&BBOX=-180,-90,180,90&STYLES=&VERSION=1.1.1&LAYERS=TES_Lambert_Albedo_numeric",
-    "dust_my33.nc": LMD + "dataset_v2/dustscenario_MY33_v2-1.nc",
 }  # fmt: skip
+# the Mars years with maps of the dust, and the version of each one's (33: the typical year)
+YEARS = {24: 0, 25: 0, 26: 0, 27: 0, 28: 0, 29: 0, 30: 0, 31: 0, 32: 0, 33: 1, 34: 5, 35: 5, 36: 5}
 
 MSSS = "https://asimov.msss.com/mro_marci_iceclouds/docs/cld_daily/my33/"
 FROST = "thermal_co2_frost_probability_ls_{}-{}_v2"
 
 
+def _year(y):
+    return f"dust/dust_my{y}.nc"
+
+
 def files():
     """{a file of the raw folder: its address}, all."""
     out = dict(FILES)
+    out |= {_year(y): f"{LMD}dataset_v2/dustscenario_MY{y}_v2-{v}.nc" for y, v in YEARS.items()}
     for _, days in cloud_days():
         out |= {f"clouds/{f}": MSSS + f for f in days}
     for a in range(0, 360, 10):
@@ -61,8 +68,9 @@ def files():
 STEP = 1.0  # m, of the heights
 BASE = 0.77  # the albedo kept over the red factor (the ice's within its codes)
 COLOUR_ROWS = 2048
-# the red factor at (30, 0, 30) deg by TES's albedo, and the green and blue over it
-RED, GREEN, BLUE = (0.055, 0.545), (0.598, -0.49), (0.378, -0.45)
+# the red factor at (30, 0, 30) deg by TES's albedo, and the green and blue over it: the spectra's,
+# their levels and slopes corrected with Hubble's visits from 1997 to 2007 (docs/mars.md)
+RED, GREEN, BLUE = (0.0485, 0.637), (0.655, -0.602), (0.391, -0.821)
 # of clouds: the days a map, and in texels a swath's soft edge and what is wide
 DAYS, SOFT, WIDE = 7, 12.0, 24.0
 # (from the ground's ice, 2 deg; half the side of the map about a pole)
@@ -254,16 +262,42 @@ def _north_ice(raw):
     return np.clip((a - 85) / 135, 0, 1) * np.float32(np.clip((20 - r) / 2, 0, 1))
 
 
+def _sols(path):
+    """(the Ls (deg) of each sol, the maps (sols, 60, 120) from 90 N and 0 E, NaN where there is
+    none): the absorption at 9.3 um at 610 Pa, of a year."""
+    import netCDF4
+
+    with netCDF4.Dataset(path) as d:
+        ls = np.ma.filled(np.ma.masked_invalid(d["Ls"][:]), np.nan)
+        maps = np.ma.filled(np.ma.asarray(d["cdod610"][:], np.float32), np.nan)
+    maps = np.where(maps < 0, np.nan, maps)
+    # (its columns' centres are at 180 W, 177 W, ...: moved half a texel to the product's)
+    maps = np.roll(maps, 60, 2)
+    return ls, 0.5 * (maps + np.roll(maps, -1, 2))
+
+
+def dust_years(raw, out):
+    """The product's dust_years.npy, the maps of the years that were measured: one every
+    `YEARS_STEP` deg of season, the means of the sols about it; NaN where there is none."""
+    from .atmosphere import YEARS_FROM, YEARS_STEP
+
+    n = round(360 / YEARS_STEP)
+    maps = np.full((n * len(YEARS), 60, 120), np.nan, np.float16)
+    for y in YEARS:
+        ls, sols = _sols(Path(raw) / _year(y))
+        ls = np.where((ls > 350) & (np.arange(len(ls)) < 9), ls - 360, ls)
+        first = n * y - round(YEARS_FROM / YEARS_STEP)
+        for k in range(n):
+            near = np.abs(ls - k * YEARS_STEP) <= YEARS_STEP / 2
+            if near.any():
+                maps[first + k] = sols[near].mean(0)
+    np.save(Path(out) / "dust_years.npy", maps)
+
+
 def dust(raw):
     """(the Ls (deg) of each sol, the maps (sols, 60, 120) from 90 N and 0 E): the absorption at
     9.3 um at 610 Pa, of every third sol."""
-    import netCDF4
-
-    with netCDF4.Dataset(Path(raw) / "dust_my33.nc") as d:
-        ls, maps = np.array(d["Ls"][:]), np.array(d["cdod610"][:])
-    # (its columns' centres are at 180 W, 177 W, ...: moved half a texel to the product's)
-    maps = np.roll(maps, 60, 2)
-    maps = 0.5 * (maps + np.roll(maps, -1, 2))
+    ls, maps = _sols(Path(raw) / _year(33))
     n = len(ls) // 3
     return (np.float32(ls[: 3 * n].reshape(n, 3).mean(1)),
             np.float16(maps[: 3 * n].reshape(n, 3, 60, 120).mean(1)))  # fmt: skip
@@ -433,7 +467,8 @@ def frost(raw, out):
 
 
 def build_weather(raw, out, workers=8, log=print):
-    """The clouds and the frost of the product at `out`: they are added to one without them."""
+    """The clouds, the frost and the dates' dust of the product at `out`: added to one without."""
+    dust_years(raw, out)
     frost(raw, out)
     clouds(raw, out, workers, log)
 
@@ -497,4 +532,4 @@ def build_mars(raw, out, workers=8, log=print):
           meta={"maps": ["around", "dust"],
                 "relief": "HRSC and MOLA blended, 200 m",
                 "reflectance": "TES 8/deg, HRSC 2 km, Viking MDIM 2.1 232 m",
-                "dust": "Montabone et al. 2015, Mars year 33 (CC BY-SA 3.0)"})  # fmt: skip
+                "dust": "Montabone et al. 2015, Mars years 24 to 36 (CC BY-SA 3.0)"})  # fmt: skip

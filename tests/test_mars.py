@@ -80,7 +80,8 @@ def test_sunlight_at_the_edge_of_the_shadow():
 
 
 def test_dust_profile():
-    column, density = optics.profiles()
+    column, density, thin = optics.profiles()
+    assert thin.min() >= 0 and thin.max() <= 1 and thin[:, optics.HEIGHTS < 25e3].max() == 0
     zero = int(np.argmin(np.abs(optics.HEIGHTS)))
     assert column[:, zero] == pytest.approx(1.0, abs=0.01)
     assert (np.diff(column, axis=1) <= 1e-9).all() and density.min() > -1e-30
@@ -124,23 +125,34 @@ def other_air():
 
 def test_scattered_light_is_disorts(air):
     """The light on the ground (the scattered and the scaled beam) over pi: PythonicDISORT 2.0.3
-    with 48 streams, for a plane atmosphere, omega and phase as here."""
+    with 32 streams, for a plane atmosphere, omega and phase as here: the haze, a layer over the
+    dust."""
     pytest.importorskip("PythonicDISORT")
     from PythonicDISORT import pydisort
 
     field = optics.field(air)
     t, p = optics.phase()
     legendre = np.polynomial.legendre.legvander(np.cos(t), 80)
-    _, keep = optics.scaled()
+    peak, fine = optics.scaled()[0], optics.fine(len(t))
+    _, density, thin = optics.profiles()
+    k = optics.TOPS.tolist().index(60e3)
+    above = optics.HEIGHTS >= 0
+    over = optics._integral((density[k] * thin[k])[above], optics.HEIGHTS[above])
     for tau in (0.5, 1.5):
         a = optics.slots({n: field[n].tolist() for n in optics.AXES}).index((60e3, tau, 0, 24e3))
         for m in (0.7, 1.0):  # (high Suns: the sphere's path is the plane's to 0.3 %)
             b = int(np.argmin(np.abs(optics.SUNS - m)))
             m = float(optics.SUNS[b])
+            omega = optics.omega(tau)  # (1.5: some of a storm's)
+            keep = 1 - omega * peak
             for c in range(3):
-                chi = 0.5 * optics._integral(legendre * (p[:, c] * np.sin(t))[:, None], t, axis=0)
+                chi = np.array([
+                    0.5 * optics._integral(legendre * (q[:, c] * np.sin(t))[:, None], t, axis=0)
+                    for q in (fine, p)])  # fmt: skip
                 depth = tau * optics.EXTINCTION[c]
-                fluxes = pydisort(depth, optics.OMEGA[c], chi, m, math.pi, 0.0, 32, f_arr=chi[32])
+                haze = depth * over * optics.hazed(tau)
+                fluxes = pydisort(np.array([haze, depth]), np.array([1 - 1e-6, omega[c]]), chi, m,
+                                  math.pi, 0.0, 32, f_arr=np.maximum(chi[:, 32], 0))  # fmt: skip
                 want = sum(fluxes[2](depth)) / math.pi
                 got = field["flux"][a, b, c] + m * math.exp(-depth * keep[c] / m)
                 assert got == pytest.approx(want, rel=0.01)
@@ -256,6 +268,41 @@ def test_the_frosts_edge(tmp_path):
     assert min(covers) < 60 and max(covers) > 180
 
 
+def test_the_dust_is_the_dates(tmp_path):
+    """Where a year was measured, its maps; before, after and in its gaps, the typical year's."""
+    from orbital_earth.frames import as_utc
+
+    typical = np.array([0.0, 180.0]), np.full((2, 60, 120), 0.1, np.float32)
+    mean = lambda when: float(atmosphere.dust_map(typical, as_utc(when), tmp_path).mean())  # noqa: E731
+    assert mean("2018-07-01") == pytest.approx(0.26)
+    n = round(360 / atmosphere.YEARS_STEP)
+    years = np.full((13 * n, 60, 120), np.nan, np.float16)
+    years[10 * n : 11 * n] = np.linspace(0, 1, n)[:, None, None]  # the year 34
+    np.save(tmp_path / "dust_years.npy", years)
+    assert divmod(frames.seasons(as_utc("2018-07-01")), 360)[0] == 34
+    ls = frames.season(as_utc("2018-07-01"))
+    assert mean("2018-07-01") == pytest.approx(2.6 * ls / (360 - atmosphere.YEARS_STEP), rel=2e-3)
+    for other in ("1990-01-01", "2016-01-01", "2026-12-24"):
+        assert mean(other) == pytest.approx(0.26)
+
+
+def test_the_frost_is_brighter_in_the_spring():
+    """Near the summer, as an albedo of 0.4; in autumn and winter, a third of that in red: the same
+    in both hemispheres (rows from 90 N, a degree each)."""
+    dim, bright = photometry.FROST
+    north = atmosphere.frost_factor("2025-03-20T00:00:00Z", 180)  # Ls 59
+    south = atmosphere.frost_factor("2024-08-01T00:00:00Z", 180)  # Ls 304
+    assert (north[5:12] > 0.9 * bright).all() and np.allclose(north[150:], dim)
+    assert (south[-12:-5] > 0.9 * bright).all() and np.allclose(south[:30], dim)
+
+
+def test_the_dust_sends_light_back():
+    """At 180 deg over its least: a peak, the lower the more the dust absorbs."""
+    t, p = optics.phase(1441)
+    assert 0.5 * optics._integral(p * np.sin(t)[:, None], t, axis=0) == pytest.approx(1, abs=1e-5)
+    assert p[-1] / p.min(0) == pytest.approx([2.76, 2.32, 1.45], abs=0.01)
+
+
 def test_the_clouds_about_a_pole():
     """There and back a map of clouds is itself, and even about the pole; what is read as cloud
     beside the ground's ice is not one, not even on the day whose mask lacks a piece."""
@@ -348,14 +395,14 @@ def renderer(smooth, request):
     return renderer_of(smooth, request.param)
 
 
-# A Monte Carlo of the spherical atmosphere (backwards, 16000 paths, errors of 0.5 - 2 %): a depth
+# A Monte Carlo of the spherical atmosphere (backwards, 2 million paths, errors of 0.3 %): a depth
 # of 0.5, the dust's top at 60 km, no ice, from 224 km over the equator. The Sun's zenith angle and
 # azimuth (0: ahead) at the ray's lowest point: the radiance in red and in blue
 MONTE_CARLO = [
-    (40, 90, 5, 0.2010, 0.1358), (40, 90, 15, 0.1849, 0.1243), (40, 90, 30, 0.0931, 0.0628),
-    (75, 0, 5, 2.2882, 1.7094), (75, 0, 15, 2.3789, 1.7795), (75, 0, 30, 1.4083, 0.9903),
-    (75, 180, 15, 0.1166, 0.0791), (75, 180, 30, 0.0582, 0.0423),
-    (40, 90, None, 0.1528, 0.1257),
+    (40, 90, 5, 0.1853, 0.1314), (40, 90, 15, 0.1718, 0.1224), (40, 90, 30, 0.1166, 0.08634),
+    (75, 0, 5, 2.392, 2.11), (75, 0, 15, 2.606, 2.293), (75, 0, 30, 2.747, 2.549),
+    (75, 180, 15, 0.1902, 0.08903), (75, 180, 30, 0.1223, 0.06707),
+    (40, 90, None, 0.1645, 0.1336),
 ]  # fmt: skip
 
 
@@ -399,14 +446,14 @@ def test_limb_is_the_monte_carlos(renderer, case, monkeypatch):
 # dust's top (of optics.TOPS: 40, 60 and 80 km), its depth, the zenith angle, the azimuth, the
 # height; red and blue. Those of 40 and 80 km were seen by nothing while the tables were made
 LOW_SUN = [
-    (4, 0.2, 88, 180, 15, 0.05767, 0.04808), (4, 0.5, 90, 30, 25, 0.3049, 0.2098),
-    (4, 0.5, 92, 0, 25, 3.436, 4.600), (4, 0.5, 92, 180, 15, 0.04362, 0.03275),
-    (4, 0.5, 94, 30, 15, 0.02111, 0.01456), (4, 1.5, 92, 30, 25, 0.04100, 0.02854),
-    (4, 1.5, 96, 180, 25, 0.01483, 0.01106), (2, 0.35, 91, 120, 20, 0.03122, 0.02536),
-    (2, 0.35, 95, 0, 20, 0.5961, 0.6689), (2, 0.35, 95, 20, 20, 0.07809, 0.05883),
-    (2, 2.4, 91, 180, 20, 0.05069, 0.03607), (6, 0.35, 87, 0, 10, 4.699, 5.905),
-    (6, 0.35, 95, 60, 20, 0.01406, 0.009482), (6, 2.4, 91, 20, 20, 0.0314, 0.0224),
-    (6, 2.4, 95, 120, 30, 0.0126, 0.008636),
+    (4, 0.2, 88, 180, 15, 0.117, 0.05426), (4, 0.5, 90, 30, 25, 0.3306, 0.2777),
+    (4, 0.5, 92, 0, 25, 2.024, 2.788), (4, 0.5, 92, 180, 15, 0.07948, 0.03916),
+    (4, 0.5, 94, 30, 15, 0.04381, 0.03835), (4, 1.5, 92, 30, 25, 0.03164, 0.02538),
+    (4, 1.5, 96, 180, 25, 0.04477, 0.02078), (2, 0.35, 91, 120, 20, 0.03734, 0.02653),
+    (2, 0.35, 95, 0, 20, 0.6262, 0.7482), (2, 0.35, 95, 20, 20, 0.1136, 0.09824),
+    (2, 2.4, 91, 180, 20, 0.1113, 0.0381), (6, 0.35, 87, 0, 10, 3.386, 4.423),
+    (6, 0.35, 95, 60, 20, 0.0254, 0.02093), (6, 2.4, 91, 20, 20, 0.006912, 0.004729),
+    (6, 2.4, 95, 120, 30, 0.0188, 0.009407),
 ]  # fmt: skip
 
 
@@ -424,11 +471,12 @@ def test_twilight_is_the_monte_carlos(renderer, other_renderer, case, monkeypatc
     assert out == pytest.approx(case[5:], rel=0.09)
 
 
-# The same Monte Carlo, plane, with a cloud of ice of a depth of 0.6 about 24 km (deviation, 6 km)
-# over the dust: the Sun's zenith angle, the view's, its azimuth, the I/F in red and in blue
+# The same Monte Carlo, from over the ground, with a cloud of ice of a depth of 0.6 about 24 km
+# (deviation, 6 km) over the dust: the Sun's zenith angle, the view's, its azimuth, the I/F in
+# red and in blue
 CLOUDY = [
-    (30, 0, 0, 0.1973, 0.1696), (30, 72, 0, 0.2852, 0.2315), (65, 0, 0, 0.1062, 0.0895),
-    (65, 50, 90, 0.1414, 0.1151), (80, 50, 0, 0.1286, 0.1093), (80, 50, 180, 0.0798, 0.0692),
+    (30, 0, 0, 0.2198, 0.1837), (30, 72, 0, 0.2805, 0.2333), (65, 0, 0, 0.1124, 0.09321),
+    (65, 50, 90, 0.1386, 0.1134), (80, 50, 0, 0.1332, 0.1164), (80, 50, 180, 0.08847, 0.07361),
 ]  # fmt: skip
 
 
@@ -460,11 +508,10 @@ def test_a_cloud_is_the_monte_carlos(renderer, case, monkeypatch):
 # And the sphere's, as LOW_SUN, with that cloud: grazing and twilight, where the sunlight crosses
 # the clouds twice
 CLOUDY_LIMB = [
-    (85, 0, 15, 2.017, 2.060), (85, 0, 25, 7.462, 7.611),
-    (85, 180, 25, 0.2034, 0.1940), (90, 180, 25, 0.1339, 0.1286),
-    (92, 0, 25, 0.0268, 0.0277), (92, 0, 35, 5.165, 5.367),
-    (92, 8, 35, 0.6158, 0.6108), (92, 0, 50, 0.4513, 0.5645),
-    (92, 180, 25, 0.0925, 0.0892), (94, 0, 35, 0.7674, 0.8005),
+    (85, 0, 15, 1.564, 1.779), (85, 0, 25, 4.521, 4.953), (85, 180, 25, 0.1791, 0.1627),
+    (90, 180, 25, 0.1125, 0.103), (92, 0, 25, 0.05925, 0.06767), (92, 0, 35, 1.721, 1.877),
+    (92, 8, 35, 0.4653, 0.5199), (92, 0, 50, 2.317, 3.072), (92, 180, 25, 0.07917, 0.07282),
+    (94, 0, 35, 0.3893, 0.4526),
 ]  # fmt: skip
 
 
@@ -503,7 +550,8 @@ def test_a_cloud_throws_its_shadow_and_frost_is_bright(renderer, monkeypatch):
         renderer._hour = None
         lit[cover] = renderer.render(view(0, 0, 100e3), UTC, sun=sun)[32, 48]
     renderer._hour = None
-    assert (lit[1.0] > 1.3 * lit[0.0]).all()
+    # (its factors at noon over the ground's: 2.7, 2.1 and 1.5; the dust hides a part)
+    assert (lit[1.0] > np.array([1.8, 1.4, 1.2]) * lit[0.0]).all()
 
 
 def view(lat, lon, altitude, to=None, width=96, height=64, fov=60.0):

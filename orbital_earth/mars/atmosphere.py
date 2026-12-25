@@ -1,9 +1,10 @@
 """What Mars's air holds on a date (NumPy): the dust, its top, the haze of ice, and the Sun's light
 left for a satellite.
 
-- The dust of a typical year, without a global storm: Montabone et al. 2015's maps of Mars year 33
-  (every sol, 3 x 3 deg; Icarus 251, 65; the product keeps them, `sources`): no map exists for a
-  date to come. Their absorption at 9.3 um times 2.6 is the extinction in the visible.
+- The dust: Montabone et al. 2015's maps (every sol, 3 x 3 deg; Icarus 251, 65; the product keeps
+  them, `sources`), the date's where it was measured, its global storms with it, and those of a
+  typical year without one, Mars year 33, in any other. Their absorption at 9.3 um times 2.6 is
+  the extinction in the visible.
 - The clouds of water ice: MARCI's daily maps of the same year (Wolff et al. 2019, Icarus 332,
   24), a day of every 10 deg of Ls, at the heights CRISM saw at the limb (Smith et al. 2013, JGR
   118, 321). A product without them has the belt of the aphelion as a haze without structure.
@@ -21,11 +22,14 @@ from .frames import (
     STRETCH,
     SUN_RADIUS,
     season,
+    seasons,
     sun_direction,
     sun_irradiance,
 )
 from .optics import EXTINCTION, HEIGHTS, RAYLEIGH, SCALE_HEIGHT, TOPS, dust_top, profiles
+from .photometry import FROST, FROST_LIGHT
 
+SEMIMAJOR = 1.52368 * AU  # of Mars's orbit
 VISIBLE = 2.6  # the depth in the visible over the absorption's at 9.3 um
 ICE_DEPTH = 0.15  # the belt's, at its middle, at its peak
 # km: the ice's median height and its deviation in CRISM's profiles by latitude (rows of `_LATS`)
@@ -60,9 +64,20 @@ FROST_EDGE = np.array([
 ])  # fmt: skip
 
 
-def dust_map(product, when):
+YEARS_FROM, YEARS_STEP = 24 * 360, 1.5  # deg of `seasons`: the first map of dust_years.npy, each
+
+
+def dust_map(product, when, folder=None):
     """(lat, lon): the depth of the dust in the visible at the areoid's pressure, texels' centres
     from 90 N and 0 E."""
+    years = None if folder is None else _maps(folder, "dust_years.npy")
+    if years is not None:
+        x = (seasons(when) - YEARS_FROM) / YEARS_STEP
+        i, f = math.floor(x), x - math.floor(x)
+        if 0 <= i < len(years) - 1:
+            here = VISIBLE * ((1 - f) * np.float32(years[i]) + f * np.float32(years[i + 1]))
+            if np.isfinite(here).all():
+                return here
     ls, maps = product
     at = season(when)
     x = np.interp(at, np.r_[ls[-1] - 360, ls, ls[0] + 360], np.arange(-1, len(ls) + 1))
@@ -116,6 +131,20 @@ def ice_heights(when, count=181):
 def frost_map(folder, when):
     """(lat, lon): the share of the ground under the season's frost."""
     return frost_cover(folder, season(when))
+
+
+def frost_factor(when, rows):
+    """(rows, 3): the frost's factor by latitude, from 90 N: the more sunlight its day has, the
+    brighter it is."""
+    lat = np.radians(90 - (np.arange(rows) + 0.5) * 180 / rows)
+    sin = float(sun_direction(when)[2])
+    cos = math.sqrt(1 - sin * sin)
+    half = np.arccos(np.clip(-np.tan(lat) * sin / cos, -1, 1))  # the day's half, as an angle
+    day = (half * np.sin(lat) * sin + np.cos(lat) * cos * np.sin(half)) / math.pi
+    day = day * sun_irradiance(when) * (SEMIMAJOR / AU) ** 2
+    dim, bright = FROST_LIGHT
+    x = np.clip((day - dim) / (bright - dim), 0, 1)[:, None]
+    return FROST[0] * (1 - x) + FROST[1] * x
 
 
 def frost_cover(folder, ls):

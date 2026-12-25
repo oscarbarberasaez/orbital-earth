@@ -515,7 +515,7 @@ def main(argv=None):
     p.add_argument("--output", required=True, help="the product: serve it with --globe")
     p.add_argument("--workers", type=int, default=8)
     p.add_argument("--weather", action="store_true",
-                   help="only the clouds and the frost, for a product that is made")  # fmt: skip
+                   help="only the clouds, frost and dates' dust, for a made product")  # fmt: skip
     p.set_defaults(func=cmd_mars_build)
 
     p = sub.add_parser("serve", help="the Earth's light and the Earth on request (JSON lines)")
