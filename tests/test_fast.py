@@ -372,6 +372,7 @@ def test_the_realtime_cloud_march_keeps_the_clouds_where_a_patch_fades(tmp_path,
         assert float((a - true).abs().max()) < 0.03 * float(true.max())
 
 
+@pytest.mark.skipif(not HAS_WARP, reason="needs warp-lang")
 @pytest.mark.parametrize("columns", [512, 509])
 def test_the_bounds_of_a_patchs_clouds_hold_every_cloud_near_each_block(columns):
     # cloud_span reads one block a sample: its lowest base and highest top must hold those of

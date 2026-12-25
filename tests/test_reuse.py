@@ -935,6 +935,7 @@ def test_a_camera_given_in_eci_has_the_frames_of_the_same_camera_in_ecef(device)
     assert worst <= 1e-3, worst
 
 
+@pytest.mark.skipif(not HAS_WARP, reason="needs warp-lang")
 @pytest.mark.parametrize("r", [2, 4, 12, 40])  # (a pass an axis; two for 25 = 5^2 and 81 = 9^2)
 def test_a_mask_grows_by_its_square(r):
     from orbital_earth.fast.reuse import _dilate
@@ -948,6 +949,7 @@ def test_a_mask_grows_by_its_square(r):
     assert torch.equal(_dilate(mask, r), grown)
 
 
+@pytest.mark.skipif(not HAS_WARP, reason="needs warp-lang")
 def test_a_view_of_ground_alone_is_told_by_its_corners():
     """all_ground (it spares the edge's search) against the incidence of every pixel's ray, over
     views from straight down to the limb: never said of an image with a pixel in the limb's band
