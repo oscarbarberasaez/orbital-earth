@@ -197,5 +197,22 @@ frame) in 100 steps, the CPU quiet:
 
 | | ms a step | without the engine's 30 |
 |---|---|---|
-| `in-turn`: each camera waits for the one before | 67.6 | 37.6 |
-| `together`: the loop above | 44.5 | 14.5 |
+| `in-turn`: each camera waits for the one before | 65.3 | 35.3 |
+| `together`: the loop above | 44.9 | 14.9 |
+
+Its cameras gain little from the image: the exterior one looks ahead and the wrists' straight down.
+What the image and the samples shared give, by how the cameras look: the Earth alone, in Python,
+cameras of 1920 x 1080 and 40° wide, 424 km up, 50° off the vertical and a metre from the first;
+the median ms of a step on an RTX 5080 with the CPU quiet, 2026-12-25. In brackets, with
+`renderer.turns.on = False`:
+
+| | `production` (2 x 2 rays, that reuse) | `iterate` (1 ray) |
+|---|---|---|
+| one camera | 7.9 | 7.2 |
+| four that look the same way | 8.1 (18.9) | 7.0 |
+| four turned 1 - 3° to each other | 17.9 (32.6) | 12.4 (21.4) |
+| four turned 20 - 60° | 31.0 (31.0) | 13.7 |
+
+The error of the second camera's image against 6 x 6 rays, in levels of 255 of a display of it:
+`production` 0.09 in every row, with the image or without it; `iterate` 0.22 turned 5°, where its own
+rays have 0.25.

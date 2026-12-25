@@ -18,7 +18,8 @@ All notable changes to orbital-earth. The format follows
     second of two cameras a metre apart takes 3.9 ms of the GPU, not 6.7.
   - A camera that sees what another has drawn in the step has its image turned, with rays of its own
     only where that has none: stereo pairs, sensors side by side, and in `iterate` cameras turned to
-    each other too.
+    each other too. Four cameras of 1920 x 1080 that look the same way take 8.1 ms a step with
+    `production`'s settings, one 7.9; turned 1 - 3° to each other, 17.9 (32.6 without it).
   - One camera draws the same images as before, to the bit.
 - `EarthLightLoop(delay=)` and MuJoCo's `--environment-delay STEPS`: the steps from a map's
   request to its use, the same on every machine.
