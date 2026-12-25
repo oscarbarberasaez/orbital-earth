@@ -34,10 +34,10 @@ The renderer works in absolute radiometric units tied to the light of your scene
 and the rendered object share one exposure. On an RTX 5080 it renders a 1080p view in
 ~0.2–0.6 s with PyTorch, and in ~12–29 ms with its optional NVIDIA Warp kernel, within a GPU
 memory budget you choose. Behind an engine's satellite at 1080p with the native server on
-Windows, SharedMemory and 1-frame pipelining, it sustains ~41–73 frames a second in
-`--preset iterate` and ~27–38 in `--preset production` across MuJoCo, Blender and Isaac Sim
-when the steps are given in advance, and ~31–71 and ~19–37 in a closed loop (each step waiting
-for its image):
+Windows, SharedMemory and 1-frame pipelining, it sustains ~37–97 frames a second in
+`--preset iterate` and ~34–84 in `--preset production` across MuJoCo, Blender and Isaac Sim
+when the steps are given in advance, and ~26–88 and ~25–81 in a closed loop (each step waiting
+for its image), by the engine and the view:
 [Choosing a preset](docs/assets.md#choosing-a-preset) and
 [Fastest setup](docs/assets.md#fastest-setup-native-server-sharedmemory-and-pipelining).
 

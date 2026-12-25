@@ -185,26 +185,40 @@ the engine rather than across WSL2:
 RTX 5080 (16 GB), Windows 11, the server's PyTorch 2.11+cu128 and Warp 1.20.1, a model of Jason-3,
 1920 × 1080, 40° FOV, `--compose --drop-raw --tiles` on the 15360 × 7680 global product and the
 full tiled product read from WSL (`\\wsl.localhost\...`), 300 steps of `demo_steps` (10 s of an
-approach by day over Hawaii at 30 steps a second), the first 3 left out; 2026-12-21 (2.0.0).
-Each value is the median of 4 runs, the presets and engines alternated (the 4 runs of each case
-within 6 % of each other); the frames a
-second are sustained over the run (p95 of the step in brackets). *Steps in advance*: the batch run of the
-examples, pipelined. *Closed loop*: `--steps -`, each step written to the engine only after the
-previous one's reply, as a simulation would:
+approach by day over Hawaii at 30 steps a second), the first 3 left out; 2026-12-25, the code after
+2.0.0 and before the Moon and Mars. Two views: 15° down (`demo_steps`' own), with the limb, and 50°
+down (`look_down_deg=50`), the ground alone. Each value is the median of 4 runs (Isaac Sim's
+on 2026-12-26, with the Earth's light on the satellite corrected, 3 runs at 15°), the presets,
+engines and modes in a random order, one process at a time on the GPU and the other programs under
+15 % of the CPU; the frames a second are sustained over the run (p95 of the step in brackets).
+*Steps in advance*: the batch run of the examples, pipelined. *Closed loop*: `--steps -`, each step
+written to the engine only after the previous one's reply, as a simulation would:
 
-| engine | steps in advance, `iterate` | steps in advance, `production` | closed loop, `iterate` | closed loop, `production` |
-|---|---|---|---|---|
-| **MuJoCo** | **73 fps** (22 ms) | **38 fps** (28 ms) | **71 fps** (23 ms) | **37 fps** (29 ms) |
-| **Blender (EEVEE)** | **59 fps** (31 ms) | **33 fps** (33 ms) | **57 fps** (23 ms) | **33 fps** (34 ms) |
-| **Isaac Sim (RTX)** | **41 fps** (32 ms) | **27 fps** (42 ms) | **31 fps** (35 ms) | **19 fps** (92 ms) |
+| engine | view | steps in advance, `iterate` | steps in advance, `production` | closed loop, `iterate` | closed loop, `production` |
+|---|---|---|---|---|---|
+| **MuJoCo** | 15° down | **97 fps** (18 ms) | **66 fps** (29 ms) | **88 fps** (17 ms) | **63 fps** (30 ms) |
+| | 50° down | **83 fps** (24 ms) | **84 fps** (20 ms) | **81 fps** (20 ms) | **81 fps** (18 ms) |
+| **Blender (EEVEE)** | 15° down | **72 fps** (29 ms) | **64 fps** (32 ms) | **57 fps** (28 ms) | **56 fps** (32 ms) |
+| | 50° down | **74 fps** (28 ms) | **69 fps** (29 ms) | **62 fps** (28 ms) | **62 fps** (25 ms) |
+| **Isaac Sim (RTX)** | 15° down | **41 fps** (37 ms) | **34 fps** (40 ms) | **30 fps** (36 ms) | **27 fps** (41 ms) |
+| | 50° down | **37 fps** (39 ms) | **34 fps** (42 ms) | **26 fps** (39 ms) | **25 fps** (41 ms) |
 
-On 2026-12-18, before 2.0.0, the closed loop's runs had spread (the first of MuJoCo's and
-Blender's `iterate` runs ~1.3–1.6 times faster than the three after it, the medians 54 and 45
-fps); on 2026-12-21 they did not, and the closed loop came out near the steps in advance. The
-cause of the earlier spread was not found. `production` costs more than
-`iterate` by design: its reuse gives the Earth ~16 rays a pixel over 32 frames for half a ray a
-frame, but it adds the carrying of the earlier frames' samples, 2 × 2 rays where they are missing
-and a larger patch ([Reuse](#reuse)).
+`production` costs little more than `iterate` where no patch is being assembled: its reuse draws
+half a ray a pixel in each frame and takes the rest from the 32 frames before ([Reuse](#reuse)).
+The slower runs are mostly those that assembled the next cloud patch in the background while the
+frames went on, and `production`'s patch is the larger (7168 texels against at most 4096). In
+these 10 s no run looking 50° down assembled one, and the two presets came out within 10 % of each
+other. Looking 15° down, MuJoCo's `production` with steps in advance gave 88 fps in the one run
+without a patch and 59-67 in the three with one; Blender's, 61-66 fps without (both modes) and
+51-53 with. MuJoCo's and Blender's `iterate` assembled one in every run at 15°, and its rate there
+includes it.
+
+The runs of each case are within 12 % of their median, but for three cases at 15°: `production`
+in MuJoCo with steps in advance (59-88 fps) and in Blender with steps in advance (53-66), the slow
+runs those with a patch; and MuJoCo's `iterate` in closed loop (one run at 68, the others 86-90), of
+unknown cause. From one day to the next the rates move too: Isaac Sim at 50° had given 40, 36, 29
+and 28 fps the day before, without the light's correction, which is not what slowed it (36.4 fps
+without it and 36.3 with it, `iterate` with steps in advance, 3 runs of each alternated).
 
 *(In Isaac Sim `iterate`, passing `--subframes 1` pushes past 50 fps; in Blender `iterate`,
 keeping `--render-scale 1.0` is faster than `0.5` on an RTX 5080 because CPU bicubic upscaling
@@ -395,7 +409,9 @@ Over 260 frames of the 30° and the 50° views the error was 0.34 and 0.27 (prod
 the reuse 0.34 and 0.17) and the flicker 1.20 and 0.78 (1.87 and 0.60), level over the run (each
 third within 20 % of the whole), and no frame took over 17 ms, the new anchors' included.
 
-Live, `--preset production` in MuJoCo with the tiles, 300 steps in advance (`--drop-raw`, the first
+Live, on 2026-12-22 (the rates of the later code: [Fastest
+setup](#fastest-setup-native-server-sharedmemory-and-pipelining)), `--preset production` in MuJoCo
+with the tiles, 300 steps in advance (`--drop-raw`, the first
 3 left out, one run of each) at 1920 x 1080 with a camera of 40°: 57 frames a second against 44 with
 `--server-reuse none` looking 15° down, 42 against 20 looking 50° down.
 `examples/orbit_target_video.py`'s shot (Blender, 1280 x 720, its first 240 frames, two runs of
