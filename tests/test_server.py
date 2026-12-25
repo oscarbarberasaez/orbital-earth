@@ -138,6 +138,33 @@ def test_every_new_way_gives_the_first_protocols_frame(tmp_path, device):
         server.close()
 
 
+def test_more_frames_in_flight_than_the_shared_memory_holds_all_get_their_answers(tmp_path,
+                                                                                 monkeypatch):
+    """Several cameras' frames sent before any image is collected: the ring's slots used again,
+    and the ring made anew for a larger frame, while answers are owed."""
+    from orbital_earth import client
+
+    monkeypatch.setattr(client, "_SHM_MIN_SLOT", 64)  # (each larger frame makes it anew)
+    server = start(tmp_path)
+    try:
+        frames = []
+        for i in range(7):
+            rgba = np.zeros((HEIGHT, WIDTH, 4), np.float32)
+            rgba[2 : 6 + 2 * min(i, 2), 3:9] = (0.1 * i, 0.5, 0.2, 1.0)
+            frames.append(rgba)
+        ask = {"scale": 1.0, "supersample": 1, "gain": 2.0, "reply": "raw"}
+        sent = [server.compose_async(POSE, K, WIDTH, HEIGHT, STAGE, WHEN, rgba, [0.5, 0.6, 0.7],
+                                     sequence=f"camera {i}", **ask)
+                for i, rgba in enumerate(frames)]  # fmt: skip
+        assert server._shm is not None
+        images = [pending.result()["rgb"] for pending in sent]
+        for rgba, image in zip(frames, images, strict=True):
+            np.testing.assert_array_equal(image, compose(server, rgba, reply="raw")["rgb"])
+        assert not server._done and not server._pending
+    finally:
+        server.close()
+
+
 @pytest.mark.parametrize("device", DEVICES)
 def test_a_sequence_follows_the_metering_of_the_frame_before(device):
     # (the "frame" exposure, the first one: test_a_live_sequence_is_followed_by_steps has the

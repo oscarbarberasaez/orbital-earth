@@ -237,7 +237,8 @@ def test_the_realtime_air_tables_converge_to_the_march(device):
             assert scale > 0
             errors = []
             for u, phi in ((16, 8), (256, 64)):
-                fast.options = RealtimeOptions(air_u=u, air_phi=phi, glow_u=4 * u)
+                fast.options = RealtimeOptions(air_u=u, air_phi=phi, glow_u=4 * u,
+                                               cloud_stride=0.0)  # fmt: skip
                 fast.quality = "realtime"
                 a = r.render(cam, WHEN, sun=sun, as_tensor=True).double()
                 assert torch.equal(a, r.render(cam, WHEN, sun=sun, as_tensor=True).double())
@@ -245,7 +246,7 @@ def test_the_realtime_air_tables_converge_to_the_march(device):
             assert errors[1] < 1e-3, (name, sun, errors)
             assert errors[1] < errors[0] or errors[0] < 1e-5, (name, sun, errors)
     low = Camera.over(10.0, -10.0, 60e3, 25.0, 15.0, 40, 30, 40.0)  # below the air's top
-    fast.options = RealtimeOptions()
+    fast.options = RealtimeOptions(cloud_stride=0.0)
     fast.quality = "exact"
     exact = r.render(low, WHEN, sun=SUN, as_tensor=True)
     fast.quality = "realtime"
@@ -268,7 +269,7 @@ def test_the_realtime_air_tables_take_the_days_aerosol(device, aod):
         fast.quality = "exact"
         exact = r.render(cam, WHEN, sun=SUN, as_tensor=True).double()
         scale = float(exact.max())
-        fast.options = RealtimeOptions(air_u=256, air_phi=64, glow_u=1024)
+        fast.options = RealtimeOptions(cloud_stride=0.0)
         fast.quality = "realtime"
         a = r.render(cam, WHEN, sun=SUN, as_tensor=True).double()
         error = float((a - exact).abs().mean()) / scale
@@ -291,13 +292,118 @@ def test_the_realtime_environment_reads_the_air_tables_near_the_march(device):
         fast.quality = "exact"
         exact = fast.environment(position, WHEN, width=64, sun=sun, as_tensor=True).double()
         fast.quality = "realtime"
-        fast.options = RealtimeOptions()
+        fast.options = RealtimeOptions(cloud_stride=0.0)
         table = fast.environment(position, WHEN, width=64, sun=sun, as_tensor=True).double()
-        fast.options = RealtimeOptions(air_table=False, glow_table=False)
+        fast.options = RealtimeOptions(air_table=False, glow_table=False,
+                                       cloud_stride=0.0)  # fmt: skip
         assert torch.equal(exact, fast.environment(position, WHEN, width=64, sun=sun,
                                                    as_tensor=True).double())  # fmt: skip
         assert float((table - exact).abs().mean()) < 2e-3 * float(exact.mean()), sun
     fast.options = RealtimeOptions()
+
+
+@pytest.mark.parametrize("tiles", [False, True])
+@pytest.mark.parametrize("device", WARP_DEVICES)
+def test_the_realtime_cloud_march_is_nearer_the_converged_one(tmp_path, device, tiles):
+    # quality "realtime" marches between the lowest base and the highest top of the clouds near
+    # each ray, in stretches of its path across the ground read at their middle: with short
+    # stretches, the image that the exact march converges to (nothing of a cloud left out); with
+    # its own, nearer to it over the views than the exact march of all the globe's steps, and
+    # in none much farther (the one straight down has the fewest stretches)
+    from orbital_earth.fast import RealtimeOptions
+
+    r = _renderer(device, "warp")
+    fast = r._fast
+    if tiles:
+        r = _with_tiles(r, _tiled_product(tmp_path))
+        r._tiled_need = lambda view, camera: (10.0, 12.0, 10.0, 12.0)
+        r.tiled_box = (9.0, 18.0, 9.0, 18.0)
+        r.patch = r._assemble(r.tiled_box)
+        views = {"tiles": Camera.over(11.0, -2.0, 420e3, 11.0, 12.0, 64, 40, 50.0)}
+    else:
+        views = _views(64, 48)
+    r.globe.steps = 64
+
+    def frame(cam, sun, quality, steps=64, **options):
+        fast.quality, r.globe.steps = quality, steps
+        fast.options = RealtimeOptions(air_table=False, glow_table=False, **options)
+        return r.render(cam, WHEN, sun=sun, as_tensor=True).double()
+
+    short = {"cloud_stride": 20.0, "cloud_steps": 1.0, "cloud_steps_min": 512}
+    total = {"exact": 0.0, "realtime": 0.0}
+    for name, cam in views.items():
+        for sun in (SUN, (0.2, -0.95, 0.1)):  # high, and low
+            true = frame(cam, sun, "exact", 2048)
+            scale = float(true.max())
+            assert scale > 0
+            off = {k: float((v - true).abs().mean()) / scale for k, v in {
+                "exact": frame(cam, sun, "exact"),
+                "realtime": frame(cam, sun, "realtime"),
+                "short": frame(cam, sun, "realtime", 2048, **short),
+            }.items()}  # fmt: skip
+            assert off["short"] < 0.2 * off["exact"], (name, sun, off)
+            assert off["realtime"] < 1.2 * off["exact"], (name, sun, off)
+            total = {k: v + off[k] for k, v in total.items()}
+    assert total["realtime"] < total["exact"], total
+
+
+@pytest.mark.parametrize("device", WARP_DEVICES)
+def test_the_realtime_cloud_march_keeps_the_clouds_where_a_patch_fades(tmp_path, device):
+    # where a tiled patch fades into the global layer the march mixes both layers' heights, a
+    # clear one's too: the patch's clouds at 9-10 km over a clear global layer (its heights
+    # those of low clouds) are at every height between; pixel by pixel, not one is lost
+    from orbital_earth.fast import RealtimeOptions
+
+    r = _with_tiles(_renderer(device, "warp"), _tiled_product(tmp_path))
+    r._tiled_need = lambda view, camera: (10.0, 12.0, 23.0, 28.0)  # (fading to 1.5 deg around)
+    r.tiled_box = (9.0, 18.0, 22.5, 31.5)
+    r.patch = r._assemble(r.tiled_box)
+    fast = r._fast
+    fast.options = RealtimeOptions(air_table=False, glow_table=False, cloud_stride=20.0,
+                                   cloud_steps=1.0, cloud_steps_min=512)  # fmt: skip
+    r.globe.steps = 2048
+    for cam in (Camera.over(11.0, 28.8, 420e3, 11.0, 28.8001, 48, 32, 12.0),
+                Camera.over(11.0, 22.0, 420e3, 11.0, 28.8, 48, 32, 8.0)):  # fmt: skip
+        fast.quality = "exact"
+        true = r.render(cam, WHEN, sun=SUN, as_tensor=True).double()
+        fast.quality = "realtime"
+        a = r.render(cam, WHEN, sun=SUN, as_tensor=True).double()
+        assert float((true.amax(-1) > 2.0 * float(true.min())).double().mean()) > 0.05  # (clouds)
+        assert float((a - true).abs().max()) < 0.03 * float(true.max())
+
+
+@pytest.mark.skipif(not HAS_WARP, reason="needs warp-lang")
+@pytest.mark.parametrize("columns", [512, 509])
+def test_the_bounds_of_a_patchs_clouds_hold_every_cloud_near_each_block(columns):
+    # cloud_span reads one block a sample: its lowest base and highest top must hold those of
+    # every cloudy texel within half the samples' spacing of any of its points
+    from types import SimpleNamespace as Space
+
+    from orbital_earth.fast.renderer import _bounds
+
+    rng = np.random.default_rng(7)
+    rows, deg = 256, 0.005
+    top = torch.tensor(rng.uniform(1500.0, 12000.0, (rows, columns)), dtype=torch.float16)
+    thick = (top * torch.tensor(rng.uniform(0.1, 0.9, top.shape), dtype=torch.float16)).half()
+    cover = torch.tensor(rng.random(top.shape) < 2e-4, dtype=torch.float16)
+    lat0 = 40.0
+    patch = Space(cover=cover, top=top, thick=thick, lat0=math.radians(lat0),
+                  lat1=math.radians(lat0 + rows * deg), span=math.radians(columns * deg))
+    globe = Space(skip_max_path_m=240e3, skip_samples=16)
+    b = _bounds(patch, globe).double()
+    f = rows // b.shape[0]
+    reach = globe.skip_max_path_m / (4 * globe.skip_samples)
+    south, east = np.meshgrid(np.arange(rows) + 0.5, np.arange(columns) + 0.5, indexing="ij")
+    metre = math.radians(deg) * EARTH_RADIUS
+    assert cover.sum() > 10
+    for i, j in zip(*np.nonzero(cover.numpy()), strict=True):
+        lat = np.radians(lat0 + (rows - south) * deg)
+        away = np.hypot((south - i - 0.5) * metre, (east - j - 0.5) * metre * np.cos(lat))
+        near = np.unique(np.stack(np.nonzero(away < reach)) // f, axis=1)
+        low, high = b[near[0], near[1]].T
+        assert float(high.min()) >= float(top[i, j]) * (1 - 1e-3)
+        assert float(low.max()) <= float(top[i, j]) - float(thick[i, j]) + 10.0
+    assert float((b[..., 1] == 0).double().mean()) > 0.3  # (and nothing where there is none)
 
 
 @pytest.mark.parametrize("device", WARP_DEVICES)

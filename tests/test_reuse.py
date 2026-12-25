@@ -933,3 +933,180 @@ def test_a_camera_given_in_eci_has_the_frames_of_the_same_camera_in_ecef(device)
     b = _sequence(_renderer("world", "whole", device=device), eci)
     worst = max(float((x.float() - y.float()).abs().max()) for x, y in zip(a, b, strict=True))
     assert worst <= 1e-3, worst
+
+
+@pytest.mark.skipif(not HAS_WARP, reason="needs warp-lang")
+@pytest.mark.parametrize("r", [2, 4, 12, 40])  # (a pass an axis; two for 25 = 5^2 and 81 = 9^2)
+def test_a_mask_grows_by_its_square(r):
+    from orbital_earth.fast.reuse import _dilate
+
+    g = torch.Generator().manual_seed(r)
+    mask = torch.rand((120, 170), generator=g) > 0.999
+    mask[0, 0] = mask[-1, -1] = True
+    grown = torch.zeros_like(mask)
+    for y, x in mask.nonzero().tolist():
+        grown[max(0, y - r) : y + r + 1, max(0, x - r) : x + r + 1] = True
+    assert torch.equal(_dilate(mask, r), grown)
+
+
+@pytest.mark.skipif(not HAS_WARP, reason="needs warp-lang")
+def test_a_view_of_ground_alone_is_told_by_its_corners():
+    """all_ground (it spares the edge's search) against the incidence of every pixel's ray, over
+    views from straight down to the limb: never said of an image with a pixel in the limb's band
+    or in space, and said of most of those without."""
+    from orbital_earth.fast import reuse
+
+    w, h = 96, 54
+    gx, gy = np.meshgrid(np.arange(w) + 0.5, np.arange(h) + 0.5)
+    xy = np.stack([gx.ravel(), gy.ravel()], 1)
+    rng = np.random.default_rng(5)
+    told = {True: 0, False: 0}
+    missed = 0
+    for i in range(200):
+        lat, lon = rng.uniform(-70, 70), rng.uniform(-180, 180)
+        height = [300e3, 420e3, 1200e3, 36000e3][i % 4]
+        cam = Camera.over(lat, lon, height, lat + rng.uniform(0.01, 15), lon + rng.uniform(0, 5),
+                          w, h, rng.uniform(5, 60))  # fmt: skip
+        cam = reuse.camera_of(cam, 1.00336)
+        o, d = _rays(cam, xy)
+        x, on = _hit(o, d)
+        mu = -(d * x).sum(1) / np.linalg.norm(x, axis=1)
+        whole = bool((on & (((x - o) * d).sum(1) > 0)
+                      & (mu >= reuse.LIMB_MU + reuse.LIMB_BLEND)).all())  # fmt: skip
+        said = reuse.all_ground(cam, w, h)
+        told[said] += 1
+        assert whole or not said
+        missed += whole and not said
+    assert min(told.values()) > 30 and missed < 10, (told, missed)
+
+
+@pytest.mark.parametrize("device", WARP_DEVICES)
+def test_the_edge_not_looked_for_is_the_same_image_to_the_bit(monkeypatch, device):
+    from orbital_earth.fast import reuse
+
+    cams = [Camera.over(0.0, 30.0 + 0.009 * i, 420e3, 0.5, 31.0 + 0.01 * i, W, H, 30.0)
+            for i in range(6)]  # fmt: skip
+    hidden = torch.zeros((H, W), dtype=torch.bool, device=device)
+    hidden[30:60, 40:90] = True
+
+    def run():
+        r = _renderer("world", "whole", device=device)
+        out = _sequence(r, cams)
+        image, later = r.render_behind(cams[-1], WHEN, hidden, 2)
+        assert later(hidden)
+        return [*out, image.clone()]
+
+    assert reuse.all_ground(reuse.camera_of(cams[0], 1.0), W, H)
+    a = run()
+    monkeypatch.setattr(reuse, "all_ground", lambda *_: False)
+    for x, y in zip(a, run(), strict=True):
+        assert torch.equal(x, y)
+
+
+@pytest.mark.parametrize("device", WARP_DEVICES)
+def test_the_kept_launches_are_warps_own(device):
+    """launch.Launcher against wp.launch: arrays, numbers, a vector and a struct changed or not
+    from call to call, the struct changed in place, another size, and none."""
+    import gc
+
+    import warp as wp
+
+    from orbital_earth.fast.launch import Launcher
+
+    @wp.struct
+    class Scale:
+        by: float
+        of: wp.array(dtype=float)
+
+    @wp.kernel(module="unique")
+    def add(a: wp.array(dtype=float), k: int, x: float, v: wp.vec3, s: Scale,
+            out: wp.array(dtype=float)):  # fmt: skip
+        i = wp.tid()
+        out[i] = a[i] * float(k) + x + v[1] + s.by * s.of[i]
+
+    launch = Launcher()
+    rng = np.random.default_rng(0)
+
+    def numbers():
+        return wp.array(rng.random(8), dtype=float, device=device)
+
+    s = Scale()
+    s.by, s.of = 2.0, numbers()
+    a = numbers()
+    for i in range(12):
+        if i % 3 == 0:
+            a = numbers()  # (the last one let go: its address may be the next one's)
+            gc.collect()
+        if i % 4 == 1:
+            s.by = float(i)  # (in place)
+        if i == 7:
+            s = Scale()
+            s.by, s.of = 0.5, numbers()
+        n = 8 if i < 9 else 5
+        args = [a, i // 2, 0.5 * (i // 5), wp.vec3(0.0, float(i % 2), 0.0), s]
+        got, true = (wp.zeros(8, dtype=float, device=device) for _ in range(2))
+        launch(add, dim=n, inputs=[*args, got], device=device)
+        wp.launch(add, dim=n, inputs=[*args, true], device=device)
+        assert np.array_equal(got.numpy(), true.numpy())
+    launch(add, dim=0, inputs=[*args, got], device=device)
+    assert np.array_equal(got.numpy(), true.numpy())
+    with pytest.raises(ValueError, match="arguments"):
+        launch(add, dim=n, inputs=args, device=device)
+
+
+@pytest.mark.skipif(not HAS_WARP, reason="needs warp-lang")
+@pytest.mark.parametrize("r1", [0.625, 0.68, 0.75])  # (the reach with each number of frames)
+def test_the_column_left_out_weighs_nothing(r1):
+    # _resolve skips the farther column of a frame's 2 x 2 points where _one_column says so: at
+    # every place within their cell its weight must be 0, whatever turns or stretches the image;
+    # and it must say so in the common case (the lattice as it was anchored, turned a little)
+    import warp as wp
+
+    from orbital_earth.fast import reuse
+
+    rng = np.random.default_rng(3)
+    turn = np.concatenate([[0.0, 0.05], rng.uniform(-np.pi, np.pi, 400)])
+    grow = np.concatenate([[[1.0, 1.0]] * 2, rng.uniform(0.5, 2.0, (400, 2))])
+    rot = np.stack([np.cos(turn), -np.sin(turn), np.sin(turn), np.cos(turn)], 1).reshape(-1, 2, 2)
+    m = rot @ (grow[:, :, None] * np.diag([reuse.SPAN, 1.0]))
+    given = wp.array(m.astype(np.float32), dtype=wp.mat22, device="cpu")
+    said = wp.zeros(len(m), dtype=wp.int32, device="cpu")
+
+    @wp.kernel(module="unique")
+    def ask(m: wp.array(dtype=wp.mat22), span: float, r1: float, out: wp.array(dtype=wp.int32)):
+        out[wp.tid()] = reuse._one_column(m[wp.tid()], span, r1)
+
+    wp.launch(ask, len(m), inputs=[given, float(reuse.SPAN), r1, said], device="cpu")
+    said = said.numpy() == 1
+    f = np.linspace(0.0, 1.0, 101)[:-1]
+    fx, fy = np.meshgrid(f, f)
+    dx = np.where(fx > 0.5, 0.0, 1.0) - fx  # the farther column
+    for oy in (0, 1):
+        reach = np.abs(m[:, :1, :1] * dx + m[:, :1, 1:] * (oy - fy)).min((1, 2))
+        assert (reach[said] >= r1 - 1e-6).all()
+    assert said[:2].all() and 40 < said.sum() < 400
+
+
+@pytest.mark.skipif(not HAS_WARP, reason="needs warp-lang")
+def test_the_same_move_is_no_cut_in_a_larger_image():
+    # the move that cuts and the lattice's margin are the image's, not a number of pixels: the
+    # same camera at 4K moves twice the pixels of 1080p (each frame of a tenth of a second was a
+    # cut there, production's render whole). Up to 1920 x 1080 they are the constants
+    from orbital_earth.fast import reuse
+
+    def seen(w, h, step):
+        a, b = (reuse.camera_of(Camera.over(20.0, 10.0 + s, 420e3, 20.1, 13.0 + s, w, h, 40.0),
+                                1.00336) for s in (0.0, step))  # fmt: skip
+        return (reuse.jump_px(a, b, w, h) / reuse._size_of(reuse.JUMP_PX, w, h),
+                reuse.off_lattice(a, b, w, h))  # fmt: skip
+
+    for step in (0.005, 0.02, 0.5, 2.0):
+        move, off = seen(1920, 1080, step)
+        for w, h in ((2560, 1440), (3840, 2160)):
+            got = seen(w, h, step)
+            assert got[0] == pytest.approx(move, rel=0.02) and abs(got[1] - off) < 0.01
+    for w, h in ((192, 108), (1280, 720), (1920, 1080)):
+        assert reuse._size_of(reuse.JUMP_PX, w, h) == reuse.JUMP_PX
+        assert reuse._pad(w, h) == reuse.PAD
+    assert reuse._pad(3840, 2160) == 2 * reuse.PAD
+    assert reuse._pad(1080, 1920) % reuse.SPAN == 0 and reuse._pad(1080, 1920) > reuse.PAD

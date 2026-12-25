@@ -1,10 +1,12 @@
 """The renderer: the Earth seen by a camera at a UTC instant, and its composition."""
 
+import concurrent.futures
 import contextlib
 import functools
 import gc
 import math
 import time
+import types
 from datetime import timedelta
 from pathlib import Path
 
@@ -110,6 +112,17 @@ def _turned(p1, p2, k):
     return _axis_rotation(axis / norm, angle * k) @ p2 * (radius / r2)
 
 
+GPU_SPARE = 2**30  # bytes left free where a camera more takes memory (an engine shares the GPU)
+RECENT_ROUNDS = 2  # the needs of the cameras drawn in the last rounds count for the patch's box
+
+
+def hull(a, b):
+    """The box (lat_min, lat_max, lon_min, lon_max; deg) around two, `b` turned next to `a`."""
+    mid = 0.5 * (a[2] + a[3])
+    lo = mid + ((0.5 * (b[2] + b[3]) - mid + 180.0) % 360.0 - 180.0) - 0.5 * (b[3] - b[2])
+    return min(a[0], b[0]), max(a[1], b[1]), min(a[2], lo), max(a[3], lo + (b[3] - b[2]))
+
+
 AUTO_PREFETCH_MAX_DT = 10.0  # (s) a camera moved by a longer step is not extrapolated
 AUTO_PREFETCH_MAX_S = 300.0  # (s) the furthest the auto prefetch looks ahead in a sequence
 GRAPHS_MIN_GB = 6.0  # the GPU budget from which the CUDA graphs are used by default
@@ -194,6 +207,8 @@ class EarthRenderer:
     "spread" (default: 2 of their 32 classes a frame, production's render meanwhile) or "whole"
     (the 32 in the frame that needs them)."""
 
+    cameras, drawn = types.MappingProxyType({}), 0  # (see _set_backend)
+
     def __init__(self, globe, patch=None, *, device=None, atmosphere=None, clouds=None,
                  camera_model=None, memory_fraction=None, shape="wgs84", vram_gb=None,
                  texture_bits=None, globe_reduce=None, tiles=None, tiled_px=None,
@@ -219,6 +234,7 @@ class EarthRenderer:
                 memory_fraction = min(1.0, float(vram_gb) * memory.GB / total)
             if memory_fraction is not None:
                 torch.cuda.set_per_process_memory_fraction(float(memory_fraction), index)
+                self.memory_limit = float(memory_fraction)
             budget = vram_gb if vram_gb is not None else memory.default_budget(
                 self.device, memory_fraction)
             # the loops of calls up to ~1 M rays replayed as CUDA graphs (_core.graphed): the
@@ -285,6 +301,11 @@ class EarthRenderer:
         if backend not in ("auto", "torch", "warp"):
             raise ValueError('backend: "auto", "torch" or "warp"')
         self._fast = None
+        self.cameras, self.drawn = {}, 0  # (for_camera's; the views drawn, theirs included)
+        self.rings = {}  # (the reuse's given up, by size, for the next camera that needs one)
+        self.turns = None  # (the step's images, for the cameras that see the same: fast.turn)
+        self.round = (0, None, set())  # the reuse's step: (its number, its light, who drew)
+        self._need = None  # (the box this view needed last, `drawn` then)
         self.patch_hooks = []  # called with each tiled patch assembled (in its thread)
         self.prefetch_lead_s = None  # see prefetch
         self._seen = []  # the last views rendered: (wall time, when, camera)
@@ -294,9 +315,11 @@ class EarthRenderer:
             if reason is None:
                 try:
                     from .fast import FastRenderer
+                    from .fast.turn import Turns
 
                     self._fast = FastRenderer(self, jitter=jitter or "hash", quality=quality,
                                               realtime=realtime)  # fmt: skip
+                    self.turns = Turns(self)
                 except NotImplementedError as e:
                     reason = str(e)
             if reason is not None and backend == "warp":
@@ -342,7 +365,9 @@ class EarthRenderer:
             if value != "exact":
                 raise ValueError('quality "realtime" needs the warp backend')
             return
-        self._fast.quality = value
+        root = self._root()
+        for r in (root, *root.cameras.values()):  # (the scene's: every camera's)
+            r._fast.quality = value
 
     @staticmethod
     def _covers(box, need):
@@ -367,13 +392,27 @@ class EarthRenderer:
     def _tiled_box_for(self, need):
         """The box a patch is assembled for `need`: `tiled_deg` centred on it (a moving camera
         keeps it a while), in whole blocks; the patch holds a margin of blocks around it. A need
-        nearly `tiled_deg` wide can straddle one block more than the box holds."""
+        nearly `tiled_deg` wide can straddle one block more than the box holds. With several
+        cameras (`for_camera`), centred on the needs of all where the box holds them (else, on
+        `need` and as many others as it holds)."""
+        for other in self._others():
+            both = hull(need, other)
+            if self._covers(self._box_about(both), both):
+                need = both
+        return self._box_about(need)
+
+    def _box_about(self, need, tight=False):
+        """The box of `tiled_deg`, in whole blocks, centred on `need` (`tight`: no wider than
+        `need` takes, with a block to move in)."""
         clat, clon = 0.5 * (need[0] + need[1]), 0.5 * (need[2] + need[3])
         d = self.tiled.block_deg
-        n = max(1, round(self.tiled_deg / d))  # exactly n blocks a side: a known size
+        n = m = max(1, round(self.tiled_deg / d))  # exactly n blocks a side: a known size
+        if tight:
+            n = min(n, math.ceil((need[1] - need[0]) / d) + 1)
+            m = min(m, math.ceil((need[3] - need[2]) / d) + 1)
         r0 = min(max(0, round((90.0 - clat) / d - n / 2)), self.tiled.rows - n)
-        c0 = round((clon + 180.0) / d - n / 2)
-        return 90.0 - (r0 + n) * d, 90.0 - r0 * d, -180.0 + c0 * d, -180.0 + (c0 + n) * d
+        c0 = round((clon + 180.0) / d - m / 2)
+        return 90.0 - (r0 + n) * d, 90.0 - r0 * d, -180.0 + c0 * d, -180.0 + (c0 + m) * d
 
     def _assemble(self, box, background=False):
         """The patch of `box` with its margin of blocks (smoothings such as the cirrus veil's
@@ -408,14 +447,85 @@ class EarthRenderer:
         patch's tensors) and the CUDA graphs' (they hold the tensors they were captured with);
         then what PyTorch's pool keeps of it returned."""
         self.patch = None
-        fast = getattr(self, "_fast", None)
-        if fast is not None:
-            fast.release_patch()
+        self._release_views()
         drop_cuda_graphs()
         if self.device.type == "cuda":
             gc.collect()  # (a reference cycle through a closure would keep it)
             torch.cuda.synchronize(self.device)  # (the frames queued on it done)
             torch.cuda.empty_cache()
+
+    def _release_views(self):
+        """The warp backend's hold on the patch let go, in every camera's that draws it."""
+        for r in self._drawing():
+            r._own = (None, None)
+            if getattr(r, "_fast", None) is not None:
+                r._fast.release_patch()
+
+    def _root(self):
+        """The renderer whose cameras these are (itself, but for one of them)."""
+        return self.__dict__.get("base", self)
+
+    def for_camera(self, name):
+        """One of several cameras of the scene drawn in turn with this renderer: an
+        EarthRenderer with its own history (`cameras`), the same one for the same `name`."""
+        root = self._root()
+        view = root.cameras.get(name)
+        if view is None:
+            from .cameras import CameraRenderer
+
+            view = root.cameras[name] = CameraRenderer(root, name)
+        return view
+
+    def drop_camera(self, name):
+        """Let go of the camera `name` and its history; not (False) while others draw its
+        patch."""
+        root = self._root()
+        view = root.cameras.get(name)
+        if view is None or any(v is not view and v.holder is view for v in root.cameras.values()):
+            return False
+        view._hold(root)
+        if getattr(root, "turns", None) is not None:
+            root.turns.drop()
+        del root.cameras[name], view
+        for v in (root, *root.cameras.values()):
+            if v.reuse is not None:
+                v.reuse.lent = {}  # (their views of its samples)
+        if not root.cameras:
+            root.rings.clear()
+        gc.collect()  # (the camera, its backend and its reuse name each other)
+        if root.device.type == "cuda":
+            torch.cuda.empty_cache()
+        return True
+
+    def _fits(self, wanted):
+        """Whether the GPU has `wanted` bytes left, and GPU_SPARE for whoever shares it (within
+        the renderer's `memory_limit`)."""
+        if self.device.type != "cuda":
+            return True
+        free = torch.cuda.mem_get_info(self.device)[0]
+        used = torch.cuda.memory_allocated(self.device)
+        free += torch.cuda.memory_reserved(self.device) - used
+        total = torch.cuda.get_device_properties(self.device).total_memory
+        limit = getattr(self, "memory_limit", None) or 1.0
+        return wanted < min(free - GPU_SPARE, limit * total - used)
+
+    def _drawing(self, of=None):
+        """The scene's cameras (`for_camera`) that draw this one's patch (or `of`'s), itself
+        included."""
+        root = self._root()
+        mine = getattr(of or self, "holder", root)
+        return [v for v in (root, *root.cameras.values()) if getattr(v, "holder", root) is mine]
+
+    def _others(self, of=None):
+        """The needs of the other cameras lately drawn with this one's patch (all, `of` it)."""
+        root = self._root()
+        since = root.drawn - RECENT_ROUNDS * (1 + len(root.cameras))
+        return [v._need[0] for v in self._drawing(of)
+                if (v is not self or of is not None) and v._need is not None
+                and v._need[1] > since and v._need[0] is not None]  # fmt: skip
+
+    def _choose_patch(self, need):
+        """(A camera's: which patch it draws, see cameras.)"""
 
     def _held_box(self):
         """The ground the current patch holds: its box and its margin of blocks."""
@@ -436,6 +546,10 @@ class EarthRenderer:
             wait = False  # (nothing prefetched: the margin, then the assembly here)
         self._margin_swap = not wait  # (what the auto prefetch aims at)
         need = self._tiled_need(view, camera)
+        root = self._root()
+        root.drawn += 1
+        self._need = (need, root.drawn)
+        self._choose_patch(need)
         if need is None or self._covers(self.tiled_box, need):
             self._set_focus(need)
             return
@@ -449,9 +563,7 @@ class EarthRenderer:
             drop_cuda_graphs()  # they hold the patch given up
             self.patch, self.tiled_box = patch, pending[0]
             self.tiled_pending = None
-            fast = getattr(self, "_fast", None)
-            if fast is not None:
-                fast.release_patch()  # (its Patch and fill: the patch given up, until now)
+            self._release_views()  # (their Patch and fill: the patch given up, until now)
             if self.device.type == "cuda":
                 # the patch given up back to the GPU, not kept in PyTorch's pool: an engine
                 # beside the server fell into shared memory (its steps 10 x slower) for as
@@ -473,6 +585,10 @@ class EarthRenderer:
             del pending
             if self.device.type == "cuda":
                 torch.cuda.empty_cache()
+        for v in (root, *root.cameras.values()):  # (not beside another camera's: their memory)
+            other = getattr(v, "tiled_pending", None)
+            if other is not None:
+                concurrent.futures.wait([other[1]])
         self.patch, self.tiled_box = self._assemble(box), box
         if self.device.type == "cuda":
             torch.cuda.synchronize(self.device)  # the assembly's temporaries back (~3.5 GB at
@@ -521,6 +637,11 @@ class EarthRenderer:
                 return  # one at a time: asked again later (not waited for here)
             self._handed_over(self.tiled_pending[1].result())  # done, not taken: dropped
             self.tiled_pending = None
+        root = self._root()
+        for v in (root, *root.cameras.values()):  # (nor beside another camera's)
+            other = getattr(v, "tiled_pending", None)
+            if v is not self and other is not None and not other[1].done():
+                return
         if self.tiled_worker is None:
             from concurrent.futures import ThreadPoolExecutor
 
@@ -565,14 +686,19 @@ class EarthRenderer:
                 k += 1
             return k
 
-        best_run = run(best)
+        others = self._others()
+
+        def worth(box):  # (the other cameras' ground first, then how long it lasts)
+            return sum(self._covers(box, o) for o in others), run(box)
+
+        best_run = worth(best)
         d = self.tiled.block_deg
         for dr in (-2, -1, 0, 1, 2):
             for dc in (-2, -1, 0, 1, 2):
                 box = (best[0] + dr * d, best[1] + dr * d, best[2] + dc * d, best[3] + dc * d)
                 if box[0] < -90.0 or box[1] > 90.0 or not self._covers(box, need):
                     continue
-                k = run(box)
+                k = worth(box)
                 if k > best_run:
                     best, best_run = box, k
         return best
@@ -773,7 +899,25 @@ class EarthRenderer:
         look then runs there too). `scale` (< 1): the rays at that fraction of the resolution
         (the same view, scale^2 of the rays and of the time), resampled to the camera's size
         (bicubic): the sources are no finer than ~500 m (the tiled product's texel), so a
-        1080p camera whose pixels see ~150 m keeps nearly all of them at 0.5."""
+        1080p camera whose pixels see ~150 m keeps nearly all of them at 0.5. With several cameras
+        (`for_camera`), one that sees what another drew for the same instant is drawn from that
+        image (fast.turn)."""
+        turns = getattr(self, "turns", None)
+        if turns is None or not turns.serves() or not (
+                as_tensor and rows is None and chunk is None and scale == 1.0 and sun is None):
+            return self._render(camera, when, supersample, rows, chunk, sun, night, as_tensor,
+                                scale)  # fmt: skip
+        turns.begin(self, when, night)
+        made = turns.take(self, camera, when, supersample, night)
+        if made is not None:
+            return made[0]
+        out = self._render(camera, when, supersample, night=night, as_tensor=True)
+        turns.keep(self, camera, when, supersample, out)
+        return out
+
+    def _render(self, camera, when, supersample=1, rows=None, chunk=None, sun=None,
+                night=True, as_tensor=False, scale=1.0):  # fmt: skip
+        """`render`, with this camera's own rays."""
         if (getattr(self, "reuse", None) is not None and as_tensor and rows is None
                 and scale == 1.0 and sun is None):  # fmt: skip
             made = self.reuse.frame(camera, when, chunk, night)
@@ -834,6 +978,26 @@ class EarthRenderer:
         False, having done nothing, once the renderer has rendered another view (render again
         then). The fill is None when nothing was left out (the warp backend at scale 1 leaves
         pixels out; the others render everything)."""
+        turns = getattr(self, "turns", None)
+        if turns is None or not turns.serves() or scale != 1.0 or sun is not None:
+            return self._render_behind(camera, when, hidden, supersample, scale, sun, night)
+        if hidden is not None and tuple(hidden.shape) != (camera.height, camera.width):
+            raise ValueError(f"hidden {tuple(hidden.shape)} is not the camera's "
+                             f"{(camera.height, camera.width)}")  # fmt: skip
+        turns.begin(self, when, night)
+        made = turns.take(self, camera, when, supersample, night, hidden)
+        if made is not None:
+            return made
+        if turns.lends(self):  # (what its vehicle hides, others see)
+            out, later = self._render(camera, when, supersample, night=night, as_tensor=True), None
+        else:
+            out, later = self._render_behind(camera, when, hidden, supersample, night=night)
+        turns.keep(self, camera, when, supersample, out, None if later is None else hidden)
+        return out, later
+
+    def _render_behind(self, camera, when, hidden, supersample=1, scale=1.0, sun=None,
+                       night=True):  # fmt: skip
+        """`render_behind`, with this camera's own rays."""
         if (getattr(self, "reuse", None) is not None and hidden is not None and scale == 1.0
                 and sun is None):  # fmt: skip
             if tuple(hidden.shape) != (camera.height, camera.width):
@@ -844,8 +1008,8 @@ class EarthRenderer:
                 return made
         if self._fast is not None:
             return self._fast.render_behind(camera, when, hidden, supersample, scale, sun, night)
-        return self.render(camera, when, supersample, sun=sun, night=night, as_tensor=True,
-                           scale=scale), None  # fmt: skip
+        return self._render(camera, when, supersample, sun=sun, night=night, as_tensor=True,
+                            scale=scale), None  # fmt: skip
 
     def _passes(self, camera, when, view, night, moon, sun_disc):
         """The lighting passes: (view, k_rgb, solar disc, lights, airglow) lit by the Sun with

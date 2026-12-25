@@ -14,6 +14,19 @@ All notable changes to orbital-earth. The format follows
 - **Mars** in the same way, at 208 m, for orbits of ~224 km, with the dust of its air: the limb's
   haze, the reddened Sun, the blue twilight, its clouds of water ice and the frost of its seasons
   ([docs/mars.md](docs/mars.md)).
+- **Several cameras of one scene** in each step ([Several cameras](docs/assets.md#several-cameras)):
+  the server draws each `sequence` with a camera of its own, and in Python there is
+  `EarthRenderer.for_camera(name)`.
+  - They share the globe, the clouds and the tiled patches: three views of a grasp that look at two
+    places went from two patches assembled in every step (8.4 s) to two in 60 steps (0.18 s a step,
+    0.08 with `--reuse world`).
+  - With the reuse, a camera takes from the others' samples the ground they see in the same step: the
+    second of two cameras a metre apart takes 3.9 ms of the GPU, not 6.7.
+  - A camera that sees what another has drawn in the step has its image turned, with rays of its own
+    only where that has none: stereo pairs, sensors side by side, and in `iterate` cameras turned to
+    each other too. Four cameras of 1920 x 1080 that look the same way take 8.1 ms a step with
+    `production`'s settings, one 7.9; turned 1 - 3° to each other, 17.9 (32.6 without it).
+  - One camera draws the same images as before, to the bit.
 - `EarthLightLoop(delay=)` and MuJoCo's `--environment-delay STEPS`: the steps from a map's
   request to its use, the same on every machine.
 
@@ -50,6 +63,31 @@ All notable changes to orbital-earth. The format follows
     the queue, before it launches them.
   - An engine's pixels go up through three buffers in turn: a frame does not wait for the copy of
     the one before.
+- **The clouds of the realtime Earth cost less and come out better** (the Warp backend's
+  `quality="realtime"`, that is `iterate` and `production`): their images change.
+  - The march takes its steps between the lowest base and the highest top of the clouds near each
+    ray, in stretches of ~300 m of ground read at their middle, not from the highest top to the
+    ground: 8 to 64 steps (8 to 40 in `iterate`) instead of 64 for every ray. The realtime
+    environment maps take it too.
+  - At 1080p with one ray a pixel the radiance's kernel takes 33 to 64 % less, and its mean error
+    against the converged march falls by 48 to 73 % (0.32-0.46 levels of 255 to 0.12-0.18).
+  - `RealtimeOptions(cloud_stride=0.0)` takes the exact march back; `quality="exact"` keeps it.
+- **Less work a frame of `production`, on the CPU and on the GPU, and less to read for a patch**, the
+  Earth's images the same to the bit:
+  - The masks of the Earth's edge are one kernel, not ~20 small operations, and are not made when the
+    whole view is ground; Warp's launches are recorded once and sent again.
+  - The resolve does not look at the lattice points that can weigh nothing: 1.9 → 1.5 ms a frame of
+    ground alone at 1080p.
+  - The cache of the tiled maps' blocks holds at least the patch being assembled and keeps the ones
+    its neighbour shares: the next patch reads 74 blocks from disk instead of 164, for ~0.5 GB more
+    of the host's memory (2 to 2.5 GB with `production`'s patch).
+- **`production`'s reuse serves in images over 1920 x 1080 as it does there**: the move of the view
+  that cuts it grows with the image. It was 8 pixels a frame in all of them, and at 4K a camera at
+  0.1 s a frame moved further: every frame was a cut, drawn whole. At 3840 x 2160: 73 → 28 ms a frame
+  50° down and 57 → 26 ms 15° down, for ~0.4 GB more of the GPU's memory. Those images change.
+- The reuse's geometry costs half on the GPU (the pixels' places on the lattice without a unit ray in
+  double precision, the grown masks in short passes): 0.5-0.9 ms a frame of `production` at 1080p,
+  the images the same but for the last digits (under 1e-3 of a pixel's radiance).
 - **`production`'s reuse of the Earth's rays is cheaper, and serves near the limb too**
   ([Reuse](docs/assets.md#reuse)): the images of `production` change.
   - One ray for two pixels a frame, over 32 frames (before: one a pixel over 16): as many samples

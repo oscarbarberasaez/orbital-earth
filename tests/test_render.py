@@ -647,14 +647,17 @@ def test_the_box_a_view_needs_is_that_of_all_its_points():
 
     rng = np.random.default_rng(11)
     cut = full = none = 0
-    for _ in range(600):
+    for i in range(600):
         lat, lon = np.degrees(np.arcsin(rng.uniform(-1, 1))), rng.uniform(-180, 180)
         ahead = rng.uniform(0, 25)
         cam = Camera.over(lat, lon, 10 ** rng.uniform(5.3, 6.5),
                           np.clip(lat + ahead * rng.uniform(-1, 1), -89.9, 89.9),
                           lon + ahead, 64, 36, rng.uniform(15, 80))  # fmt: skip
         position, rotation = cam.in_ecef(as_utc("2026-09-22T12:00:00Z"))
-        view = {"origin": position, "frame_from_optical": rotation, "turn": np.eye(3)}
+        # (the renderer's view: z stretched by the Earth's shape, its axes no rotation)
+        shape = np.diag([1.0, 1.0, 1.0 if i % 2 else 1.0033640898209764])
+        view = {"origin": shape @ position, "frame_from_optical": shape @ rotation,
+                "turn": np.eye(3)}  # fmt: skip
         k = np.asarray(cam.K, np.float64)
         size = rng.uniform(4, 40)
         texel = 10 ** rng.uniform(3.5, 5)
@@ -694,6 +697,28 @@ def test_a_tiled_product_assembles_and_moves_its_blocks(tmp_path):
     again = still.patch_for(-80.0, 80.0, 100.0, 200.0, background=True)
     assert all(torch.equal(x, y) for x, y in zip(again, patch, strict=True)
                if isinstance(x, torch.Tensor))  # fmt: skip
+
+
+@pytest.mark.parametrize("joined", [False, True])
+def test_a_patch_reads_again_only_the_blocks_its_neighbour_did_not_have(tmp_path, joined,
+                                                                        monkeypatch):  # fmt: skip
+    # a cache smaller than a patch gave each block up before the next patch asked for it
+    from orbital_earth import tiled
+
+    atm = Atmosphere({"multiple_scattering": False, "steps": 8}, "cpu")
+    layer = tiled.TiledLayer(_tiled_folder(tmp_path), atm, 0.85, cache_blocks=2)
+    read, load = [], tiled.load_npz
+    monkeypatch.setattr(tiled, "load_npz", lambda p, *a: read.append(p.name) or load(p, *a))
+    how = ("cpu",) if joined else ()
+    take = layer.blocks_on if joined else layer.assemble
+    take(0, 1, 0, 2, *how)  # 6 of the 8 blocks
+    assert len(read) == 6 and len(layer.cache) == 6
+    read.clear()
+    own = np.asarray(take(0, 1, 1, 3, *how)["own"])
+    assert sorted(read) == ["b000_003.npz", "b001_003.npz"] and len(layer.cache) == 6
+    assert own.shape == (32, 48, 3) and own[0, 40, 0] == 40 + 10 * 3 + 5 - 5 * (40 % 16 >= 8)
+    take(0, 0, 0, 0, *how)  # and what a wide patch took goes back with a small one
+    assert len(layer.cache) == 2
 
 
 def test_tiled_clouds_move_by_whole_texels_unless_bilinear(tmp_path):

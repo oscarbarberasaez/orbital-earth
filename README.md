@@ -265,7 +265,10 @@ The warp backend has two tiers, `quality=`:
   changes, not its statistics. With `jitter="exact"` it takes PyTorch's draws and gives the same
   image up to rounding (relative p99 < 1e-3).
 - `"realtime"`: for video (42–49 fps at 1080p on an RTX 5080, see GPU memory and speed). The cloud
-  march is still the exact one. The air's single scattering along each ray (its transmittance and
+  march takes its steps only between the lowest base and the highest top of the clouds near each
+  ray, in stretches of ~300 m of ground (from 8 steps instead of 64 down to the ground): nearer
+  the converged march than the exact tier's, in a third to two thirds of the time
+  ([Computation](docs/model.md#computation)). The air's single scattering along each ray (its transmittance and
   in-scattering, whether the ray ends on the ground, in space, on the clouds' shell or on the cirrus
   veil) is read bilinearly from a table of the exact march made for each frame, over the range of
   impact parameters and azimuths about the nadir the frame sees (256 x 64 per end), and the night's
@@ -382,6 +385,10 @@ engine does it, in the target's LVLH frame of the step:
   the built-in satellite, USD files or URIs, checked with pxr on the CPU but not yet rendered
   with RTX: [docs/isaac-multisatellite.md](docs/isaac-multisatellite.md).
 
+Several cameras in each step (an exterior view and the ones on a servicer's wrists):
+`examples/several_cameras.py` is the loop that draws them together, each sharing the Earth the
+others see, and [docs/several-cameras.md](docs/several-cameras.md) its rules.
+
 With `--steps -` an engine reads the steps on its standard input as the simulation writes them
 and answers each with the paths of what it rendered, so the simulation can run it in its loop
 (`orbital_earth.client.EngineSession`; `examples/closed_loop.py` corrects a camera's pointing
@@ -429,8 +436,9 @@ videos:
 [docs/assets.md, Choosing a preset](docs/assets.md#choosing-a-preset).
 
 [docs/assets.md](docs/assets.md) explains the steps and the closed loop, the stage, the
-cameras, the light's units and the earthshine per engine, how to bring in assets, the run
-contract for your own engine, composing in the loop or afterwards, and the pitfalls.
+cameras (one or [several of a scene](docs/several-cameras.md) in each step), the light's
+units and the earthshine per engine, how to bring in assets, the run contract for your own
+engine, composing in the loop or afterwards, and the pitfalls.
 
 With a 5772 K light (`colorTemperature`), Isaac's channels match the default camera model to
 0.4 %.

@@ -354,14 +354,15 @@ the pixels past that many rays, in a second pass), so that the server does not w
 queue to know how many there are.
 
 Production's render (2 × 2 rays in every pixel) serves a frame that cuts: its view moved more than
-8 pixels since the last, its light changed (the Sun moved more than 0.0021° in the Earth's frame
+8 pixels since the last (at 1920 x 1080 or less; in a larger image as many times more: 16 at 4K, the
+same move of the camera), its light changed (the Sun moved more than 0.0021° in the Earth's frame
 since the last frame, the hour about 0.5 s further, or the night side's emissions switched; the
 camera's exposure is applied after the Earth's radiance and needs no cut), or the image's size or
 its intrinsics did (another camera's, a zoom). After it the samples start afresh: with
 `--server-reanchor whole`, production's, their 32 classes in the next frame, one ring of samples;
 with `spread`, the server's default without the preset, 2 classes a frame into a second ring while
-production's render serves, 15 frames. A cut right after a cut (two cameras alternated on one
-server, a zoom or a view that jumps every frame) has production's render serve alone, nothing
+production's render serves, 15 frames. A cut right after a cut (two cameras alternated under
+one sequence's name, a zoom or a view that jumps every frame) has production's render serve alone, nothing
 built for a view the next frame leaves: the reuse holds one view's history. Production's render
 also serves while the ground worth reusing is under 2 % of the frame (over 2.5 % to leave it).
 
@@ -374,24 +375,25 @@ until they leave the ring: no frame renders more than its own class, and there i
 last row 36 after 40, at 1280 x 720), against 8 × 8 rays a pixel; the mean error and the flicker
 (the root mean square of the second difference in time of the difference to the reference) in
 8-bit levels over the whole frame; the frame's time with the GPU synchronised, the median;
-`production` without the reuse first, then with it (`whole`); 2026-12-22, an RTX 5080:
+`production` without the reuse first, then with it (`whole`); 2026-12-23, an RTX 5080, against
+references whose clouds' march is converged as well:
 
 | view | px a frame | error | flicker | time |
 |---|---|---|---|---|
-| 73.7° lens, limb in view, day, 30 frames a second | 0.6 | 0.41 / 0.21 | 0.71 / 0.52 | 46 / 17 ms |
-| the same, 0.1 s a frame | 1.8 | 0.41 / 0.31 | 1.64 / 0.80 | 46 / 17 ms |
-| the same, 0.25 s a frame | 4.8 | 0.40 / 0.53 | 2.11 / 1.65 | 46 / 17 ms |
-| the same, the terminator | 0.6 | 0.45 / 0.26 | 1.42 / 0.66 | 75 / 21 ms |
-| the same, night | 0.6 | 4.57 / 4.55 | 2.06 / 2.03 | 48 / 18 ms |
-| 40° lens, the twilight limb | 0.3 | 0.06 / 0.05 | 0.28 / 0.22 | 33 / 16 ms |
-| 40° lens, 15° down, turning about a target | 6.5 | 0.22 / 0.14 | 1.85 / 0.92 | 21 / 12 ms |
-| the same, 30° down | 6.5 | 0.36 / 0.28 | 1.94 / 1.04 | 49 / 21 ms |
-| the same, 50° down (no limb) | 5.7 | 0.15 / 0.19 | 0.52 / 0.55 | 46 / 18 ms |
-| `examples/orbit_target_video.py`'s shot, 1280 x 720 | 0.4 | 0.58 / 0.28 | 0.86 / 0.60 | 25 / 11 ms |
+| 73.7° lens, limb in view, day, 30 frames a second | 0.6 | 0.41 / 0.25 | 0.70 / 0.53 | 33 / 13 ms |
+| the same, 0.1 s a frame | 1.8 | 0.41 / 0.33 | 1.60 / 0.85 | 33 / 14 ms |
+| the same, 0.25 s a frame | 4.8 | 0.41 / 0.55 | 2.09 / 1.73 | 33 / 13 ms |
+| the same, the terminator | 0.6 | 0.49 / 0.34 | 1.42 / 0.68 | 50 / 15 ms |
+| the same, night | 0.6 | 4.58 / 4.55 | 2.05 / 2.03 | 39 / 14 ms |
+| 40° lens, the twilight limb | 0.3 | 0.05 / 0.05 | 0.27 / 0.22 | 28 / 12 ms |
+| 40° lens, 15° down, turning about a target | 6.5 | 0.22 / 0.15 | 1.88 / 0.98 | 20 / 10 ms |
+| the same, 30° down | 6.5 | 0.36 / 0.33 | 1.96 / 1.21 | 40 / 15 ms |
+| the same, 50° down (no limb) | 5.7 | 0.18 / 0.26 | 0.63 / 0.78 | 26 / 10 ms |
+| `examples/orbit_target_video.py`'s shot, 1280 x 720 | 0.4 | 0.58 / 0.30 | 0.85 / 0.60 | 21 / 9 ms |
 
-Over 260 frames of the 30° and the 50° views the error was 0.30 and 0.21 (production's without
-the reuse 0.34 and 0.13) and the flicker 1.09 and 0.61 (1.87 and 0.49), level over the run (each
-third within 15 % of the mean), and no frame took over 26 ms, the new anchors' included.
+Over 260 frames of the 30° and the 50° views the error was 0.34 and 0.27 (production's without
+the reuse 0.34 and 0.17) and the flicker 1.20 and 0.78 (1.87 and 0.60), level over the run (each
+third within 20 % of the whole), and no frame took over 17 ms, the new anchors' included.
 
 Live, `--preset production` in MuJoCo with the tiles, 300 steps in advance (`--drop-raw`, the first
 3 left out, one run of each) at 1920 x 1080 with a camera of 40°: 57 frames a second against 44 with
@@ -401,13 +403,18 @@ each): 17-18 ms a frame against 27-28.
 
 **Where it gains less, or not at all.** The faster the view moves over the ground, the older the
 direction the samples were seen from: at 0.25 s a frame, and in a view that turns fast over ground
-without the limb (50° down, above), the error is over production's without the reuse, 0.53
-against 0.40 and 0.19 against 0.15 levels. With frames further apart in time keep
-`--server-reuse none`. Two cameras alternated on one server (two sensors, each its own frame, of
-the same size or not) have production's render serve each frame, the same images as without the
-reuse and no gain. A cut costs more than production's frame: with `whole`, the frame after it
+without the limb (50° down, above), the error is over production's without the reuse, 0.55
+against 0.41 and 0.26 against 0.18 levels. With frames further apart in time keep
+`--server-reuse none`. Two cameras under one sequence's name (or alternated on one renderer) are a
+cut each frame: production's render serves them, the same images as without the reuse and no gain.
+Give each its own name ([Several cameras](#several-cameras)). A cut costs more than production's frame: with `whole`, the frame after it
 renders the 32 classes, ~240 ms at 1920 x 1080 in the 50° view; with `spread`, the 15 frames from
 it take production's rays and 2 classes, 64-99 ms (one of them 144).
+
+**Larger images.** At 3840 x 2160, the 40° lens turning about a target at 0.1 s a frame (13 and
+11 pixels a frame), against 6 × 6 rays a pixel, `production` without the reuse first, then with it:
+15° down, error 0.13 / 0.15, flicker 1.15 / 0.93, 57 / 26 ms; 50° down, 0.18 / 0.26, 0.68 / 0.78,
+73 / 28 ms; the terminator (slower), 0.32 / 0.34, 0.98 / 0.71, 158 / 41 ms (2026-12-23).
 
 **Memory.** The samples take ~570 MiB at 1920 x 1080: one ring with `whole`, production's, two
 with `spread`. Beside Isaac Sim, 1120 steps at 1080p with the tiles and the server's handover
@@ -846,6 +853,18 @@ for step in read_steps("-"):
 
 The contract (`run.json` plus one `.npy` per frame) is documented in `orbital_earth/stage.py`.
 The colour is *not* premultiplied by the alpha; pixels where the Earth shows have alpha 0.
+
+### Several cameras
+
+A scene seen by several cameras in each step (an exterior view and the ones on the wrists of a
+servicer's arms, a stereo pair, several sensors) is drawn by one server, or by one
+`EarthRenderer`, that holds the scene once and a history for each camera (its `sequence`, or
+`renderer.for_camera(name)`). They share the patch of the tiles and, with the reuse, the rays of the
+ground they see in common, so that a camera more costs a fraction of the first, if they are asked
+for in the right way: all the Earths of a step at once with `server.earth`, before the engine
+draws, and each frame composed as the engine has it. The loop to copy, its rules, how to tell that
+it works and what it is worth: [docs/several-cameras.md](several-cameras.md);
+`examples/several_cameras.py` runs it, without an engine.
 
 ## 5. Composing
 
