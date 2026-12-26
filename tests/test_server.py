@@ -703,6 +703,14 @@ def test_a_sensor_is_its_cameras_alone(tmp_path, device):
         image = cv2.imread(str(out), cv2.IMREAD_UNCHANGED)
         assert image.dtype == np.uint16 and image.shape == (HEIGHT, WIDTH)
         assert image.max() > 255 and bytes(a["png"]) == out.read_bytes()
+        # the stray light of the Earth out of the image, by default; none of either source
+        lens = {"changes": {"stray_light": True, "pst": [[0.0, 0.01], [180.0, 0.01]]},
+                "profile": "ideal"}  # fmt: skip
+        veils = [compose(server, target(), reply="raw", sensor={**lens, **kw})["dn"].min()
+                 for kw in ({"sun_light": 0}, {"sun_light": 0, "body_light": 0.5},
+                            {"sun_light": 0, "body_light": 0})]  # fmt: skip
+        assert veils[0] - veils[2] == pytest.approx(2 * (veils[1] - veils[2]), rel=0.01)
+        assert veils[0] > veils[2]
         ideal = compose(server, target(), sensor="ideal", reply="raw")
         assert ideal["dn"].dtype == np.float32 and ideal["sensor"]["saturation_dn"] is None
         with pytest.raises(RuntimeError, match="unknown"):

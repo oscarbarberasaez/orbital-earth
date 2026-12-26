@@ -33,7 +33,9 @@ All notable changes to orbital-worlds. The format follows
   saturation and blooming, the ADC and an automatic exposure for each environment. Every stage has its
   switch, and the noise depends on the seed, the environment, the episode and the step alone. 64
   images of 256 x 256 take 1.4 - 2.3 ms on an RTX 5080. In a scene of several cameras each one says
-  whether it is a real camera (`compose(sensor=)`) or a view to look at, which stays as it was.
+  whether it is a real camera (`compose(sensor=)`) or a view to look at, which stays as it was. The
+  stray light is the Sun's (`sun_seen`) and the sunlit Earth's, Moon's or Mars's out of the image
+  (`body_seen`, an estimate).
 - `EarthLightLoop(delay=)` and MuJoCo's `--environment-delay STEPS`: the steps from a map's
   request to its use, the same on every machine.
 

@@ -8,14 +8,16 @@ there is the [camera look](model.md#camera-look).
 ```python
 import torch
 from orbital_worlds import Camera, EarthRenderer, Sensor
-from orbital_worlds.sensor import batch_of, navcam, sun_seen
+from orbital_worlds.sensor import batch_of, body_seen, navcam, sun_seen
 
 sensor = Sensor(navcam(), num_envs=1, K=camera.K, device="cuda", seed=7,
                 k_rgb=renderer.camera_model.k)
 radiance = batch_of(renderer.render(camera, when, as_tensor=True))    # (1, 3, H, W)
-sun, light = (torch.tensor(v, dtype=torch.float32) for v in sun_seen(renderer, camera, when))
+sun, light, earth, shine = (torch.tensor(v, dtype=torch.float32)[None] for v in (
+    *sun_seen(renderer, camera, when), *body_seen(renderer, camera, when)))
 frame = sensor.capture(radiance, omega_cam=omega,                     # (1, 3) rad/s
-                       sun_dir=sun[None], sun_light=light[None])      # (1, 3) each
+                       sun_dir=sun, sun_light=light,                  # (1, 3) each
+                       earth_dir=earth, earth_light=shine)            # (1, 1024, 3) each
 
 signal = frame.image - frame.black_level_dn            # (1, 1, H, W) DN, linear in the light
 usable = ~frame.saturated                              # frame.image < frame.saturation_dn
@@ -27,8 +29,25 @@ It takes any linear radiance in the renderer's units, on the GPU, as (B, 3, H, W
 images composed over the Earth too ([Composing](assets.md)). Vectors are in the optical axes: x
 right, y down, z ahead: a world vector v is `camera.rotation.T @ v`.
 
-`sun_seen(renderer, camera, when)` gives `sun_dir` and `sun_light` together, over the Moon and Mars
-too.
+`sun_seen(renderer, camera, when)` gives `sun_dir` and `sun_light` together, and `body_seen` the
+stray light of the sunlit Earth out of the image; both over the Moon and Mars too, and for a camera
+in either frame ("ecef" or "eci").
+
+`body_seen` is an estimate that needs no render: a Lambert sphere of the body's mean reflectance, in
+1024 directions, those inside the image left out. It takes ~0.1 ms of the CPU a camera. Against the
+veil of the renderers' own images around the camera (`environment`, with their clouds and air, for an
+image of 40° tilted 10° over the horizontal, `navcam`'s `pst`):
+
+| Camera | Earth | Moon | Mars |
+|---|---|---|---|
+| Up to 60° from the subsolar point, 0.065 radii up | 0.6 - 2.0 | 0.6 - 2.2 | 0.7 - 2.2 |
+| The same, 1 radius up | 0.9 - 1.2 | 0.8 - 1.7 | 0.7 - 1.1 |
+| Over the terminator, 0.065 radii up | 9 - 15 | 0.5 - 1.0 | 11 - 60 |
+
+(the true veil over the estimate's). Over the terminator and a little into the night the lit air of
+the limb, that it does not have, is most of the light. Where that matters give `earth_dir` and
+`earth_light` the directions and the light of an `environment` map instead: radiance / k_rgb x solid
+angle / π for each of its pixels, none for those inside the image.
 
 ## Only in the cameras that need it
 
@@ -44,7 +63,9 @@ exterior = server.compose(..., sequence="exterior", dt=dt, reply="raw")["rgb"]  
 ```
 
 Each camera has its own profile, exposure and noise; `dt` 0 starts a new episode
-([Several cameras](several-cameras.md#pictures-and-sensors-in-one-scene)). Through the server the
+([Several cameras](several-cameras.md#pictures-and-sensors-in-one-scene)). The server puts in the
+stray light of the Sun and of the Earth (Moon, Mars): `"sun_light"` and `"body_light"` are the shares
+of each that the scene's own objects let through (1; 0 leaves it out). Through the server the
 blur has the camera's turn, not the things' own movement, and the image comes back to the host: for
 hundreds of environments use `Sensor` in the training's process.
 
@@ -71,7 +92,7 @@ about a real one.
 | Photoelectrons | The Sun's photon irradiance in three bands (400-500, 500-580, 580-700 nm; a 5772 K blackbody), the panel's radiance through an f/N lens (π T L / 4N²), the pixel's area and quantum efficiency | - |
 | Motion blur | The mean over the exposure, centred on the image's instant: the camera's turn by a homography at each of `blur_samples` instants, things that move by the flow (`rigid_flow`) | `motion_blur` |
 | Lens | A Gaussian of its own blur and of the diffraction (σ = √2/π λN, the Airy pattern's light and peak), and a halo if asked | `psf` |
-| Stray light | The Sun's irradiance on the lens times the point source transmittance `pst` at its angle from the axis, uniform over the image; the bright Earth's out of the image likewise (`earth_dir`) | `stray_light` |
+| Stray light | The Sun's irradiance on the lens times the point source transmittance `pst` at its angle from the axis, uniform over the image; the bright Earth's out of the image likewise, in parts (`earth_dir`, `body_seen`) | `stray_light` |
 | Dark current, fixed pattern | Electrons in proportion to the exposure; gains (PRNU) and dark currents (DSNU) of each pixel, the same in every frame | `dark`, `fixed_pattern` |
 | Shot noise | Poisson: exact up to a mean of 16 e⁻, above it the normal corrected for the skewness and rounded | `shot_noise` |
 | Saturation | The full well; the charge over it lost, along the column (a CCD) or to the pixels around | `saturate`, `blooming` |
@@ -99,6 +120,16 @@ A bright limb still takes the exposure from a small dim target: with the target'
 (`target_mask`), `target_weight` is its share of the metering whatever its size, 1 being the target
 alone. **The mask must be one the real system would have** (its own estimate of the target, not the
 simulator's truth) for what is learnt with it to carry over.
+
+**A far target of a few pixels** needs its own setting. What covers less than `min_lit` of the image
+(2e-4: 61 pixels of 640 x 480) is taken for an empty scene: the exposure opens until the target
+burns and its charge spreads, closes, and opens again, with the target saturated in most frames.
+For a far approach use one of:
+
+- `navcam(auto_exposure=AutoExposure(min_lit=1e-5))`: 3 pixels of 640 x 480. Targets of 2 to 15
+  pixels then settle without burning. `min_lit` is a share: for n pixels, n / (width x height).
+- `target_mask`, with those pixels: the target's weight does not depend on its size.
+- a fixed exposure: `navcam(auto_exposure=None, exposure_s=2e-4)`, or `exposure_s=` in `capture`.
 
 ## Random numbers
 

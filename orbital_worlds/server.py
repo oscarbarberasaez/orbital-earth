@@ -73,7 +73,9 @@ Requests ("op"):
     "navcam-rgb", "ideal") or {"profile": name, "changes": {field: value}, "seed": 0,
     "omega_cam": the camera's turn (3,) in rad/s, its optical axes x right, y down, z ahead,
     "exposure_s": this frame's, "sun_light": the share of the Sun that the scene's own objects
-    let through (1), "target_mask": true, the engine's opaque pixels as the exposure's target}.
+    let through (1), "body_light": the same of the bright Earth (Moon, Mars) out of the image,
+    whose stray light is an estimate (1; 0 leaves it out), "target_mask": true, the engine's
+    opaque pixels as the exposure's target}.
     A sequence keeps its sensor (its exposure, its noise's count); a frame with "dt" 0 starts
     an episode, and so does a change of profile, seed, size or K. "png" is of 16 bits, "raw"
     the DN ("format" "dn16", or "dn32f" from a profile without `quantise`; "shape" (H, W, 1 or
@@ -980,12 +982,12 @@ class Session:
         (H, W, C) on the host)."""
         import torch
 
-        from .sensor import Sensor, batch_of, profile_of, sun_seen
+        from .sensor import Sensor, batch_of, body_seen, profile_of, sun_seen
 
         spec = req["sensor"]
         spec = {"profile": spec} if isinstance(spec, str) else dict(spec)
         known = {"profile", "changes", "seed", "omega_cam", "exposure_s", "sun_light",
-                 "target_mask"}  # fmt: skip
+                 "body_light", "target_mask"}  # fmt: skip
         if set(spec) - known:
             raise ValueError(f"sensor: unknown {sorted(set(spec) - known)}")
         name = req.get("sequence", "")
@@ -1016,6 +1018,11 @@ class Session:
         light = light * float(spec.get("sun_light", 1.0))
         given["sun_dir"], given["sun_light"] = (torch.tensor(np.float32(v[None]))
                                                 for v in (sun, light))  # fmt: skip
+        share = float(spec.get("body_light", 1.0))
+        if share and sensor.profile.stray_light:
+            parts, light = body_seen(self.renderer, camera, req["utc"])
+            given["earth_dir"], given["earth_light"] = (torch.tensor(np.float32(v[None]))
+                                                        for v in (parts, share * light))
         frame = sensor.capture(batch_of(composed), **given)
         image = frame.image[0].permute(1, 2, 0)
         if sensor.profile.quantise and sensor.profile.bits <= 16:

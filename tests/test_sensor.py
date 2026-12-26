@@ -5,8 +5,19 @@ import pytest
 import torch
 
 from orbital_worlds import sensor as S
+from orbital_worlds.frames import Camera, as_utc, sun_direction
 from orbital_worlds.radiometry import CameraModel
-from orbital_worlds.sensor import AutoExposure, Sensor, batch_of, ideal, navcam, rigid_flow
+from orbital_worlds.render import sunlight
+from orbital_worlds.sensor import (
+    AutoExposure,
+    Sensor,
+    batch_of,
+    body_seen,
+    ideal,
+    navcam,
+    rigid_flow,
+    sun_seen,
+)
 
 K_RGB = np.asarray(CameraModel().k)
 SUN_E_S = float(S.electron_rates(navcam()).sum())  # a white panel in the Sun, monochrome
@@ -140,6 +151,90 @@ def test_stray_light_is_the_suns_irradiance_times_the_pst():
     assert torch.allclose(half, 0.5 * s.veil(sun), rtol=1e-5)
     both = s.capture(panel(0.0, 4), sun_dir=sun, earth_dir=sun, earth_light=0.5).image
     assert np.allclose(both[:, 0, 0, 0] / p.exposure_s, 1.5 * bare * pst, rtol=2e-3, atol=0)
+
+
+def renderer_of(body):
+    """What `sun_seen` and `body_seen` use of a renderer: its module and its Sun's light."""
+    where = {"earth": "render", "moon": "moon.render", "mars": "mars.render"}[body]
+    r = type("Renderer", (), {"__module__": f"orbital_worlds.{where}"})()
+    r.sunlight = sunlight
+    return r
+
+
+def bodies():
+    from orbital_worlds import frames as earth
+    from orbital_worlds.mars import frames as mars
+    from orbital_worlds.moon import frames as moon
+
+    return {"earth": (earth, earth.eci_to_ecef, earth.EARTH_RADIUS),
+            "moon": (moon, moon.eci_to_moon, moon.MOON_RADIUS),
+            "mars": (mars, mars.eci_to_mars, mars.MARS_RADIUS)}  # fmt: skip
+
+
+WHEN = "2026-09-22T11:17:00+00:00"
+
+
+@pytest.mark.parametrize("body", ["earth", "moon", "mars"])
+def test_the_light_is_the_same_in_the_inertial_and_in_the_fixed_frame(body):
+    frames, to_fixed, radius = bodies()[body]
+    r, m = renderer_of(body), to_fixed(as_utc(WHEN))
+    sun = np.asarray(frames.sun_direction(WHEN))
+    across = np.cross(sun, [0, 0, 1.0]) / np.linalg.norm(np.cross(sun, [0, 0, 1.0]))
+    for place, lit in ((sun + across, True), (0.1 * across - sun, False)):  # day, the umbra
+        position = 1.07 * radius * place / np.linalg.norm(place)
+        fixed = Camera.looking_at(position, position + 1e6 * across, 64, 48, 60.0)
+        eci = Camera(m.T @ fixed.position, m.T @ fixed.rotation, fixed.K, 64, 48, "eci")
+        (a, light), (b, same) = sun_seen(r, fixed, WHEN), sun_seen(r, eci, WHEN)
+        assert np.allclose(a, fixed.rotation.T @ sun, atol=1e-9)
+        assert np.allclose(a, b, atol=1e-9) and np.allclose(light, same, atol=1e-6)
+        assert np.all(light > 0.3) if lit else np.all(light < 1e-3)
+        for x, y in zip(body_seen(r, fixed, WHEN), body_seen(r, eci, WHEN), strict=True):
+            assert np.allclose(x, y, atol=1e-9)
+
+
+def test_the_body_out_of_the_image_is_a_lambert_sphere():
+    frames, _, radius = bodies()["earth"]
+    r, sun = renderer_of("earth"), np.asarray(sun_direction(WHEN))
+    irradiance = frames.sun_irradiance(WHEN)
+    side = np.cross(sun, [0, 0, 1.0]) / np.linalg.norm(np.cross(sun, [0, 0, 1.0]))
+
+    def total(place, look, fov=20.0, **kw):
+        d, light = body_seen(r, Camera.looking_at(place, place + look, 64, 64, fov), WHEN,
+                             reflectance=(0.3, 0.2, 0.1), **kw)  # fmt: skip
+        assert np.allclose(np.linalg.norm(d, axis=1), 1)
+        return d, light, light.sum(0)
+
+    # far over the subsolar point: 2/3 of the reflectance times (R / r)^2; none from behind; and at
+    # a phase angle a, that times (sin a + (pi - a) cos a) / pi
+    far = 50 * radius
+    full = np.array([0.3, 0.2, 0.1]) * 2 / 3 / 50**2 * irradiance
+    assert np.allclose(total(far * sun, sun)[2], full, rtol=0.02)
+    assert np.allclose(total(-far * sun, -sun)[2], 0, atol=1e-3 * full)
+    assert np.allclose(total(far * side, side)[2], full / math.pi, rtol=0.03)
+    # near the ground at noon the cap fills the hemisphere under it: its light is that of the
+    # directions of a half sphere, each of the panel's radiance (2 pi / pi)
+    near = total(1.0001 * radius * sun, sun)
+    assert np.allclose(near[2], np.array([0.3, 0.2, 0.1]) * 2 * irradiance, rtol=0.05)
+    # what is inside the image is not counted, and what is left lies out of it
+    place = 1.07 * radius * sun
+    d, light, seen = total(place, -sun, 60.0)
+    angle = np.degrees(np.arccos(np.clip(d[:, 2], -1, 1)))
+    assert angle[light[:, 0] > 0].min() > 29.9
+    assert np.all(seen < 0.9 * total(place, sun, 60.0)[2])
+
+
+@pytest.mark.parametrize("mono", [True, False])
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_source_in_parts_is_the_sum_of_their_veils(mono, backend):
+    s = cpu(noiseless(stray_light=True, mono=mono), 2, backend=backend)
+    g = torch.Generator().manual_seed(1)
+    d = torch.nn.functional.normalize(torch.randn(2, 5, 3, generator=g), dim=2)
+    colour, grey = torch.rand(2, 5, 3, generator=g), torch.rand(2, 5, generator=g)
+    for light in (colour, grey):
+        one = sum(s.veil(d[:, i], light[:, i]) for i in range(5))
+        assert torch.allclose(s.veil(d, light), one, rtol=1e-5)
+    image = s.capture(panel(0.0, 2), earth_dir=d, earth_light=colour).image[:, :, 0, 0]
+    assert torch.allclose(image / s.profile.exposure_s, s.veil(d, colour), rtol=1e-4)
 
 
 # --- motion blur ------------------------------------------------------------------------------
@@ -417,6 +512,28 @@ def test_the_targets_mask_keeps_a_dim_target_when_the_limb_comes_in():
     assert float(blind[-1].saturated_share) < 0.01
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_far_target_of_a_few_pixels_needs_a_smaller_min_lit(backend):
+    x = panel(0.0, 2, 480, 640)
+    for i, (h, w) in enumerate(((2, 2), (3, 5))):  # 4 and 15 pixels of 307200
+        x[i, :, 240 : 240 + h, 320 : 320 + w] = torch.tensor(K_RGB * 0.3)[:, None, None]
+
+    def settled(**auto):
+        s = cpu(navcam(auto_exposure=AutoExposure(**auto)), 2, backend=backend)
+        return run(s, x, 25)[-10:]
+
+    # under the default's 61 pixels they are taken for an empty scene: it opens until they burn and
+    # spread, closes, and again
+    burnt = torch.stack([f.saturated.flatten(1).any(1) for f in settled()]).float().mean(0)
+    assert float(burnt.min()) > 0.5
+    frames = settled(min_lit=1e-5)
+    for frame in frames:
+        assert not bool(frame.saturated.any())
+        assert torch.equal(frame.exposure_s, frames[0].exposure_s)
+        signal = (frame.image.amax((1, 2, 3)) - 64) / (4095 - 64)
+        assert float(signal.min()) > 0.2
+
+
 def test_the_exposure_stays_within_its_limits_and_the_fixed_one_does_not_move():
     s = cpu(navcam())
     run(s, panel(1e5), 10)
@@ -565,6 +682,13 @@ def test_wrong_profiles_and_images_are_refused():
         navcam(blooming="sideways")
     with pytest.raises(ValueError, match="pst"):
         navcam(pst=((10.0, 1e-3), (5.0, 1e-4)))
+    wrong = {"bloom_steps": -1, "e_per_dn": 0.0, "halo_share": 1.5, "psf_sigma_px": -0.1,
+             "halo_sigma_px": -1.0, "dark_e_s": -1.0, "read_e": -1.0, "prnu": -0.01,
+             "dsnu": math.nan, "qe": (0.5, -0.1, 0.5)}  # fmt: skip
+    for name, value in wrong.items():
+        with pytest.raises(ValueError, match=name):
+            navcam(**{name: value})
+    navcam(psf_sigma_px=0, read_e=0, dark_e_s=0, prnu=0, dsnu=0, bloom_steps=0, halo_share=1)
     with pytest.raises(ValueError, match="exposure_min_s"):
         AutoExposure(exposure_min_s=1.0, exposure_max_s=0.1)
     with pytest.raises(ValueError, match="radiance"):
@@ -585,16 +709,26 @@ def everything(device, backend, frames=3, only=None):
     flow = torch.zeros(b, 2, h, w, device=device)
     flow[:, 1, 20:40, 20:40] = 800.0
     sun = torch.tensor([[1.0, 0, 0.5]] * b).to(device)
+    parts, shares = torch.stack([-sun, sun], dim=1), torch.full((b, 2), 0.3, device=device)
     mask = (x[:, 0] > 0.3).float()
     if only is not None:
         s = Sensor(p, 1, K=s.K[only].cpu(), device=device, backend=backend, seed=4, first_env=only)
-        x, omega, flow, sun, mask = (v[only : only + 1] for v in (x, omega, flow, sun, mask))
+        x, omega, flow, sun, parts, shares, mask = (
+            v[only : only + 1] for v in (x, omega, flow, sun, parts, shares, mask))  # fmt: skip
 
     def go():
-        return [s.capture(x, omega_cam=omega, flow_px_s=flow, sun_dir=sun, earth_dir=-sun,
-                          earth_light=0.3, target_mask=mask) for _ in range(frames)]  # fmt: skip
+        return [s.capture(x, omega_cam=omega, flow_px_s=flow, sun_dir=sun, earth_dir=parts,
+                          earth_light=shares, target_mask=mask) for _ in range(frames)]  # fmt: skip
 
     return s, go
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_an_image_on_the_host_is_taken_to_the_gpu():
+    x = panel(0.2)
+    a, b = (Sensor(navcam(), 1, device="cuda").capture(v).image for v in (x, x.cuda()))
+    assert a.device.type == "cuda" and torch.equal(a, b)
 
 
 @pytest.mark.skipif(not has_warp(), reason="needs warp-lang")

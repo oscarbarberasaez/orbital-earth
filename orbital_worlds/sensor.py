@@ -39,10 +39,11 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from .frames import as_utc
 from .radiometry import C_LIGHT, H_PLANCK, SUN_TEMPERATURE_K, CameraModel, planck
 
-__all__ = ["AutoExposure", "Frame", "Sensor", "SensorProfile", "batch_of", "ideal", "navcam",
-           "profile_of", "rigid_flow", "sun_seen"]  # fmt: skip
+__all__ = ["AutoExposure", "Frame", "Sensor", "SensorProfile", "batch_of", "body_seen",
+           "ideal", "navcam", "profile_of", "rigid_flow", "sun_seen"]  # fmt: skip
 
 SUN_RADIUS = 6.957e8  # m (IAU 2015 nominal)
 AU = 1.495978707e11  # m
@@ -59,6 +60,10 @@ STILL_PX = 0.05  # an environment whose image moves less than this has no motion
 METER_BINS = 256  # of the metering's histogram, over METER_STOPS below the full scale
 METER_STOPS = 16.0
 BACKGROUND = 0.25  # the share of the image, its darkest, whose level is the background's
+# the bodies' (R, G, B) for `body_seen`: the Lambert sphere with the irradiance of the renderers'
+# own images around a camera (`environment`) (one date, the day side, 0.065 and 1 radius up)
+BODY_REFLECTANCE = {"earth": (0.26, 0.28, 0.33), "moon": (0.099, 0.083, 0.069),
+                    "mars": (0.33, 0.20, 0.12)}  # fmt: skip
 BRIGHTEST = 1e6  # radiance: 20 times the Sun's disc; an infinite one is taken as this
 
 
@@ -157,8 +162,16 @@ class SensorProfile:
         for name in positive:
             if not getattr(self, name) > 0:
                 raise ValueError(f"{name}: positive, not {getattr(self, name)!r}")
-        if len(self.qe) != 3:
-            raise ValueError("qe: one for each of BANDS_NM")
+        for name in ("psf_sigma_px", "halo_sigma_px", "dark_e_s", "read_e", "prnu", "dsnu",
+                     "bloom_steps"):  # fmt: skip
+            if not getattr(self, name) >= 0:
+                raise ValueError(f"{name}: 0 or more, not {getattr(self, name)!r}")
+        if not 0 <= self.halo_share <= 1:
+            raise ValueError(f"halo_share: from 0 to 1, not {self.halo_share!r}")
+        if self.e_per_dn is not None and not self.e_per_dn > 0:
+            raise ValueError(f"e_per_dn: positive or None, not {self.e_per_dn!r}")
+        if len(self.qe) != 3 or not all(q >= 0 for q in self.qe) or not sum(self.qe) > 0:
+            raise ValueError("qe: one for each of BANDS_NM, 0 or more, and not all 0")
         if not 0 <= self.black_level_dn < 2**self.bits - 1:
             raise ValueError("black_level_dn: under the ADC's last code")
         angles = [a for a, _ in self.pst]
@@ -221,22 +234,87 @@ def profile_of(name="navcam", **changes):
     return profile.with_(**changes)
 
 
+def _around(renderer, camera, when):
+    """(the camera's position (m) and rotation in the fixed frame of the body the `renderer` draws,
+    the unit vector to the Sun there, the Sun's irradiance over 1 AU's, the body's module)."""
+    module = type(renderer).__module__
+    if ".moon." in module:
+        from .moon import frames as body
+
+        to_fixed, radius = body.eci_to_moon, body.MOON_RADIUS
+    elif ".mars." in module:
+        from .mars import frames as body
+
+        to_fixed, radius = body.eci_to_mars, body.MARS_RADIUS
+    else:
+        from . import frames as body
+
+        to_fixed, radius = body.eci_to_ecef, body.EARTH_RADIUS
+    numbers = float(body.sun_irradiance(when)), radius
+    position, rotation = camera.position, camera.rotation
+    if camera.frame == "eci":  # (`Camera.in_ecef` is the Earth's)
+        turn = to_fixed(as_utc(when))
+        position, rotation = turn @ position, turn @ rotation
+    return position, rotation, np.asarray(body.sun_direction(when)), *numbers
+
+
 def sun_seen(renderer, camera, when):
     """(the direction to the Sun (3,) in the camera's optical axes, its light there (3,) relative to
     1 AU's), for `Sensor.capture`: over the Earth, the Moon or Mars, as the `renderer` is, in the
     body's shadow and at the date's distance. What the scene's own objects hide is not in it."""
+    position, rotation, sun, irradiance, _ = _around(renderer, camera, when)
     module = type(renderer).__module__
     if ".moon." in module:
-        from .moon.frames import sun_direction, sun_irradiance, sunlight
+        from .moon.frames import earth_shadow, sunlight
+
+        light = sunlight(position, when) * np.asarray(earth_shadow(position, when))
     elif ".mars." in module:
         from .mars.atmosphere import sunlight
-        from .mars.frames import sun_direction, sun_irradiance
-    else:
-        from .frames import sun_direction, sun_irradiance
 
-        sunlight = renderer.sunlight
-    light = np.broadcast_to(np.asarray(sunlight(camera.position, when), np.float64), 3)
-    return camera.rotation.T @ np.asarray(sun_direction(when)), light * sun_irradiance(when)
+        light = sunlight(position, when)
+    else:
+        light = renderer.sunlight(position, when)
+    return rotation.T @ sun, np.broadcast_to(np.asarray(light, np.float64), 3) * irradiance
+
+
+def body_seen(renderer, camera, when, reflectance=None, samples=1024):
+    """(directions (N, 3) in the camera's optical axes, their light (N, 3) relative to the Sun's at
+    1 AU), for `Sensor.capture`'s `earth_dir` and `earth_light`: the sunlit Earth, Moon or Mars, as
+    the `renderer` is, that the camera has out of its image. It is an extended source, near its
+    limb much closer to the axis than at its centre: `samples` directions of equal solid angle over
+    its disc, those inside the image with no light (they are in it already).
+
+    An estimate, without a render: a Lambert sphere of one `reflectance` (3,), by default the
+    body's mean (`BODY_REFLECTANCE`), without its clouds, air or twilight: over the day side the
+    veil is right within a factor of ~2, and far too low where only the air is lit
+    (docs/sensor.md). What the scene's own objects hide is not in it."""
+    position, rotation, sun, irradiance, radius = _around(renderer, camera, when)
+    if reflectance is None:
+        module = type(renderer).__module__
+        body = "moon" if ".moon." in module else "mars" if ".mars." in module else "earth"
+        reflectance = BODY_REFLECTANCE[body]
+    away = float(np.linalg.norm(position))
+    down = -position / away
+    away = max(away, radius)
+    edge = math.sqrt(1 - (radius / away) ** 2)  # the cosine of the disc's half angle
+    # a spiral of equal areas over the cap of directions that meet the body
+    i = np.arange(samples) + 0.5
+    along = 1 - (1 - edge) * i / samples
+    aside, turn = np.sqrt(1 - along**2), i * math.pi * (3 - math.sqrt(5))
+    x = np.cross(down, np.eye(3)[np.argmin(np.abs(down))])
+    x /= np.linalg.norm(x)
+    rays = (along[:, None] * down + (aside * np.cos(turn))[:, None] * x
+            + (aside * np.sin(turn))[:, None] * np.cross(down, x))  # fmt: skip
+    reach = away * along - np.sqrt(np.maximum(radius**2 - (away * aside) ** 2, 0))
+    normal = (reach[:, None] * rays - away * down) / radius
+    cosine = np.maximum(normal @ sun, 0)
+    # a panel of reflectance 1 facing the Sun has the radiance E / pi
+    light = cosine * irradiance * 2 * (1 - edge) / samples
+    rays = rays @ rotation
+    ahead = rays[:, 2] > 1e-9
+    u, v, w = camera.K @ np.where(ahead, rays.T, [[0], [0], [1]])
+    inside = ahead & (u >= 0) & (u < camera.width * w) & (v >= 0) & (v < camera.height * w)
+    return rays, np.where(inside, 0, light)[:, None] * np.broadcast_to(reflectance, 3)
 
 
 @dataclass
@@ -691,8 +769,9 @@ class Sensor:
 
         `sun_dir`: (B, 3), towards the Sun, for its veil, with `sun_light` what reaches the camera
         of its light at 1 AU: a number, (B,) or (B, 3) (`StageFrame.sunlight`: 0 in the Earth's
-        shadow, or behind something). `earth_dir`, `earth_light`: the same of the bright Earth out
-        of the image, its irradiance on the lens over the Sun's.
+        shadow, or behind something). `earth_dir`, `earth_light`: the same of the bright body out
+        of the image, its irradiance on the lens over the Sun's; or, as it is wide, of N parts of
+        it: (B, N, 3), with (B, N) or (B, N, 3) (`body_seen`).
 
         `target_mask`: (B, H, W), the target's pixels, for the metering. `exposure_s`: this frame's
         exposure, a number or (B,), instead of the sensor's (the automatic one goes on from it)."""
@@ -709,7 +788,8 @@ class Sensor:
             exposure = exposure.to(self.device, non_blocking=True).expand(self.num_envs).clone()
         if earth_dir is not None and earth_light is None:
             raise ValueError("earth_dir needs earth_light")
-        x = torch.nan_to_num(radiance.to(torch.float32), nan=0.0, posinf=BRIGHTEST, neginf=0.0)
+        x = radiance.to(self.device, torch.float32, non_blocking=True)
+        x = torch.nan_to_num(x, nan=0.0, posinf=BRIGHTEST, neginf=0.0)
         x = x.clamp_(0.0, BRIGHTEST)
         weights = self._from[x.shape[1]]
         if len(weights) == x.shape[1]:
@@ -784,20 +864,30 @@ class Sensor:
 
     def veil(self, direction, light=1.0):
         """The stray light (B, C) in electrons a second a pixel, of a source of `light` times the
-        Sun's irradiance at 1 AU towards `direction` (B, 3; optical axes)."""
+        Sun's irradiance at 1 AU towards `direction` (B, 3; optical axes); or
+        of N sources, added up: (B, N, 3), with a light of (B, N) or (B, N, 3)."""
         d = torch.as_tensor(direction, dtype=torch.float32).to(self.device, non_blocking=True)
-        d = d.expand(self.num_envs, 3)
         light = torch.as_tensor(light, dtype=torch.float32).to(self.device, non_blocking=True)
+        many = d.shape[1] if d.ndim == 3 else 0
+        if many:
+            d = d.expand(self.num_envs, many, 3).reshape(-1, 3)
+            if light.ndim == 1:
+                light = light[:, None]
+            light = (light.expand(self.num_envs, many, 3).reshape(-1, 3) if light.ndim == 3
+                     else light.expand(self.num_envs, many).reshape(-1))  # fmt: skip
+        else:
+            d = d.expand(self.num_envs, 3)
         if light.ndim < 2:
-            light = light.expand(self.num_envs)[:, None]
+            light = light.expand(len(d))[:, None]
         elif self.channels == 1:
             light = (light * self._band_shares).sum(1, keepdim=True)
         # the panel's radiance k gives sun_rates; the veil's irradiance on the sensor, pst times
         # pi k, is that of a radiance 4 N^2 pst k / T (what the lens's glass took is in pst)
         lens = 4.0 * self.profile.f_number**2 / self.profile.transmittance
-        light = light.expand(self.num_envs, self.channels)
+        light = light.expand(len(d), self.channels)
         veil = _veil_torch if self._fast is None else self._fast.veil
-        return veil(d, light, self.sun_rates * lens, *self._pst)
+        out = veil(d, light, self.sun_rates * lens, *self._pst)
+        return out.view(self.num_envs, many, self.channels).sum(1) if many else out
 
     def _expose(self, rate, exposure):
         """The DN of the electrons a second `rate`."""
