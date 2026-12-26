@@ -145,15 +145,16 @@ a pixel in a thousand, at most, by a DN.
 
 `python examples/sensor_benchmark.py` on an RTX 5080 (WSL 2, PyTorch 2.9.1, Warp 1.19), monochrome with
 every stage of `navcam`: the milliseconds of a step, and with 8 px of blur from the camera's turn and
-the target's movement.
+the target's movement. Other work kept some of the CPU's cores busy: the times under ~5 ms, mostly
+the CPU's, vary by up to twice between runs.
 
 | Image | B = 1 | B = 16 | B = 64 | B = 256 |
 |---|---|---|---|---|
-| 128 x 128 | 1.1 / 1.5 | 1.1 / 1.5 | 1.1 / 1.5 | 1.3 / 2.2 |
-| 256 x 256 | 1.0 / 1.4 | 1.0 / 1.4 | 1.4 / 2.3 | 6.6 / 10.0 |
-| 640 x 480 | 1.0 / 1.4 | 2.1 / 3.0 | 9.3 / 13.1 | 37 / 52 |
+| 128 x 128 | 1.9 / 2.7 | 1.9 / 2.4 | 1.6 / 1.9 | 1.6 / 2.4 |
+| 256 x 256 | 1.8 / 2.2 | 1.9 / 3.3 | 2.7 / 5.2 | 7.3 / 10.5 |
+| 640 x 480 | 3.1 / 3.8 | 3.2 / 4.0 | 10.0 / 13.7 | 40 / 55 |
 
-Up to ~64 images of 256 x 256 the time is mostly the CPU's, to launch the step (1.0 - 1.8 ms, whatever
+Up to ~64 images of 256 x 256 the time is mostly the CPU's, to launch the step (1.5 - 5 ms, whatever
 the batch); it does not wait for the GPU. That is with Warp (`pip install orbital-worlds[fast]`);
 PyTorch alone gives the same images several times slower. `--stages` tells what each one adds.
 
