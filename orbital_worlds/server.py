@@ -67,6 +67,18 @@ Requests ("op"):
     the Earth's true wait, which the "earth" stage, waiting for all the GPU's work, a patch
     assembled meanwhile included, does not isolate).
 
+  - "sensor": this camera is a real one's: instead of the picture (the look and its exposure,
+    whose options say nothing then) the answer is what its sensor reads (`orbital_worlds.sensor`,
+    docs/sensor.md), and the other cameras are not touched. A profile's name ("navcam",
+    "navcam-rgb", "ideal") or {"profile": name, "changes": {field: value}, "seed": 0,
+    "omega_cam": the camera's turn (3,) in rad/s, its optical axes x right, y down, z ahead,
+    "exposure_s": this frame's, "sun_light": the share of the Sun that the scene's own objects
+    let through (1), "target_mask": true, the engine's opaque pixels as the exposure's target}.
+    A sequence keeps its sensor (its exposure, its noise's count); a frame with "dt" 0 starts
+    an episode, and so does a change of profile, seed, size or K. "png" is of 16 bits, "raw"
+    the DN ("format" "dn16", or "dn32f" from a profile without `quantise`; "shape" (H, W, 1 or
+    3)); the answer's "sensor" has the exposure, the black level and the saturation.
+
 - "earth" (protocol 2): the Earth for a camera (camera, utc, scale, supersample as "compose";
   "id": a name for it) rendered now and kept for the "compose" naming it: sent as soon as a
   step's state is known, it renders while the engine renders its frame. Answer: {"id"}. At
@@ -105,6 +117,7 @@ import sys
 import threading
 import time
 import traceback
+import zlib
 from collections import OrderedDict, deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import wait as wait_futures
@@ -188,14 +201,24 @@ def serve(globe, patch=None, tiles=None, vram=None, backend="auto", quality="exa
     Session(renderer).run(requests, reply_to)
 
 
-def write_png(path, rgb):
-    """An 8-bit RGB image (H, W, 3) as a PNG at `path`, written under a temporary name and
-    renamed: a reader never sees it half written."""
+MAX_SENSORS = 32  # sequences whose sensor is kept (its exposure and its noise's count)
+
+
+def _png(image):
     import cv2
 
-    ok, png = cv2.imencode(".png", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+    if image.shape[2] == 3:
+        image = cv2.cvtColor(image, cv2.COLOR_RGB2BGR)
+    ok, png = cv2.imencode(".png", image)
     if not ok:
-        raise RuntimeError(f"PNG encoding failed: {path}")
+        raise RuntimeError("PNG encoding failed")
+    return png
+
+
+def write_png(path, rgb):
+    """An RGB image (H, W, 3) of 8 or 16 bits, or a grey one (H, W, 1), as a PNG at `path`,
+    written under a temporary name and renamed: a reader never sees it half written."""
+    png = _png(rgb)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_name(path.name + ".part")
@@ -394,6 +417,7 @@ class Session:
         self.k_default = np.array(renderer.camera_model.k, np.float64)
         self.device = torch.device(getattr(renderer, "device", "cpu"))
         self.whites = {}
+        self.sensors = OrderedDict()  # sequence -> [what it was made of, its Sensor]
         self.earths, self.keep_earths = OrderedDict(), keep_earths  # id -> (key, tensor)
         self.files = Files()
         self.env_files = Files(workers=1, backlog=4)  # never blocked behind PNG backlog
@@ -883,6 +907,15 @@ class Session:
         else:
             self.hidden.pop(key, None)
             self.hidden_host.pop(key, None)
+        if req.get("sensor") is not None:
+            answer, image = self._sense(req, composed, camera, alpha)
+            answer["earth_reused"] = reused
+            stages("sensor")
+            payload = self._sent(req, answer, image)
+            stages("encode")
+            if stages.on:
+                answer["profile"] = {"read": self.read_ms, **stages.times, **stages.extra}
+            return answer, payload
         dt, (meter, lags) = float(req.get("dt", 0.0)), self._exposure(req)
         follow = key in self.whites and dt > 0 and max(lags) > 0
         previous = self.metering.pop(key, None) if follow and self.meter_previous else None
@@ -941,6 +974,84 @@ class Session:
         if stages.on:
             answer["profile"] = {"read": self.read_ms, **stages.times, **stages.extra}
         return answer, payload
+
+    def _sense(self, req, composed, camera, alpha):
+        """What the sensor of the request's camera reads of the composition: (the answer, the DN
+        (H, W, C) on the host)."""
+        import torch
+
+        from .sensor import Sensor, batch_of, profile_of, sun_seen
+
+        spec = req["sensor"]
+        spec = {"profile": spec} if isinstance(spec, str) else dict(spec)
+        known = {"profile", "changes", "seed", "omega_cam", "exposure_s", "sun_light",
+                 "target_mask"}  # fmt: skip
+        if set(spec) - known:
+            raise ValueError(f"sensor: unknown {sorted(set(spec) - known)}")
+        name = req.get("sequence", "")
+        made = json.dumps([spec.get("profile", "navcam"), spec.get("changes"), spec.get("seed", 0),
+                           np.asarray(camera.K).tolist(), camera.width, camera.height],
+                          sort_keys=True)  # fmt: skip
+        kept = self.sensors.pop(name, None)
+        if kept is None or kept[0] != made:
+            # (each camera its own noise, whatever the seed)
+            sensor = Sensor(profile_of(spec.get("profile", "navcam"), **spec.get("changes") or {}),
+                            1, camera.K, device=composed.device, k_rgb=self.k_default,
+                            seed=int(spec.get("seed", 0)),
+                            first_env=zlib.crc32(name.encode("utf-8")) & 0x3FFFFFFF)  # fmt: skip
+            kept = [made, sensor]
+        elif float(req.get("dt", 0.0)) <= 0:
+            kept[1].reset()
+        self.sensors[name] = kept
+        while len(self.sensors) > MAX_SENSORS:
+            self.sensors.popitem(last=False)
+        sensor, given = kept[1], {}
+        if spec.get("omega_cam") is not None:
+            given["omega_cam"] = torch.tensor([spec["omega_cam"]], dtype=torch.float32)
+        if spec.get("exposure_s") is not None:
+            given["exposure_s"] = float(spec["exposure_s"])
+        if spec.get("target_mask"):
+            given["target_mask"] = (alpha >= 0.5)[None]
+        sun, light = sun_seen(self.renderer, camera, req["utc"])
+        light = light * float(spec.get("sun_light", 1.0))
+        given["sun_dir"], given["sun_light"] = (torch.tensor(np.float32(v[None]))
+                                                for v in (sun, light))  # fmt: skip
+        frame = sensor.capture(batch_of(composed), **given)
+        image = frame.image[0].permute(1, 2, 0)
+        if sensor.profile.quantise and sensor.profile.bits <= 16:
+            image = image.to(torch.int32).cpu().numpy().astype(np.uint16)
+        else:
+            image = image.contiguous().cpu().numpy()
+        limit = frame.saturation_dn
+        about = {"exposure_s": float(frame.exposure_s), "black_level_dn": frame.black_level_dn,
+                 "saturation_dn": limit if math.isfinite(limit) else None,
+                 "saturated_share": float(frame.saturated_share), "e_per_dn": frame.e_per_dn,
+                 "episode": int(sensor.episode), "step": int(sensor.step) - 1}  # fmt: skip
+        if frame.level is not None:
+            about.update(level=float(frame.level), lit_share=float(frame.lit_share))
+        return {"out": req.get("out"), "sensor": about}, image
+
+    def _sent(self, req, answer, image):
+        """The sensor's image as the request asks for it (see "reply"): the answer's bytes."""
+        mode = req.get("reply", "png")
+        out = Path(local_path(req["out"])) if req.get("out") else None
+        if mode not in ("png", "raw", "none"):
+            raise ValueError(f"unknown reply {mode!r} (png, raw or none)")
+        if image.dtype != np.uint16 and (mode == "png" or out is not None):
+            raise ValueError("a sensor without `quantise` gives no PNG: ask for reply \"raw\"")
+        if mode == "png":
+            png = _png(image)
+            if out is not None:
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_bytes(png.tobytes())
+            return png
+        if out is not None:
+            self.files.submit(write_png, out, image)
+        if mode == "none":
+            return None
+        answer.update(format="dn16" if image.dtype == np.uint16 else "dn32f",
+                      shape=list(image.shape))  # fmt: skip
+        return np.ascontiguousarray(image)
 
     def _hidden(self, opaque, origin, size):
         """The frame's pixels (`size`, bool) at least `hide_margin` pixels inside the opaque

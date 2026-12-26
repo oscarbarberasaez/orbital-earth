@@ -100,6 +100,24 @@ for utc, cameras in steps:
     of the scene's time between frames each frame is a cut: keep `reuse="none"` there; the patch is
     still shared.
 
+## Pictures and sensors in one scene
+
+Each camera says what it is for. One that stands for a real camera takes `sensor`, and gets what
+that camera would read (motion blur, noise, saturation, its own automatic exposure); the exterior
+view, without it, stays the picture it was, to the bit:
+
+```python
+sensors = {"wrist0": "navcam", "wrist1": "navcam",
+           "approach": {"profile": "navcam-rgb", "changes": {"f_number": 2.8}, "seed": 7}}
+for v in views:                                             # "exterior" is not in it
+    sent[v.name] = server.compose_async(..., sequence=v.name, sensor=sensors.get(v.name))
+answer = sent["wrist0"].result()
+answer["dn"], answer["sensor"]["exposure_s"]                # instead of "rgb" and "white"
+```
+
+`examples/several_cameras.py --wrist-sensor navcam` is that scene. The Earth is drawn and shared as
+before. The profiles, the camera's turn and the rest of the options: [sensor.md](sensor.md).
+
 ## With each engine
 
 - **Blender.** `bpy.ops.render.render` holds Blender's Python, not the server's: ask for the

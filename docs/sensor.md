@@ -6,17 +6,16 @@ the step. It is for training policies and testing vision in the loop. For pictur
 there is the [camera look](model.md#camera-look).
 
 ```python
-import numpy as np
+import torch
 from orbital_worlds import Camera, EarthRenderer, Sensor
-from orbital_worlds.sensor import batch_of, navcam
+from orbital_worlds.sensor import batch_of, navcam, sun_seen
 
 sensor = Sensor(navcam(), num_envs=1, K=camera.K, device="cuda", seed=7,
                 k_rgb=renderer.camera_model.k)
 radiance = batch_of(renderer.render(camera, when, as_tensor=True))    # (1, 3, H, W)
-to_camera = camera.rotation.T                          # from the world to the optical axes
+sun, light = (torch.tensor(v, dtype=torch.float32) for v in sun_seen(renderer, camera, when))
 frame = sensor.capture(radiance, omega_cam=omega,                     # (1, 3) rad/s
-                       sun_dir=(to_camera @ sun)[None],               # (1, 3)
-                       sun_light=renderer.sunlight(camera.position, when)[None])
+                       sun_dir=sun[None], sun_light=light[None])      # (1, 3) each
 
 signal = frame.image - frame.black_level_dn            # (1, 1, H, W) DN, linear in the light
 usable = ~frame.saturated                              # frame.image < frame.saturation_dn
@@ -26,7 +25,28 @@ sensor.reset(done)                                     # a mask (B,) or indices:
 
 It takes any linear radiance in the renderer's units, on the GPU, as (B, 3, H, W): an engine's
 images composed over the Earth too ([Composing](assets.md)). Vectors are in the optical axes: x
-right, y down, z ahead.
+right, y down, z ahead: a world vector v is `camera.rotation.T @ v`.
+
+`sun_seen(renderer, camera, when)` gives `sun_dir` and `sun_light` together, over the Moon and Mars
+too.
+
+## Only in the cameras that need it
+
+A sensor belongs to a camera. In Python only the images passed to a `Sensor` are changed: make one
+for each camera (or for each group of cameras alike) that stands for a real one, and take the others
+through `to_srgb`. With the server each `compose` says it with `sensor`, `None` by default:
+
+```python
+wrist = server.compose(..., sequence="wrist", dt=dt, reply="raw",
+                       sensor={"profile": "navcam", "omega_cam": [0.0, 0.01, 0.0]})
+wrist["dn"], wrist["sensor"]                    # (H, W, 1) uint16; exposure_s, black_level_dn...
+exterior = server.compose(..., sequence="exterior", dt=dt, reply="raw")["rgb"]    # as always
+```
+
+Each camera has its own profile, exposure and noise; `dt` 0 starts a new episode
+([Several cameras](several-cameras.md#pictures-and-sensors-in-one-scene)). Through the server the
+blur has the camera's turn, not the things' own movement, and the image comes back to the host: for
+hundreds of environments use `Sensor` in the training's process.
 
 ## Profiles
 
@@ -67,9 +87,13 @@ waiting for it: there each environment that moves less than 0.05 px comes out un
 ## The automatic exposure
 
 After each frame it sets the next one's exposure, for each environment on its own: of the pixels
-with a signal (black space has none), the 90th percentile is taken to half the full scale, by part
-of the error in stops, within limits and with hysteresis (`AutoExposure`). `exposure_s=` in a
-`capture` overrides it.
+with a signal, the 90th percentile is taken to half the full scale, by part of the error in stops,
+within limits and with hysteresis (`AutoExposure`). `exposure_s=` in a `capture` overrides it.
+
+Signal is what stands at least twice over the background (the image's darkest quarter): neither
+black space nor the Sun's veil over it counts. It favours the bright: a scene that fills the image,
+with a few clouds over twice as bright, is exposed for the clouds. After burning, the exposure does
+not go back there until the scene's brightness has changed by a stop.
 
 A bright limb still takes the exposure from a small dim target: with the target's pixels
 (`target_mask`), `target_weight` is its share of the metering whatever its size, 1 being the target
@@ -104,7 +128,9 @@ PyTorch alone gives the same images several times slower. `--stages` tells what 
 
 - The blur is made from one image: what a moving thing uncovers is filled with what is beside it,
   and the camera's translation enters only through the flow. Smears of more pixels than
-  `blur_samples` show steps, and a thing smeared further than `blur_reach_px` out of its edge is cut.
+  `blur_samples` show steps, and what a thing smears further than `blur_reach_px` out of its edge may
+  be cut.
+- A NaN in the radiance is taken as black, not marked; an infinity as brighter than the Sun's disc.
 - Light saturated in the input (a disc of the Sun drawn with less than its radiance) stays so: the
   veil of a Sun inside the image is `pst`'s at its smallest angle, not a drawn flare.
 - The veil is uniform: no ghosts nor gradients. No vignetting or distortion, rolling shutter, colour

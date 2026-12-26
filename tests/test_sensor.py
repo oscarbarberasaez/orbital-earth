@@ -426,6 +426,90 @@ def test_the_exposure_stays_within_its_limits_and_the_fixed_one_does_not_move():
     assert f[0].level is None
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_the_suns_veil_over_black_space_does_not_burn_the_target(backend):
+    for albedo in (0.3, 0.05):
+        angles = np.radians([5.0, 10.0, 15.0, 20.0, 30.0, 60.0])
+        sun = torch.tensor(np.stack([np.sin(angles), 0 * angles, np.cos(angles)], 1)).float()
+        x, _ = scene(albedo, b=6)
+        frame = run(cpu(navcam(), 6, backend=backend), x, 30, sun_dir=sun)[-1]
+        target = (frame.image[:, 0, 33:47, 33:47].mean((1, 2)) - 64) / (4095 - 64)
+        assert torch.allclose(target, torch.tensor(0.5), rtol=0.25), (albedo, target)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("blooming", ["isotropic", "column"])
+def test_the_exposure_does_not_swing_with_the_blooming(blooming, backend):
+    # bright squares over a dim ground, their share of it through that of `burnt`
+    cases = [(side, rows, ground, bright) for side in (4, 8, 16, 24, 32) for rows in (0, 40, 80)
+             for ground in (0.01, 0.1) for bright in (0.3, 1.0, 20.0)]  # fmt: skip
+    k = torch.tensor(K_RGB, dtype=torch.float32)[:, None, None]
+    x = panel(0.0, len(cases), 96, 96)
+    for i, (side, rows, ground, bright) in enumerate(cases):
+        x[i, :, 96 - rows :] = k * ground
+        x[i, :, 30 : 30 + side, 30 : 30 + side] = k * bright
+    s = cpu(navcam(blooming=blooming), len(cases), backend=backend)
+    run(s, x, 40)
+    t = torch.stack([f.exposure_s for f in run(s, x, 30)])
+    swing = torch.log2(t.amax(0) / t.amin(0))
+    assert float(swing.max()) < 0.5, [c for c, v in zip(cases, swing, strict=True) if v >= 0.5]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_nan_or_an_infinity_in_the_image_breaks_nothing(backend):
+    s = cpu(navcam(), 3, backend=backend)
+    x = panel(0.2, 3, 64, 64)
+    x[0, :, 20, 20], x[1, :, 20, 20], x[2] = math.nan, math.inf, math.inf
+    clean = cpu(navcam(), 3, backend=backend).capture(panel(0.2, 3, 64, 64))
+    f = s.capture(x)
+    assert bool(torch.isfinite(f.image).all())
+    assert bool(f.saturated[2].all()) and bool(f.saturated[1, 0, 20, 20])
+    assert not bool(f.saturated[0].any())
+    assert torch.equal(f.image[0, 0, 40:], clean.image[0, 0, 40:])
+    assert bool(torch.isfinite(torch.stack([g.exposure_s for g in run(s, x, 5)])).all())
+
+
+def test_the_adcs_last_code_is_not_a_measure_without_the_full_well_either():
+    f = cpu(navcam(saturate=False)).capture(panel(1000.0))
+    assert f.saturation_dn == 4095 and bool(f.saturated.all())
+    assert cpu(ideal()).capture(panel(1000.0)).saturation_dn == math.inf
+
+
+def test_the_flow_is_finite_over_an_empty_background():
+    h, w = 24, 32
+    depth = torch.full((1, h, w), math.inf)
+    depth[:, 8:16, 8:16] = 5.0
+    mask = (depth < 10).float()
+    v = {"omega": torch.tensor([[0.1, 0.2, 0.3]]), "centre": torch.tensor([[0.0, 0.0, 5.0]])}
+    K = intrinsics(50.0, h, w)
+    flow = rigid_flow(depth, K, mask=mask, **v)
+    near = rigid_flow(torch.full((1, h, w), 5.0), K, mask=mask, **v)
+    assert torch.equal(flow, near) and float(flow.abs().max()) > 0
+    # without the mask, what is infinitely far only turns: at the axis by f omega
+    far = rigid_flow(torch.full((1, h, w), math.inf), K, **v)
+    assert far[0, :, 12, 16].tolist() == pytest.approx([50 * 0.2, -50 * 0.1], abs=0.6)
+
+
+def test_a_long_smear_does_not_depend_on_where_the_thing_is():
+    rows = []
+    for at in (96, 100, 104, 111):
+        x, flow = panel(0.0, h=8, w=256), torch.zeros(1, 2, 8, 256)
+        x[..., at : at + 40], flow[:, 0, :, at : at + 40] = 1.0, 600.0
+        s = cpu(noiseless(motion_blur=True, blur_samples=60))
+        rows.append(s.capture(x, exposure_s=0.1, flow_px_s=flow).image[0, 0, 4, at - 40 : at + 80])
+    for row in rows[1:]:
+        assert torch.allclose(row, rows[0], atol=0.02 * float(rows[0].max()))
+
+
+def test_seeds_do_not_repeat_and_ambiguous_calls_are_refused():
+    keys = {int(cpu(navcam(), seed=n)._env_key[0]) for n in (-2, -1, 0, 1, 2**32, 2**32 + 1)}
+    assert len(keys) == 6
+    with pytest.raises(ValueError, match="bool mask"):
+        cpu(navcam(), 2).reset(torch.tensor([0, 1], dtype=torch.uint8))
+    with pytest.raises(ValueError, match="earth_light"):
+        cpu(navcam()).capture(panel(0.1), earth_dir=torch.ones(1, 3))
+
+
 # --- batches and determinism ------------------------------------------------------------------
 
 
@@ -532,6 +616,8 @@ def test_a_step_on_the_gpu_never_waits_for_it_and_draws_what_the_cpu_draws(backe
     before = torch.cuda.get_sync_debug_mode()
     torch.cuda.set_sync_debug_mode("error")
     try:
+        rigid_flow(torch.ones(3, 8, 8, device="cuda"), s.K, omega=torch.ones(3, 3, device="cuda"))
+        rigid_flow(torch.ones(3, 8, 8, device="cuda"), intrinsics(9.0, 8, 8))
         frames = go()
         s.reset(torch.ones(3, dtype=torch.bool))
     finally:
