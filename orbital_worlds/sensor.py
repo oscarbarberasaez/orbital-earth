@@ -193,11 +193,12 @@ class SensorProfile:
         """From this DN on a pixel is saturated: a full well reads no less, with 5 sigma of read
         noise to spare. Without the full well (`saturate`) it is the ADC's last code, and infinity
         without the ADC's limits (`quantise`) either."""
+        last = 2**self.bits - 1 if self.quantise else math.inf
         if not self.saturate:
-            return float(2**self.bits - 1) if self.quantise else math.inf
+            return float(last)
         read = self.read_e if self.read_noise else 0.0
         full = self.black_level_dn + (self.full_well_e - 5 * read) / self.gain_e_dn
-        return float(math.floor(min(2**self.bits - 1, full)))
+        return float(min(last, math.floor(full)))
 
 
 def ideal(**changes):

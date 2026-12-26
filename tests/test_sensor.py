@@ -592,6 +592,21 @@ def test_the_adcs_last_code_is_not_a_measure_without_the_full_well_either():
     assert cpu(ideal()).capture(panel(1000.0)).saturation_dn == math.inf
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_without_the_adc_only_the_full_well_saturates(backend):
+    # a full well that reads 64 + 12000 DN, far over the 4095 of the ADC that is not there
+    p = navcam(quantise=False, e_per_dn=1.0, read_noise=False, auto_exposure=None)
+    assert p.saturation_dn == 12064
+    x = panel(0.1, 2)
+    x[1] *= 1000
+    f = cpu(p.with_(exposure_s=8000 / (0.1 * SUN_E_S)), 2, backend=backend).capture(x)
+    assert float(f.image[0].min()) > 4095 and not bool(f.saturated[0].any())
+    assert bool(f.saturated[1].all())
+    # and the automatic exposure takes it there: half the full well, not half the ADC's range
+    s = cpu(p.with_(auto_exposure=AutoExposure()), 2, backend=backend)
+    assert float(run(s, panel(0.1, 2), 25)[-1].image.mean()) == pytest.approx(6064, rel=0.25)
+
+
 def test_the_flow_is_finite_over_an_empty_background():
     h, w = 24, 32
     depth = torch.full((1, h, w), math.inf)
