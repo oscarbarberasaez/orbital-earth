@@ -1,0 +1,116 @@
+# A camera's optics and sensor
+
+`orbital_worlds.sensor` turns the linear radiance a renderer gives into the digital numbers (DN) a
+camera's sensor would read, for hundreds of environments at once and without a wait for the GPU in
+the step. It is for training policies and testing vision in the loop. For pictures to look at,
+there is the [camera look](model.md#camera-look).
+
+```python
+import numpy as np
+from orbital_worlds import Camera, EarthRenderer, Sensor
+from orbital_worlds.sensor import batch_of, navcam
+
+sensor = Sensor(navcam(), num_envs=1, K=camera.K, device="cuda", seed=7,
+                k_rgb=renderer.camera_model.k)
+radiance = batch_of(renderer.render(camera, when, as_tensor=True))    # (1, 3, H, W)
+to_camera = camera.rotation.T                          # from the world to the optical axes
+frame = sensor.capture(radiance, omega_cam=omega,                     # (1, 3) rad/s
+                       sun_dir=(to_camera @ sun)[None],               # (1, 3)
+                       sun_light=renderer.sunlight(camera.position, when)[None])
+
+signal = frame.image - frame.black_level_dn            # (1, 1, H, W) DN, linear in the light
+usable = ~frame.saturated                              # frame.image < frame.saturation_dn
+frame.exposure_s                                       # (1,): what this frame was exposed
+sensor.reset(done)                                     # a mask (B,) or indices: a new episode
+```
+
+It takes any linear radiance in the renderer's units, on the GPU, as (B, 3, H, W): an engine's
+images composed over the Earth too ([Composing](assets.md)). Vectors are in the optical axes: x
+right, y down, z ahead.
+
+## Profiles
+
+`navcam()` (monochrome), `navcam(mono=False)` (three values a pixel; there is no colour mosaic) and
+`ideal()` (none of the effects) are `SensorProfile`s; another sensor is one with other numbers, and
+an ablation one with a stage off:
+
+```python
+navcam(f_number=2.8, qe=(0.3, 0.55, 0.45), full_well_e=30000, read_e=4.0)
+navcam(motion_blur=False, blooming="none")
+navcam(auto_exposure=None, exposure_s=1e-3)            # a fixed exposure
+```
+
+**`navcam`'s figures are round values of the usual order, not a product's**, the stray light's most
+of all: put in those of the data sheet and of the camera's calibration before drawing conclusions
+about a real one.
+
+## The stages
+
+| Stage | Model | Switch |
+|---|---|---|
+| Photoelectrons | The Sun's photon irradiance in three bands (400-500, 500-580, 580-700 nm; a 5772 K blackbody), the panel's radiance through an f/N lens (π T L / 4N²), the pixel's area and quantum efficiency | - |
+| Motion blur | The mean over the exposure, centred on the image's instant: the camera's turn by a homography at each of `blur_samples` instants, things that move by the flow (`rigid_flow`) | `motion_blur` |
+| Lens | A Gaussian of its own blur and of the diffraction (σ = √2/π λN, the Airy pattern's light and peak), and a halo if asked | `psf` |
+| Stray light | The Sun's irradiance on the lens times the point source transmittance `pst` at its angle from the axis, uniform over the image; the bright Earth's out of the image likewise (`earth_dir`) | `stray_light` |
+| Dark current, fixed pattern | Electrons in proportion to the exposure; gains (PRNU) and dark currents (DSNU) of each pixel, the same in every frame | `dark`, `fixed_pattern` |
+| Shot noise | Poisson: exact up to a mean of 16 e⁻, above it the normal corrected for the skewness and rounded | `shot_noise` |
+| Saturation | The full well; the charge over it lost, along the column (a CCD) or to the pixels around | `saturate`, `blooming` |
+| Reading | Gaussian read noise, the gain, the black level and the ADC's rounding and limits | `read_noise`, `quantise` |
+
+`frame.saturation_dn` is a little under the ADC's last code, by five sigma of the read noise: a full
+well does not read less.
+
+Without motion the blur costs nothing: when `omega_cam` and `flow_px_s` are left out, or are on the
+host and too small to show in the longest exposure. On the GPU their size is not known without
+waiting for it: there each environment that moves less than 0.05 px comes out untouched.
+
+## The automatic exposure
+
+After each frame it sets the next one's exposure, for each environment on its own: of the pixels
+with a signal (black space has none), the 90th percentile is taken to half the full scale, by part
+of the error in stops, within limits and with hysteresis (`AutoExposure`). `exposure_s=` in a
+`capture` overrides it.
+
+A bright limb still takes the exposure from a small dim target: with the target's pixels
+(`target_mask`), `target_weight` is its share of the metering whatever its size, 1 being the target
+alone. **The mask must be one the real system would have** (its own estimate of the target, not the
+simulator's truth) for what is learnt with it to carry over.
+
+## Random numbers
+
+They are hashes of the seed, the environment's number, the episode, the step and the pixel. The same
+seed gives the same images; an environment has the same noise alone or in any batch
+(`first_env` when they are shared out among several sensors), and `reset(envs, episode=n)` draws an
+episode again. The convolutions may differ in their last bit with the size of the batch, which moves
+a pixel in a thousand, at most, by a DN.
+
+## Cost
+
+`python examples/sensor_benchmark.py` on an RTX 5080 (WSL 2, PyTorch 2.9.1, Warp 1.19), monochrome with
+every stage of `navcam`: the milliseconds of a step, and with 8 px of blur from the camera's turn and
+the target's movement.
+
+| Image | B = 1 | B = 16 | B = 64 | B = 256 |
+|---|---|---|---|---|
+| 128 x 128 | 1.1 / 1.5 | 1.1 / 1.6 | 1.1 / 1.9 | 1.3 / 2.3 |
+| 256 x 256 | 1.2 / 1.5 | 1.5 / 1.7 | 1.3 / 2.0 | 5.7 / 8.5 |
+| 640 x 480 | 1.0 / 1.8 | 1.9 / 2.7 | 8.0 / 11.3 | 32 / 45 |
+
+Up to ~64 images of 256 x 256 the time is mostly the CPU's, to launch the step (1.0 - 1.6 ms, whatever
+the batch); it does not wait for the GPU. That is with Warp (`pip install orbital-worlds[fast]`);
+PyTorch alone gives the same images several times slower. `--stages` tells what each one adds.
+
+## What it does not do
+
+- The blur is made from one image: what a moving thing uncovers is filled with what is beside it,
+  and the camera's translation enters only through the flow. Smears of more pixels than
+  `blur_samples` show steps, and a thing smeared further than `blur_reach_px` out of its edge is cut.
+- Light saturated in the input (a disc of the Sun drawn with less than its radiance) stays so: the
+  veil of a Sun inside the image is `pst`'s at its smallest angle, not a drawn flare.
+- The veil is uniform: no ghosts nor gradients. No vignetting or distortion, rolling shutter, colour
+  mosaic, cosmic rays, hot pixels or non-linear response near the full well.
+- The three bands stand for the spectrum: a sensor sensitive past 700 nm is not covered.
+
+`tests/test_sensor.py` checks the electrons against the chain by hand, the linearity, the light kept by
+the lens, the turn and the blooming, the noise's distributions, the exposure through eclipses and
+limbs, and that a step on the GPU does not wait.

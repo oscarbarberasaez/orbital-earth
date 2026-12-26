@@ -27,6 +27,12 @@ All notable changes to orbital-worlds. The format follows
     each other too. Four cameras of 1920 x 1080 that look the same way take 8.1 ms a step with
     `production`'s settings, one 7.9; turned 1 - 3° to each other, 17.9 (32.6 without it).
   - One camera draws the same images as before, to the bit.
+- **A camera's optics and sensor** on the GPU, for hundreds of environments in a step
+  (`orbital_worlds.sensor`, [docs/sensor.md](docs/sensor.md)): from the linear radiance to a sensor's
+  digital numbers, with motion blur, the lens' blur and stray light, shot, dark and read noise,
+  saturation and blooming, the ADC and an automatic exposure for each environment. Every stage has its
+  switch, and the noise depends on the seed, the environment, the episode and the step alone. 64
+  images of 256 x 256 take 1.4 - 2.0 ms on an RTX 5080.
 - `EarthLightLoop(delay=)` and MuJoCo's `--environment-delay STEPS`: the steps from a map's
   request to its use, the same on every machine.
 
