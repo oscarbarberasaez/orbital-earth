@@ -480,6 +480,40 @@ def test_the_concentration_grid_reads_each_hemisphere_where_it_is(tmp_path):
     assert grid[(lat < 78) & (lat > 40)].max() < 0.01  # beyond ~1300 km: none
     assert np.allclose(grid[(lat < -75) & (lat > -85)], 0.4, atol=0.02)  # within 2000 km
     assert grid[np.abs(lat) < 25].max() == 0.0  # no hemisphere there
+    grown = concentration_grid([tmp_path / "n.nc"], 90.0, -180.0, 180, 360, deg, grow_km=500.0)
+    assert np.allclose(grown[lat > 78], 0.8, atol=0.02)  # 500 km further
+    assert grown[(lat < 74) & (lat > 40)].max() < 0.01
+
+
+def test_sea_ice_modis_sees_far_from_the_microwaves_ice_is_cloud(tmp_path):
+    # a grey cloud over the sea at 80 N that MODIS takes for ice: without ice in the microwaves'
+    # analysis within 100 km it stays cloud, with it it is ice; and it is ice without analysis
+    from PIL import Image
+
+    from orbital_worlds.data.gibs import SEA_ICE_LEVEL
+    from orbital_worlds.data.patch import build_patch
+
+    square = (slice(100, 400), slice(50, 300))
+    day, bm, kw, *_ = _lake_and_reef_tile(tmp_path, -500, True, None, [(*square, 0.4)])
+    box = [79.0, 80.5, 9.5, 11.0]
+    span = 288.0 / 2**SEA_ICE_LEVEL
+    folder = tmp_path / "ice"
+    folder.mkdir()
+    for c in (int(189.0 / span), int(191.2 / span)):
+        Image.fromarray(np.full((512, 512, 4), 255, np.uint8)).save(
+            folder / f"{int(10.0 / span)}_{c}.png")  # fmt: skip
+    n = 161
+    _osisaf_file(tmp_path / "none.nc", "nh", np.zeros((n, n)))
+    _osisaf_file(tmp_path / "all.nc", "nh", np.full((n, n), 0.9))
+    inside = (slice(140, 340), slice(80, 260))
+    for conc, cloud in (("none.nc", True), ("all.nc", False), (None, False)):
+        out = tmp_path / f"out-{conc}"
+        build_patch(day, box, out, bm, sea_ice_tiles=folder,
+                    sea_ice_conc=[tmp_path / conc] if conc else None, **kw)  # fmt: skip
+        own, _, fractions = _read(out)
+        # (0.4 over the most a hazy ocean gets as background, 0.15)
+        assert (own[inside].min() > 0.28) if cloud else (own[inside].max() == 0.0)
+        assert np.allclose(fractions[inside][..., 1], 0.0 if cloud else 1.0)
 
 
 def test_the_passes_are_those_of_the_local_day():
@@ -810,13 +844,38 @@ def test_a_reef_brighter_than_the_sea_is_not_a_cloud_but_a_cloud_over_it_stays()
     # a cumulus of ~1.5 km over the rim and the water beside it
     cloud = np.hypot(yy - 64, xx - 104) < 1.6
     own[cloud] = 0.4
-    out = shallow_bottom_clouds(own, water, reef, deg, km=8.0, margin_km=1.0, percentile=75.0)
+    clear = np.where(np.abs(radius - 40) < 2.5, 0.06, 0.0)  # the month's clear days
+    rule = {"km": 8.0, "margin_km": 1.0, "percentile": 75.0, "clear": clear}
+    out = shallow_bottom_clouds(own, water, reef, deg, **rule)
     near = np.abs(radius - 40) < 2.5
     assert out[near & ~cloud].max() < 1e-6  # the rim and its bleed alone: no cloud
     assert out[cloud].min() > 0.35  # the cloud over it keeps its excess (0.4 - 0.06)
     assert np.array_equal(out[~near], own[~near])  # the deep sea untouched
-    assert np.array_equal(shallow_bottom_clouds(own, water, np.zeros_like(reef), deg, 8.0, 1.0,
-                                                75.0), own)  # fmt: skip
+    assert np.array_equal(shallow_bottom_clouds(own, water, np.zeros_like(reef), deg, **rule), own)
+
+
+def test_a_deck_over_a_whole_shallow_sea_is_not_its_floor():
+    # a deck over a shallow bank and the deep sea beside it: the day's 90th percentile over the
+    # bank is the deck itself, and taking it off cut the clouds along every coast (off the
+    # Netherlands on 2026-09-22 the own reflectance went from 0.36 to 0.01 at the 30 m line)
+    from orbital_worlds.data.patch import shallow_bottom_clouds
+
+    h = w = 128
+    water = np.ones((h, w), bool)
+    bank = np.zeros((h, w), bool)
+    bank[:, :64] = True
+    own = np.full((h, w, 3), 0.4, np.float32)
+    rule = {"deg": 0.0044, "km": 8.0, "margin_km": 1.0, "percentile": 90.0}
+    # the clear days see a dark floor: the deck stays whole
+    out = shallow_bottom_clouds(own, water, bank, clear=np.zeros((h, w)), **rule)
+    assert np.array_equal(out, own)
+    # they see a bright one (0.05): the deck keeps its excess over it
+    out = shallow_bottom_clouds(own, water, bank, clear=np.where(bank, 0.05, 0.0), **rule)
+    assert np.allclose(out[:, :64], (0.4 - 0.05) / 0.95, atol=1e-3)
+    assert np.array_equal(out[:, 66:], own[:, 66:])  # the deep sea, off the margin of 1 km
+    # no clear days: a number bounds the floor (`shallow_level_max`)
+    out = shallow_bottom_clouds(own, water, bank, clear=0.1, **rule)
+    assert out.min() > 0.33
 
 
 def test_download_lists_every_layer_with_its_box(monkeypatch, tmp_path):
@@ -1110,8 +1169,7 @@ def test_a_coloured_excess_over_a_shallow_sea_floor_is_its_bottom_not_cloud(tmp_
         tmp_path, -10, True, None, [(rows_reef, slice(None), reef),
                                     (rows_cloud, slice(0, 300), 0.4)])
     box = [79.0, 80.5, 9.5, 11.0]
-    # this rule alone: the floor's 90th percentile (`shallow_depth_m`, tested on its own
-    # above) takes a grey cloud that fills a whole block of shallows for the floor too
+    # this rule alone: the floor's 90th percentile (`shallow_depth_m`) is tested above
     meta = build_patch(day, box, tmp_path / "out", bm, shallow_depth_m=0, **kw)
     own, surface, _ = _read(tmp_path / "out")
     shallow_cols, deep_cols = slice(20, 300), slice(380, 450)

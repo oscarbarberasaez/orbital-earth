@@ -114,6 +114,13 @@ All notable changes to orbital-worlds. The format follows
 
 ### Fixed
 
+- **Clouds cut along the coasts and over shallow seas.** The builders took the brightest tenth of each
+  8 km of sea shallower than 30 m for its floor, and a cloud deck over it went with it: decks ended
+  at the coast in a black ribbon, and off the Netherlands or on the Bahamas most of them was gone.
+  What is taken off is now at most what the month's clear days show there (docs/data.md). Products
+  must be built again to have it.
+- **Squares of sea ice at cloudy coasts far from any ice**, each a hole in the clouds: MODIS's ice
+  now counts only within 100 km of ice in the microwaves' analysis. Products must be built again.
 - **Isaac Sim: the Earth's light on satellites that bring a dome light of their own**, as Blender's
   USD export adds (`env_light`, its world). RTX draws one dome light, the model's took the place of
   the Earth's, and the satellite was lit by the Sun alone, with black shadows. The example leaves

@@ -20,7 +20,7 @@ date of your choice and build products from them:
 | VIIRS NOAA-20 Cloud Top Height and Cloud Optical Thickness (daily, level 6 of the "1km" set; CLDPROP_L2_VIIRS_NOAA20, doi:10.5067/VIIRS/CLDPROP_L2_VIIRS_NOAA20.011) | NASA EOSDIS GIBS | cirrus veil, texture of the cloud decks, glint test | NASA open data, as above |
 | ETOPO 2022 30 arc-second surface elevation (GeoTIFF, ~1.6 GB) | NOAA NCEI | relief shading of the land; inland water | CC0-1.0 (public domain dedication); cite doi:10.25921/fd45-gt74 |
 | Two-line elements of NOAA-21, NOAA-20 and S-NPP | CelesTrak | the seams between the passes of a daily mosaic | CelesTrak Usage Policy (https://celestrak.org/usage-policy.php; data from the US Space Force catalogue) |
-| MODIS Terra Sea Ice extent (GIBS's daily layer of the MOD29 L2 swaths, doi:10.5067/MODIS/MOD29.061; level 4, ~4 km) | NASA EOSDIS GIBS | sea ice seen under a clear sky: surface, not cloud; its reflectance on the day | NASA open data, as above |
+| MODIS Terra Sea Ice extent (GIBS's daily layer of the MOD29 L2 swaths, doi:10.5067/MODIS/MOD29.061; level 4, ~4 km) | NASA EOSDIS GIBS | sea ice seen under a clear sky: surface, not cloud; its reflectance on the day (within 100 km of ice in the OSI SAF analysis, when downloaded) | NASA open data, as above |
 | OSI SAF sea-ice concentration OSI-401-d (daily, 10 km polar stereographic NetCDF, ~17 MB a day) | EUMETSAT OSI SAF (thredds.met.no) | sea ice under the clouds (passive microwaves) | CC BY 4.0; acknowledge "EUMETSAT OSI SAF", doi:10.15770/EUM_SAF_OSI_NRT_2004 (OSI SAF flags this SSMIS product's inputs as unstable and recommends the AMSR2 one, OSI-408-a) |
 | NOAA GFS analyses, 1°, u, v and geopotential height at 925–150 hPa and the wind 10 m above the ground, every 6 h around the date (byte ranges of the GRIB2 files, ~16 MB a day; no DOI: NCEI DSI 6174) | NOAA Open Data Dissemination on AWS (noaa-gfs-bdp-pds) | the wind that moves the clouds to a product's instant (`data.winds`, `data.advect`); the sea's roughness for the sun glint (wind10.npy) | NOAA open data; acknowledge "NOAA Global Forecast System"; decoding needs `eccodes` |
 | NASA GMAO GEOS-FP, 3-hourly means of the aerosol diagnostics (collection `tavg3_2d_aer_Nx`, 0.25° × 0.3125°): the total aerosol optical depth at 550 nm (`TOTEXTTAU`), its Ångström exponent 470–870 nm (`TOTANGSTR`) and the optical depths of sea salt, dust, sulphate, organic, black and brown carbon and nitrate (`SSEXTTAU`, `DUEXTTAU`, `SUEXTTAU`, `OCEXTTAU`, `BCEXTTAU`, `BREXTTAU`, `NIEXTTAU`; those of them the aggregate serves: since 2026-12-19 it no longer serves `BREXTTAU`, and the share is taken without it), the mean nearest the product's instant (eight or nine fields: ~27 MB fetched, 6 MB kept) | NASA NCCS OPeNDAP (`opendap.nccs.nasa.gov/dods/GEOS-5/fp/0.25_deg/assim/tavg3_2d_aer_Nx`, no account; one aggregate, from 2017-12-01 on 2026-12-19) | the air's aerosol of the day: each ray's profile scaled by the optical depth where it goes and its phase mixed by the share of continental species (`data.aerosol`, aerosol.npy) | NASA open data; keep the attribution "NASA GMAO, GEOS-FP" |
@@ -157,14 +157,22 @@ reflectance against its clear background, r = (R − Rb) / (1 − Rb):
 - over water, the background is a local low percentile plus the sun glint; over a sea floor
   shallower than 30 m (ETOPO's bathymetry, with `terrain`; reefs, atolls' rims, banks), grown
   by 1 km, the 90th percentile of the excess over that floor in blocks of 8 km is taken off as
-  well (`shallow_depth_m`, `shallow_block_km`, `shallow_percentile`): a reef is brighter than
+  well (`shallow_depth_m`, `shallow_block_km`, `shallow_percentile`), as far as the month's
+  clear days show that excess too within 1 km (over the day's background; without a composite,
+  or where it is cloudy, up to `shallow_level_max`, 0.1): a reef is brighter than
   the deep sea on every day and drew a white line along each atoll's ring. On the Maldives of
   2026-08-17 (Huvadhu, 0.6° S–1.6° N) the mean own reflectance over the shallow floor went
   from 0.031 (31 % of it above the renderer's cover threshold 0.03, 10 % above 0.08, where the
   cover is whole) to 0.005 (6 % and 1.4 %), against 8 % and 1.8 % on the deep water within
-  2 km; the 75th percentile left 16 % and 4.4 %, still a visible ring in the render. A cloud
-  crossing the reef keeps its excess over that level; one covering more than a tenth of the
-  floor in a block is dimmed;
+  2 km; the 75th percentile left 16 % and 4.4 %, still a visible ring in the render (figures of
+  the rule without the clear days' bound). A cloud crossing the reef keeps its excess over that
+  level. Until 2026-12-26 nothing bounded it: a deck over the whole block was its own floor, and
+  the clouds were cut along the coasts and at the 30 m line. On 2026-09-22, over the shallow
+  water within 2 km of deep water under a deck, the mean own reflectance is now 0.349 off the
+  Netherlands (0.009 before, 0.361 on the deep water beside it), 0.569 in the Marmara and the
+  Aegean (0.010; 0.573) and, on the 23rd, 0.340 in the northern Maldives (0.034; 0.380). Where
+  the deep water beside is clear, 2.4 % of the northern Maldives' shallow texels are above 0.03
+  (1.0 % before, 8.3 % without the rule);
 - over land, it is the clear-sky composite or the Blue Marble mapped onto the day, lifted by
   a smooth grey offset (`land_haze_max`, 0.03; the day's haze); the excess counts as cloud as
   far as it is grey (`land_cloud_test` "excess": its saturation 0.3–0.6), the earlier test of

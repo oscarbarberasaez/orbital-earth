@@ -94,10 +94,12 @@ def projection_error(path):
     return float(np.hypot(x - xs[None, :], y - ys[:, None]).max())
 
 
-def concentration_grid(paths, lat_max, lon_min, height, width, deg, rows_per_block=256):
+def concentration_grid(paths, lat_max, lon_min, height, width, deg, rows_per_block=256,
+                       grow_km=0.0):  # fmt: skip
     """Sea-ice concentration (height, width, float32 in [0, 1]; 0 where no file covers it, on
     land and where the analysis has no value) on a patch grid (rows from `lat_max` down,
-    columns from `lon_min` east, `deg` per pixel), bilinear in each hemisphere's plane."""
+    columns from `lon_min` east, `deg` per pixel), bilinear in each hemisphere's plane.
+    `grow_km`: the highest within that distance instead."""
     import cv2
 
     out = np.zeros((height, width), np.float32)
@@ -106,6 +108,10 @@ def concentration_grid(paths, lat_max, lon_min, height, width, deg, rows_per_blo
     for path in paths:
         conc, grid = read(path)
         plane = np.nan_to_num(conc, nan=0.0).astype(np.float32)
+        r = int(round(grow_km * 1000.0 / abs(grid["dx"])))
+        if r > 0:
+            plane = cv2.dilate(plane, cv2.getStructuringElement(cv2.MORPH_ELLIPSE,
+                                                                (2 * r + 1, 2 * r + 1)))
         north = grid["lat_0"] > 0
         rows = np.nonzero(lat_all > 30.0 if north else lat_all < -30.0)[0]
         for r0 in range(0, len(rows), rows_per_block):

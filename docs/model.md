@@ -366,7 +366,11 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
 **Shape.** Over permanent ice and snow (land the Blue Marble draws bright and grey and the
 month's clear composite also sees bright and grey; poleward of 60° the Blue Marble alone where
 the composite saw too little) and over the sea ice the day's MODIS saw there are no clouds of
-the data: the ice is surface. Elsewhere, the clouds' own reflectance *r* is the VIIRS day with
+the data: the ice is surface. MODIS also takes some clouds at the coasts for ice: with the
+microwaves' analysis its ice counts only within 100 km of ice there (`sea_ice_near_km`). On
+2026-09-22 that leaves out all it saw between 50° S and 60° N (squares of ice on the sea off
+Denmark and the Netherlands, each a hole in the clouds) and keeps 99 % of it south
+of 60° S and 95 % between 70 and 80° N. Elsewhere, the clouds' own reflectance *r* is the VIIRS day with
 the clear background removed: r = (R − Rb)/(1 − Rb), where over the sea ice under the day's clouds
 (its OSI SAF concentration c) Rb = c × the ice's reflectance + (1 − c) × the sea's. Over land
 the excess is cloud as far as it is grey: its own saturation (1 − min/max of the three

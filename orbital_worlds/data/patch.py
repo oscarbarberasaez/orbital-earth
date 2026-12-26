@@ -88,9 +88,10 @@ DEFAULTS = {
     "land_saturation": (0.08, 0.25),
     # water over a sea floor shallower than this (ETOPO's bathymetry, with `terrain`), grown by
     # `shallow_margin_km`: the `shallow_percentile` of its excess in blocks of `shallow_block_km`
-    # is the sea floor's, not cloud (shallow_bottom_clouds); 0: off
+    # is the sea floor's, not cloud (shallow_bottom_clouds), as far as the month's clear days
+    # see it too, or up to `shallow_level_max` where they see nothing; 0: off
     "shallow_depth_m": 30.0, "shallow_block_km": 8.0, "shallow_margin_km": 1.0,
-    "shallow_percentile": 90.0,
+    "shallow_percentile": 90.0, "shallow_level_max": 0.1,
     # land surface = gain x the Blue Marble's linear value + offset: medians of the fits over
     # five regions on a VIIRS day (Red Sea, Arabia, India, Sahara, Baja California); with the
     # offset the Arabian sand comes to ~(0.46, 0.32, 0.21), as measured surface reflectances
@@ -120,7 +121,9 @@ DEFAULTS = {
     "snow_elevation_m": 4000.0, "snow_clear_km": 10.0, "snow_excess": 0.03,
     # sea ice the day's MODIS saw (clear sky), grown by `sea_ice_grow_px` over the water: no
     # cloud of its own; its surface the `sea_ice_percentile` of the day over it per hemisphere,
-    # or this reflectance where the day saw too little of it
+    # or this reflectance where the day saw too little of it; with the microwaves' analysis, only
+    # within `sea_ice_near_km` of ice in it (MODIS's false ice at cloudy coasts; 0: all of it)
+    "sea_ice_near_km": 100.0,
     "sea_ice_reflectance": (0.62, 0.66, 0.72), "sea_ice_grow_px": 2, "sea_ice_percentile": 40.0,
     # cloud tops and geometric thicknesses from the day's retrieval (with `cloud_props`):
     # spread over the clouds, smoothed over `tops_smooth_km` weighted by their cover (no walls
@@ -535,23 +538,22 @@ def snow_without_cloud(relief, cloud, known, deg, o):
     return (relief > o["snow_elevation_m"]) & ~near & known[None, :]
 
 
-def shallow_bottom_clouds(own, water, shallow, deg, km, margin_km, percentile):
+def shallow_bottom_clouds(own, water, shallow, deg, km, margin_km, percentile, clear):
     """`own` (H, W, 3) less the excess of a sea floor seen through the water: over the
     shallows (`shallow`, bool, grown by `margin_km`: the bright bottom, misregistered by up to
     ~1 km between the relief and the day, also lifts the water just beside it) a grey
     background b, the `percentile` of the luminance of `own` over the shallows in blocks of
     ~`km` (weighted between the blocks' centres), taken away as r' = (r - b) / (1 - b). A reef
     or an atoll's rim, narrower than the Blue Marble resolves, is brighter on every day and its
-    excess was taken for a cloud (a white line along the ring); clouds cover a part of a rim
-    at a time and keep their excess over it."""
+    excess was taken for a cloud (a white line along the ring). b is at most the highest
+    within `margin_km` of `clear` (H, W, or a number): the excess the month's clear days show
+    over the day's background. Without that bound a deck over the whole block was its own
+    floor, and the clouds were cut along every coast."""
     h, w = water.shape
     texel_km = deg * 111.2
     r = int(round(margin_km / texel_km))
-    zone = shallow
-    if r >= 1:
-        disc = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
-        zone = cv2.dilate(shallow.astype(np.uint8), disc) > 0
-    zone = zone & water
+    disc = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+    zone = (cv2.dilate(shallow.astype(np.uint8), disc) > 0) & water
     if not zone.any():
         return own
     n = max(2, int(round(km / texel_km)))
@@ -561,14 +563,14 @@ def shallow_bottom_clouds(own, water, shallow, deg, km, margin_km, percentile):
     blocks = pad.reshape(hb, n, wb, n).transpose(0, 2, 1, 3).reshape(hb, wb, n * n)
     seen = np.isfinite(blocks).any(axis=-1)
     level = np.zeros((hb, wb), np.float32)
-    if seen.any():
-        level[seen] = np.nanpercentile(blocks[seen], percentile, axis=-1)
+    level[seen] = np.nanpercentile(blocks[seen], percentile, axis=-1)
     # between the blocks' centres, weighted by the blocks that have shallows
     def up(x):
         return cv2.resize(x, (wb * n, hb * n), interpolation=cv2.INTER_LINEAR)[:h, :w]
 
     weight = up(seen.astype(np.float32))
-    b = (up(level * seen) / np.maximum(weight, 1e-6))[..., None]
+    b = up(level * seen) / np.maximum(weight, 1e-6)
+    b = np.minimum(b, cv2.dilate(np.where(water, clear, 0).astype(np.float32), disc))[..., None]
     lifted = np.clip((own - b) / np.maximum(1 - b, 0.1), 0, 1)
     return np.where(zone[..., None], lifted, own).astype(own.dtype)
 
@@ -1187,6 +1189,13 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
             kernel = np.ones((2 * grow + 1, 2 * grow + 1), np.uint8)
             sea_ice = cv2.dilate(sea_ice.astype(np.uint8), kernel) > 0
         sea_ice &= water
+        if sea_ice_conc and o["sea_ice_near_km"] > 0 and sea_ice.any():
+            # MODIS takes some clouds at the coasts for ice (off Denmark in September): squares
+            # of ice on the sea and holes in the clouds, where the microwaves see no ice around
+            from .seaice import concentration_grid
+
+            sea_ice &= concentration_grid(sea_ice_conc, lat_max, lon_min, h, w, deg,
+                                          grow_km=o["sea_ice_near_km"]) >= 0.15
     # the sea ice's reflectance on the day, per hemisphere: a low percentile of the day over
     # what MODIS saw clear (the clouds that drifted over it since only brighten)
     sea_ice_rgb = {}
@@ -1247,13 +1256,18 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
     own = np.where(sea_ice[..., None], 0.0, own)  # MODIS saw it clear
     if terrain and o["shallow_depth_m"] > 0:
         # a sea floor seen through the water (reefs, atolls' rims, banks) is brighter on every
-        # day: the 90th percentile of its excess in each block is the floor's, not cloud
+        # day: the 90th percentile of its excess in each block is the floor's, not cloud, as
+        # far as the month's clear days have it over this day's background
         shoal = shallow_share(terrain, lat_max, lon_min, h, w, deg, o["shallow_depth_m"]) > 0.05
         floor = water & ~sea_ice & (inland is None or ~inland) & shoal
         del shoal
+        seen_clear = np.float32(o["shallow_level_max"])
+        if comp is not None:
+            seen_clear = np.where(comp_ok, luma(np.clip(
+                (comp - rb_water) / np.clip(1 - rb_water, 0.1, None), 0, 1)), seen_clear)
         own = shallow_bottom_clouds(own, water, floor, deg, o["shallow_block_km"],
-                                    o["shallow_margin_km"], o["shallow_percentile"])
-        del floor
+                                    o["shallow_margin_km"], o["shallow_percentile"], seen_clear)
+        del floor, seen_clear
     del rb_water, own_water, background, lake_background
     # water surface: the Blue Marble's shading of shallow seas relative to its deep ocean (the
     # median of the water), in linear light, on a clear ocean's reflectance
