@@ -32,7 +32,7 @@ All notable changes to orbital-worlds. The format follows
   digital numbers, with motion blur, the lens' blur and stray light, shot, dark and read noise,
   saturation and blooming, the ADC and an automatic exposure for each environment. Every stage has its
   switch, and the noise depends on the seed, the environment, the episode and the step alone. 64
-  images of 256 x 256 take 1.3 - 2.0 ms on an RTX 5080. In a scene of several cameras each one says
+  images of 256 x 256 take 1.4 - 2.3 ms on an RTX 5080. In a scene of several cameras each one says
   whether it is a real camera (`compose(sensor=)`) or a view to look at, which stays as it was.
 - `EarthLightLoop(delay=)` and MuJoCo's `--environment-delay STEPS`: the steps from a map's
   request to its use, the same on every machine.

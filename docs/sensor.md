@@ -116,11 +116,11 @@ the target's movement.
 
 | Image | B = 1 | B = 16 | B = 64 | B = 256 |
 |---|---|---|---|---|
-| 128 x 128 | 1.1 / 1.5 | 1.1 / 1.6 | 1.1 / 1.9 | 1.3 / 2.3 |
-| 256 x 256 | 1.2 / 1.5 | 1.5 / 1.7 | 1.3 / 2.0 | 5.7 / 8.5 |
-| 640 x 480 | 1.0 / 1.8 | 1.9 / 2.7 | 8.0 / 11.3 | 32 / 45 |
+| 128 x 128 | 1.1 / 1.5 | 1.1 / 1.5 | 1.1 / 1.5 | 1.3 / 2.2 |
+| 256 x 256 | 1.0 / 1.4 | 1.0 / 1.4 | 1.4 / 2.3 | 6.6 / 10.0 |
+| 640 x 480 | 1.0 / 1.4 | 2.1 / 3.0 | 9.3 / 13.1 | 37 / 52 |
 
-Up to ~64 images of 256 x 256 the time is mostly the CPU's, to launch the step (1.0 - 1.6 ms, whatever
+Up to ~64 images of 256 x 256 the time is mostly the CPU's, to launch the step (1.0 - 1.8 ms, whatever
 the batch); it does not wait for the GPU. That is with Warp (`pip install orbital-worlds[fast]`);
 PyTorch alone gives the same images several times slower. `--stages` tells what each one adds.
 
