@@ -534,6 +534,41 @@ def test_a_far_target_of_a_few_pixels_needs_a_smaller_min_lit(backend):
         assert float(signal.min()) > 0.2
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("start", [2e-4, 0.02])
+def test_after_burning_the_exposure_follows_a_target_that_dims(start, backend):
+    """Out of an eclipse it burns; then the target alone gets darker, and the limb does not."""
+    falls = (4, 8, 30, 100)
+    for weight in (0.9, 1.0):
+        auto = AutoExposure(target_weight=weight)
+        s = cpu(navcam(exposure_s=start, auto_exposure=auto), len(falls), backend=backend)
+        x, mask = scene(0.3, limb=0.3, b=len(falls))
+        run(s, x / 500, 25, target_mask=mask)
+        run(s, x, 25, target_mask=mask)
+        for i, fall in enumerate(falls):
+            x[i, :, 30:50, 30:50] /= fall
+        frame = run(s, x, 60, target_mask=mask)[-1]
+        level = (frame.image[:, 0, 33:47, 33:47].mean((1, 2)) - 64) / (4095 - 64)
+        assert torch.allclose(level, torch.tensor(0.5), rtol=0.3), level
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("start", [2e-4, 0.02])
+def test_after_burning_the_exposure_follows_a_far_target_that_dims(start, backend):
+    s = cpu(navcam(exposure_s=start, auto_exposure=AutoExposure(min_lit=4e-5)), 4, backend=backend)
+    x = panel(0.0, 4, 240, 320)
+    x[:, :, 120:123, 160:165] = torch.tensor(K_RGB * 0.3, dtype=torch.float32)[:, None, None]
+    # in black space, and under a veil that does not change
+    veil = {"sun_dir": torch.tensor([[1.0, 0, 1.0]] * 4),
+            "sun_light": torch.tensor([0.0, 1.0, 0.0, 1.0])}  # fmt: skip
+    run(s, x / 500, 20, **veil)
+    run(s, x, 20, **veil)
+    x[:2] /= 16
+    x[2:] /= 60
+    peak = (run(s, x, 30, **veil)[-1].image.amax((1, 2, 3)) - 64) / (4095 - 64)
+    assert float(peak.min()) > 0.35 and float(peak.max()) < 0.95, peak
+
+
 def test_the_exposure_stays_within_its_limits_and_the_fixed_one_does_not_move():
     s = cpu(navcam())
     run(s, panel(1e5), 10)
@@ -586,6 +621,20 @@ def test_a_nan_or_an_infinity_in_the_image_breaks_nothing(backend):
     assert bool(torch.isfinite(torch.stack([g.exposure_s for g in run(s, x, 5)])).all())
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_nan_in_the_light_or_the_motion_breaks_nothing(backend):
+    bad = torch.tensor([[math.nan, 0, 1.0], [0, 0, 1.0]])
+    s = cpu(navcam(), 2, K=intrinsics(60.0, 32, 32), backend=backend)
+    for kw in ({"sun_dir": bad}, {"sun_dir": bad[1:], "sun_light": torch.tensor([math.nan, 1.0])},
+               {"sun_dir": bad[1:], "sun_light": torch.tensor([math.inf, 1.0])},
+               {"omega_cam": bad}):  # fmt: skip
+        f = s.capture(panel(0.2, 2), **kw)
+        assert bool(torch.isfinite(f.image).all()) and bool(torch.isfinite(s.exposure_s).all())
+    for wrong in (0.0, -1.0, math.nan, math.inf, torch.tensor([1e-3, math.nan])):
+        with pytest.raises(ValueError, match="exposure_s"):
+            s.capture(panel(0.2, 2), exposure_s=wrong)
+
+
 def test_the_adcs_last_code_is_not_a_measure_without_the_full_well_either():
     f = cpu(navcam(saturate=False)).capture(panel(1000.0))
     assert f.saturation_dn == 4095 and bool(f.saturated.all())
@@ -596,7 +645,12 @@ def test_the_adcs_last_code_is_not_a_measure_without_the_full_well_either():
 def test_without_the_adc_only_the_full_well_saturates(backend):
     # a full well that reads 64 + 12000 DN, far over the 4095 of the ADC that is not there
     p = navcam(quantise=False, e_per_dn=1.0, read_noise=False, auto_exposure=None)
-    assert p.saturation_dn == 12064
+    assert p.saturation_dn == pytest.approx(12064, rel=2e-6)
+    # a normalised output, the full well at 1: no whole number of DN
+    unit = navcam(quantise=False, black_level_dn=0.0, e_per_dn=12000.0, auto_exposure=None)
+    assert unit.saturation_dn == pytest.approx((12000 - 50) / 12000, rel=2e-6)
+    assert not bool(cpu(unit, backend=backend).capture(panel(0.1)).saturated.any())
+    assert bool(cpu(unit, backend=backend).capture(panel(1000.0)).saturated.all())
     x = panel(0.1, 2)
     x[1] *= 1000
     f = cpu(p.with_(exposure_s=8000 / (0.1 * SUN_E_S)), 2, backend=backend).capture(x)
@@ -704,6 +758,20 @@ def test_wrong_profiles_and_images_are_refused():
         with pytest.raises(ValueError, match=name):
             navcam(**{name: value})
     navcam(psf_sigma_px=0, read_e=0, dark_e_s=0, prnu=0, dsnu=0, bloom_steps=0, halo_share=1)
+    for name, value in {"bits": 12.5, "blur_samples": 8.5, "exposure_s": math.inf,
+                        "read_e": 5000.0}.items():  # fmt: skip
+        with pytest.raises(ValueError, match=name):
+            navcam(**{name: value})
+    for name, value in {"max_up": -1, "max_down": -3, "burnt": -1, "min_lit": 2,
+                        "contrast": math.inf, "target_weight": 5,
+                        "exposure_max_s": math.inf}.items():  # fmt: skip
+        with pytest.raises(ValueError, match=name):
+            AutoExposure(**{name: value})
+    s = cpu(navcam(), 2)
+    s.reset([])
+    assert s.episode.tolist() == [0, 0]
+    with pytest.raises(ValueError, match="mask"):
+        s.reset(torch.ones(2, 1, dtype=torch.bool))
     with pytest.raises(ValueError, match="exposure_min_s"):
         AutoExposure(exposure_min_s=1.0, exposure_max_s=0.1)
     with pytest.raises(ValueError, match="radiance"):

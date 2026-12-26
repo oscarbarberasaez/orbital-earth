@@ -106,8 +106,16 @@ class AutoExposure:
             raise ValueError("AutoExposure: 0 < exposure_min_s <= exposure_max_s")
         if not (0 < self.gain <= 1 and 0 < self.level < 1 and 0 < self.percentile <= 1):
             raise ValueError("AutoExposure: gain, level and percentile in (0, 1]")
-        if not self.contrast >= 1:
+        if not 1 <= self.contrast < math.inf:
             raise ValueError("AutoExposure: contrast of 1 or more")
+        if not self.exposure_max_s < math.inf:
+            raise ValueError("AutoExposure: a finite exposure_max_s")
+        for name in ("max_up", "max_down", "floor_sigma"):
+            if not 0 <= getattr(self, name) < math.inf:
+                raise ValueError(f"AutoExposure: {name} of 0 or more")
+        for name in ("burnt", "min_lit", "target_weight"):
+            if not 0 <= getattr(self, name) <= 1:
+                raise ValueError(f"AutoExposure: {name} from 0 to 1")
         if not 0 <= self.stop <= self.start:
             raise ValueError("AutoExposure: 0 <= stop <= start")
 
@@ -160,12 +168,15 @@ class SensorProfile:
         positive = ("f_number", "transmittance", "pixel_um", "full_well_e", "exposure_s", "bits",
                     "blur_samples", "blur_reach_px")  # fmt: skip
         for name in positive:
-            if not getattr(self, name) > 0:
+            if not 0 < getattr(self, name) < math.inf:
                 raise ValueError(f"{name}: positive, not {getattr(self, name)!r}")
         for name in ("psf_sigma_px", "halo_sigma_px", "dark_e_s", "read_e", "prnu", "dsnu",
                      "bloom_steps"):  # fmt: skip
-            if not getattr(self, name) >= 0:
+            if not 0 <= getattr(self, name) < math.inf:
                 raise ValueError(f"{name}: 0 or more, not {getattr(self, name)!r}")
+        for name in ("bits", "blur_samples", "blur_reach_px", "bloom_steps"):
+            if getattr(self, name) != int(getattr(self, name)):
+                raise ValueError(f"{name}: whole, not {getattr(self, name)!r}")
         if not 0 <= self.halo_share <= 1:
             raise ValueError(f"halo_share: from 0 to 1, not {self.halo_share!r}")
         if self.e_per_dn is not None and not self.e_per_dn > 0:
@@ -174,6 +185,8 @@ class SensorProfile:
             raise ValueError("qe: one for each of BANDS_NM, 0 or more, and not all 0")
         if not 0 <= self.black_level_dn < 2**self.bits - 1:
             raise ValueError("black_level_dn: under the ADC's last code")
+        if not self.saturation_dn > self.black_level_dn:
+            raise ValueError("read_e, e_per_dn: the full well reads no more than the black level")
         angles = [a for a, _ in self.pst]
         if len(angles) < 2 or angles != sorted(set(angles)) or min(t for _, t in self.pst) <= 0:
             raise ValueError("pst: (angle in deg, transmittance > 0) pairs, the angles rising")
@@ -198,7 +211,8 @@ class SensorProfile:
             return float(last)
         read = self.read_e if self.read_noise else 0.0
         full = self.black_level_dn + (self.full_well_e - 5 * read) / self.gain_e_dn
-        return float(min(last, math.floor(full)))
+        # (whole DN with the ADC; without it, the single precision's to spare)
+        return float(min(last, math.floor(full)) if self.quantise else full * (1 - 1e-6))
 
 
 def ideal(**changes):
@@ -688,10 +702,10 @@ class Sensor:
         self.step = torch.zeros_like(ids)
         self.exposure_s = torch.empty(self.num_envs, device=self.device)
         self._moving = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
-        # the automatic exposure's: where it last burnt, and what the scene gave then, (B, 2):
-        # log2 of the mean signal (DN) and of the exposure
+        # the automatic exposure's: where it last burnt, and what the scene gave then, (B, 3):
+        # log2 of the mean signal (DN), of the exposure and of the brightest pixels' signal
         self._ceiling = torch.full((self.num_envs,), math.inf, device=self.device)
-        self._anchor = torch.full((self.num_envs, 2), math.inf, device=self.device)
+        self._anchor = torch.full((self.num_envs, 3), math.inf, device=self.device)
         self.reset()
 
     def _tensor(self, x):
@@ -724,6 +738,10 @@ class Sensor:
             chosen = torch.ones(self.num_envs, dtype=torch.bool, device=self.device)
         else:
             envs = torch.as_tensor(envs).to(self.device, non_blocking=True)
+            if envs.numel() == 0:  # (an empty list has no type of its own)
+                return
+            if envs.dtype == torch.bool and envs.shape != (self.num_envs,):
+                raise ValueError(f"reset: a mask ({self.num_envs},), not {tuple(envs.shape)}")
             chosen = envs
             if envs.dtype not in (torch.bool, torch.int32, torch.int64):
                 raise ValueError(f"reset: a bool mask or int indices, not {envs.dtype}")
@@ -760,8 +778,9 @@ class Sensor:
 
         `radiance`: (B, 3, H, W) linear, in the units of `k_rgb` (`batch_of` for the renderer's
         images), or (B, 1, H, W): a scene as grey as a panel in the Sun, its luminance. A NaN is
-        taken as black and an infinity as `BRIGHTEST`. The directions are in the camera's optical
-        axes, x right, y down, z ahead: a world vector v is `camera.rotation.T @ v`.
+        taken as black and an infinity as `BRIGHTEST`; a NaN in the rest as if it were
+        not given. The directions are in the camera's optical axes, x right, y down, z ahead: a
+        world vector v is `camera.rotation.T @ v`.
 
         `omega_cam`: (B, 3) rad/s, the camera's angular velocity. `flow_px_s`: (B, 2, H, W), the
         motion in the image that is not the camera's turn (`rigid_flow`). Either costs nothing
@@ -785,8 +804,14 @@ class Sensor:
             exposure, longest = self.exposure_s, self._longest()
         else:
             exposure = torch.as_tensor(exposure_s, dtype=torch.float32)
-            longest = float(exposure.max()) if exposure.device.type == "cpu" else math.inf
-            exposure = exposure.to(self.device, non_blocking=True).expand(self.num_envs).clone()
+            longest = math.inf  # (on the GPU it is not known without waiting)
+            if exposure.device.type == "cpu":
+                longest = float(exposure.max())
+                if not (float(exposure.min()) > 0 and longest < math.inf):
+                    raise ValueError("exposure_s: positive and finite")
+            exposure = exposure.to(self.device, non_blocking=True).expand(self.num_envs)
+            usable = (exposure > 0) & (exposure < math.inf)
+            exposure = torch.where(usable, exposure, self.exposure_s)
         if earth_dir is not None and earth_light is None:
             raise ValueError("earth_dir needs earth_light")
         x = radiance.to(self.device, torch.float32, non_blocking=True)
@@ -826,6 +851,7 @@ class Sensor:
         if value is None:
             return None
         value = torch.as_tensor(value, dtype=torch.float32)
+        value = torch.nan_to_num(value, nan=0.0, posinf=0.0, neginf=0.0)
         if value.device.type == "cpu" and longest < math.inf:
             speed = float(torch.linalg.vector_norm(value, dim=1).max())
             if speed * scale * longest < STILL_PX:
@@ -844,8 +870,6 @@ class Sensor:
         flow = self._motion(flow, longest, 1.0)
         if omega is None and flow is None:
             return x
-        if flow is not None:
-            flow = torch.nan_to_num(flow, nan=0.0, posinf=0.0, neginf=0.0)
         smear = torch.zeros(b, device=self.device)
         if omega is not None:
             smear = smear + torch.linalg.vector_norm(omega, dim=1) * reach
@@ -869,6 +893,7 @@ class Sensor:
         of N sources, added up: (B, N, 3), with a light of (B, N) or (B, N, 3)."""
         d = torch.as_tensor(direction, dtype=torch.float32).to(self.device, non_blocking=True)
         light = torch.as_tensor(light, dtype=torch.float32).to(self.device, non_blocking=True)
+        light = torch.nan_to_num(light, nan=0.0, posinf=BRIGHTEST, neginf=0.0)
         many = d.shape[1] if d.ndim == 3 else 0
         if many:
             d = d.expand(self.num_envs, many, 3).reshape(-1, 3)
@@ -888,6 +913,7 @@ class Sensor:
         light = light.expand(len(d), self.channels)
         veil = _veil_torch if self._fast is None else self._fast.veil
         out = veil(d, light, self.sun_rates * lens, *self._pst)
+        out = torch.nan_to_num(out, nan=0.0)  # (a direction that is not one)
         return out.view(self.num_envs, many, self.channels).sum(1) if many else out
 
     def _expose(self, rate, exposure):
@@ -940,14 +966,17 @@ class Sensor:
         meter, m = _meter_torch, self._meter_numbers
         if self._fast is not None:
             meter, m = self._fast.meter, self._meter_struct
-        mean = (image.mean((1, 2, 3)) - self.profile.black_level_dn).clamp(min=0.1)
+        # the signal (DN) of the target's pixels and of the rest, added up
+        signal = image.mean(1) - self.profile.black_level_dn
+        own = torch.zeros_like(signal) if mask is None else torch.where(mask > 0.5, signal, 0.0)
+        sums = torch.stack([(signal - own).sum((1, 2)), own.sum((1, 2))], dim=1)
         state = (self._moving, self._ceiling, self._anchor)
-        self.exposure_s, *state, level, lit = meter(image, mean, exposure, mask, *state, m)
+        self.exposure_s, *state, level, lit = meter(image, sums, exposure, mask, *state, m)
         self._moving, self._ceiling, self._anchor = state
         return level, lit
 
 
-def _meter_torch(image, mean, exposure, mask, moving, ceiling, anchor, m):
+def _meter_torch(image, sums, exposure, mask, moving, ceiling, anchor, m):
     """(the next exposure, whether it moves, its ceiling and anchor, the level, the share lit):
     fast.sensor.meter's twin."""
     b, bins = len(image), m["bins"]
@@ -970,12 +999,17 @@ def _meter_torch(image, mean, exposure, mask, moving, ceiling, anchor, m):
     dark_ones = (rest_all - rest[:, -1])[:, None]
     ground = ((rest + dark_ones) >= m["background"] * rest_all[:, None]).to(torch.uint8).argmax(1)
     first = (ground.clamp(min=m["base"]) + m["above"]).clamp(max=bins - 1)
-    under = torch.gather(rest, 1, (first - 1)[:, None])
-    few = rest[:, -1:] - under < m["min_lit"] * rest_all[:, None]
-    rest = (rest - torch.where(few, 0, under)).clamp(min=0)
     share = torch.where(own_all > 0, m["weight"], 0.0)  # (no target in view: all of it)
     w0 = (1.0 - share) / rest_all.clamp(min=1)
     w1 = share / own_all.clamp(min=1)
+    # what the brightest pixels, `min_lit` of them all, reach (log2)
+    shares = w0[:, None] * rest + w1[:, None] * own
+    top = ((shares[:, -1:] - shares) < m["min_lit"]).to(torch.uint8).argmax(1)
+    top = ((top + 0.5) / bins - 1.0) * m["stops"]
+    seen_top = shares[:, -1] >= m["min_lit"]
+    under = torch.gather(rest, 1, (first - 1)[:, None])
+    few = rest[:, -1:] - under < m["min_lit"] * rest_all[:, None]
+    rest = (rest - torch.where(few, 0, under)).clamp(min=0)
     shares = w0[:, None] * rest + w1[:, None] * own
     over = w0 * rest_burnt + w1 * own_burnt
     total = shares[:, -1]
@@ -989,18 +1023,22 @@ def _meter_torch(image, mean, exposure, mask, moving, ceiling, anchor, m):
     step = (m["gain"] * error).clamp(-m["max_down"], m["max_up"])
     step = torch.where(dark, m["max_up"], torch.where(blown, -m["max_down"], step))
     step = torch.where(moving, step, 0.0)
-    # not back to where it burnt while the scene is the same: its mean then goes, from the first
-    # frame that did not burn (`anchor`: that mean and its exposure), by something between nothing
-    # (all of it saturated) and the exposures' ratio, a stop to spare; a frame more open is the
-    # next anchor
+    # not back to where it burnt while the scene is the same: its mean, weighted as the metering,
+    # then goes, from the first frame that did not burn (`anchor`: that mean, its exposure and its
+    # `top`), by something between nothing (all of it saturated) and the exposures' ratio, a stop to
+    # spare, and its brightest pixels do not fall further than that either (a target too small for
+    # the mean to tell); a frame more open is the next anchor
+    mean = (w0 * sums[:, 0] + w1 * sums[:, 1]).clamp(min=0.1)
     seen, met = torch.log2(mean), torch.log2(exposure)
     more, longer = seen - anchor[:, 0], met - anchor[:, 1]
     known = anchor[:, 0] < math.inf
     same = (more > longer.clamp(max=0.0) - 1.0) & (more < longer.clamp(min=0.0) + 1.0)
+    now_top = torch.where(seen_top, top, math.log2(m["floor"]))
+    same = same & ~(now_top - anchor[:, 2] < longer.clamp(max=0.0) - 1.0)
     changed = dark | (known & ~same)
     burns = blown | (level > 2.0 ** (-m["stops"] / bins))
     keep = known & (longer < 0.1)
-    now = torch.stack([seen, met], dim=1)
+    now = torch.stack([seen, met, torch.where(seen_top, top, -math.inf)], dim=1)
     anchor = torch.where(keep[:, None], anchor, now)
     anchor = torch.where((burns | changed)[:, None], math.inf, anchor)
     ceiling = torch.where(changed, math.inf, ceiling)

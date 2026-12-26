@@ -713,6 +713,12 @@ def test_a_sensor_is_its_cameras_alone(tmp_path, device):
         assert veils[0] > veils[2]
         ideal = compose(server, target(), sensor="ideal", reply="raw")
         assert ideal["dn"].dtype == np.float32 and ideal["sensor"]["saturation_dn"] is None
+        # a wrong request does not take the camera's sensor away; a name may be a number
+        for step in range(3):
+            got = compose(server, target(), sequence=5, dt=0.1, reply="raw", sensor="navcam")
+            assert got["sensor"]["step"] == step
+            with pytest.raises(RuntimeError, match="zoom"):
+                compose(server, target(), sequence=5, dt=0.1, sensor={"changes": {"zoom": 1}})
         with pytest.raises(RuntimeError, match="unknown"):
             compose(server, target(), sensor={"profile": "navcam", "noise": 3})
     finally:

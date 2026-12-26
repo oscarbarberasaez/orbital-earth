@@ -62,7 +62,8 @@ wrist["dn"], wrist["sensor"]                    # (H, W, 1) uint16; exposure_s, 
 exterior = server.compose(..., sequence="exterior", dt=dt, reply="raw")["rgb"]    # as always
 ```
 
-Each camera has its own profile, exposure and noise; `dt` 0 starts a new episode
+Each camera has its own profile, exposure and noise, kept for the last 32 sequences; `dt` 0 starts a
+new episode
 ([Several cameras](several-cameras.md#pictures-and-sensors-in-one-scene)). The server puts in the
 stray light of the Sun and of the Earth (Moon, Mars): `"sun_light"` and `"body_light"` are the shares
 of each that the scene's own objects let through (1; 0 leaves it out). Through the server the
@@ -114,7 +115,8 @@ within limits and with hysteresis (`AutoExposure`). `exposure_s=` in a `capture`
 Signal is what stands at least twice over the background (the image's darkest quarter): neither
 black space nor the Sun's veil over it counts. It favours the bright: a scene that fills the image,
 with a few clouds over twice as bright, is exposed for the clouds. After burning, the exposure does
-not go back there until the scene's brightness has changed by a stop.
+not go back there until the brightness has changed by a stop: the mean's, weighted as the metering is,
+or that of the brightest pixels (`min_lit` of them).
 
 A bright limb still takes the exposure from a small dim target: with the target's pixels
 (`target_mask`), `target_weight` is its share of the metering whatever its size, 1 being the target

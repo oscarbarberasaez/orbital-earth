@@ -76,10 +76,11 @@ Requests ("op"):
     let through (1), "body_light": the same of the bright Earth (Moon, Mars) out of the image,
     whose stray light is an estimate (1; 0 leaves it out), "target_mask": true, the engine's
     opaque pixels as the exposure's target}.
-    A sequence keeps its sensor (its exposure, its noise's count); a frame with "dt" 0 starts
-    an episode, and so does a change of profile, seed, size or K. "png" is of 16 bits, "raw"
-    the DN ("format" "dn16", or "dn32f" from a profile without `quantise`; "shape" (H, W, 1 or
-    3)); the answer's "sensor" has the exposure, the black level and the saturation.
+    A sequence keeps its sensor (its exposure, its noise's count), of the last 32 sequences; a
+    frame with "dt" 0 starts an episode, and so does a change of profile, seed, size or K.
+    "png" is of 16 bits, "raw" the DN ("format" "dn16", or "dn32f" without `quantise` or over
+    16 bits; "shape" (H, W, 1 or 3)); the answer's "sensor" has the exposure, the black level
+    and the saturation.
 
 - "earth" (protocol 2): the Earth for a camera (camera, utc, scale, supersample as "compose";
   "id": a name for it) rendered now and kept for the "compose" naming it: sent as soon as a
@@ -990,11 +991,11 @@ class Session:
                  "body_light", "target_mask"}  # fmt: skip
         if set(spec) - known:
             raise ValueError(f"sensor: unknown {sorted(set(spec) - known)}")
-        name = req.get("sequence", "")
+        name = str(req.get("sequence", ""))
         made = json.dumps([spec.get("profile", "navcam"), spec.get("changes"), spec.get("seed", 0),
                            np.asarray(camera.K).tolist(), camera.width, camera.height],
                           sort_keys=True)  # fmt: skip
-        kept = self.sensors.pop(name, None)
+        kept = self.sensors.get(name)
         if kept is None or kept[0] != made:
             # (each camera its own noise, whatever the seed)
             sensor = Sensor(profile_of(spec.get("profile", "navcam"), **spec.get("changes") or {}),
@@ -1005,8 +1006,11 @@ class Session:
         elif float(req.get("dt", 0.0)) <= 0:
             kept[1].reset()
         self.sensors[name] = kept
+        self.sensors.move_to_end(name)
         while len(self.sensors) > MAX_SENSORS:
-            self.sensors.popitem(last=False)
+            old, _ = self.sensors.popitem(last=False)
+            print(f"over {MAX_SENSORS} cameras with a sensor: that of {old!r} starts again when "
+                  "it is next asked for", file=sys.stderr, flush=True)  # fmt: skip
         sensor, given = kept[1], {}
         if spec.get("omega_cam") is not None:
             given["omega_cam"] = torch.tensor([spec["omega_cam"]], dtype=torch.float32)
@@ -1045,7 +1049,8 @@ class Session:
         if mode not in ("png", "raw", "none"):
             raise ValueError(f"unknown reply {mode!r} (png, raw or none)")
         if image.dtype != np.uint16 and (mode == "png" or out is not None):
-            raise ValueError("a sensor without `quantise` gives no PNG: ask for reply \"raw\"")
+            raise ValueError("a PNG needs a sensor with `quantise` and 16 bits at most: ask for "
+                             "reply \"raw\"")
         if mode == "png":
             png = _png(image)
             if out is not None:

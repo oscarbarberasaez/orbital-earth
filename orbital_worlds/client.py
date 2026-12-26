@@ -734,8 +734,9 @@ class EarthServer:
           {"metering": {"open_ev": 0.5}}; None: the server's defaults;
         - `sensor`: for a camera that stands for a real one: what its sensor reads instead of the
           picture, e.g. "navcam" or {"profile": "navcam", "omega_cam": [0, 0.01, 0]} (the server's
-          docstring, docs/sensor.md). With "raw" it comes back as "dn", (H, W, 1 or 3) uint16, and
-          its exposure, black level and saturation in "sensor". None: the picture.
+          docstring, docs/sensor.md). With "raw" it comes back as "dn", (H, W, 1 or 3) uint16
+          (float32 without `quantise`), and its exposure, black level and saturation in "sensor";
+          there is no "white". None: the picture.
 
         Returns {"png": bytes or None, "rgb": array or None, "white", "out", ...}."""
         return self.compose_async(

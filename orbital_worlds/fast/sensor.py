@@ -263,7 +263,7 @@ def _count_k(image: wp.array4d(dtype=wp.float32), masked: int,
 
 @wp.kernel
 def _control_k(counts: wp.array3d(dtype=wp.int32), pixels: int,
-               mean: wp.array(dtype=wp.float32), exposure: wp.array(dtype=wp.float32), m: Meter,
+               sums: wp.array2d(dtype=wp.float32), exposure: wp.array(dtype=wp.float32), m: Meter,
                moving: wp.array(dtype=wp.int32), ceiling: wp.array(dtype=wp.float32),
                anchor: wp.array2d(dtype=wp.float32), after: wp.array(dtype=wp.float32),
                level_of: wp.array(dtype=wp.float32),
@@ -278,9 +278,15 @@ def _control_k(counts: wp.array3d(dtype=wp.int32), pixels: int,
     w1 = share / float(wp.max(own, 1))
     n0 = int(0)
     n1 = int(0)
-    for i in range(m.bins):
+    top = wp.log2(m.floor)
+    top_seen = int(0)
+    for k in range(m.bins):  # (from the brightest)
+        i = m.bins - 1 - k
         n0 = n0 + counts[b, 0, i]
         n1 = n1 + counts[b, 1, i]
+        if top_seen == 0 and w0 * float(n0) + w1 * float(n1) >= m.min_lit:
+            top = ((float(i) + 0.5) / float(m.bins) - 1.0) * m.stops
+            top_seen = 1
     # the background's bin, and from which bin on the rest of the image stands over it
     ground = int(0)
     n = rest - n0
@@ -318,24 +324,32 @@ def _control_k(counts: wp.array3d(dtype=wp.int32), pixels: int,
     dark = total < m.min_lit
     blown = not dark and over > m.burnt * total
     burns = blown or (not dark and at == m.bins - 1)
-    seen, met = wp.log2(mean[b]), wp.log2(exposure[b])
+    mean = wp.max(w0 * sums[b, 0] + w1 * sums[b, 1], 0.1)
+    seen, met = wp.log2(mean), wp.log2(exposure[b])
     known = wp.isfinite(anchor[b, 0])
     more, longer = 0.0, 0.0
     if known:
         more = seen - anchor[b, 0]
         longer = met - anchor[b, 1]
     same = more > wp.min(longer, 0.0) - 1.0 and more < wp.max(longer, 0.0) + 1.0
+    if known and top - anchor[b, 2] < wp.min(longer, 0.0) - 1.0:
+        same = False
     if dark or (known and not same):
         ceiling[b] = wp.inf
         anchor[b, 0] = wp.inf
         anchor[b, 1] = wp.inf
+        anchor[b, 2] = wp.inf
     elif not known or longer >= 0.1:
         anchor[b, 0] = seen
         anchor[b, 1] = met
+        anchor[b, 2] = -wp.inf
+        if top_seen != 0:
+            anchor[b, 2] = top
     if burns:
         ceiling[b] = exposure[b] * wp.sqrt(0.5)
         anchor[b, 0] = wp.inf
         anchor[b, 1] = wp.inf
+        anchor[b, 2] = wp.inf
     if dark:
         step = m.max_up + 0.0  # (a value, not the struct's field)
         moves = True
@@ -428,7 +442,7 @@ def blur(image, exposure, smear, turns, flow, near, size, samples, still):
                                  samples])  # fmt: skip
 
 
-def meter(image, mean, exposure, mask, moving, ceiling, anchor, m):
+def meter(image, sums, exposure, mask, moving, ceiling, anchor, m):
     """(the next exposure, whether it moves, its ceiling and anchor, the level, the share lit)."""
     b, _, h, w = image.shape
     counts = torch.zeros((b, 2, m.bins + 2), dtype=torch.int32, device=image.device)
@@ -437,6 +451,6 @@ def meter(image, mean, exposure, mask, moving, ceiling, anchor, m):
     _run(_count_k, (b, h, w), image.device, [image, int(mask is not None), mask, m, counts])
     moving, ceiling, anchor = moving.to(torch.int32), ceiling.clone(), anchor.clone()
     after, level, lit = (torch.empty_like(exposure) for _ in range(3))
-    _run(_control_k, (b,), image.device, [counts, h * w, mean, exposure, m, moving, ceiling, anchor,
+    _run(_control_k, (b,), image.device, [counts, h * w, sums, exposure, m, moving, ceiling, anchor,
                                           after, level, lit])  # fmt: skip
     return after, moving != 0, ceiling, anchor, level, lit
