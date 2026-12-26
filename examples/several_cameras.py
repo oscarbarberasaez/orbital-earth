@@ -49,7 +49,8 @@ WAYS = ("together", "in-turn", "one-name")
 @dataclass
 class View:
     """A camera of the scene: its name (its history in the server: the same in every step), its
-    image and its pose in the stage (4 x 4, OpenGL)."""
+    image, its pose in the stage (4 x 4, OpenGL) and, if it stands for a real camera, its `sensor`
+    (docs/sensor.md): its answer then has what that reads ("dn"), not a picture ("rgb")."""
 
     name: str
     width: int
@@ -57,11 +58,13 @@ class View:
     K: np.ndarray
     pose: np.ndarray
     supersample: int = 2
+    sensor: object = None
 
 
-def servicer(count, width, height, wrist_width, wrist_height, supersample=2):
+def servicer(count, width, height, wrist_width, wrist_height, supersample=2, sensor=None):
     """`count` cameras of a servicer beside its target (the stage's origin), the one that sees the
-    most ground first: an exterior one, then the wrists', 1 m apart."""
+    most ground first: an exterior one, a picture to look at, then the wrists', 1 m apart, with the
+    `sensor` given."""
     eye = np.array([-6.0, -4.0, 5.0])
     views = [View("exterior", width, height, intrinsics(width, height, 50.0),
                   look_at_gl(eye, eye + (1.0, 0.6, -1.0)), supersample)]  # fmt: skip
@@ -69,7 +72,7 @@ def servicer(count, width, height, wrist_width, wrist_height, supersample=2):
         eye = np.array([-0.5 + i, 0.0, 1.5])
         views.append(View(f"wrist{i}", wrist_width, wrist_height,
                           intrinsics(wrist_width, wrist_height, 60.0),
-                          look_at_gl(eye, eye - (0.0, 0.0, 1.0)), supersample))  # fmt: skip
+                          look_at_gl(eye, eye - (0.0, 0.0, 1.0)), supersample, sensor))  # fmt: skip
     return views
 
 
@@ -115,7 +118,7 @@ def draw_step(server, views, stage, utc, dt, engine, k_rgb, reply="raw", out=Non
         sent[v.name] = server.compose_async(
             v.pose, v.K, v.width, v.height, stage, utc, rgba, k_rgb, scale=1.0,
             supersample=v.supersample, sequence=v.name, dt=dt, earth=asked[v.name], reply=reply,
-            out=out(v) if out else None)  # fmt: skip
+            out=out(v) if out else None, sensor=v.sensor)  # fmt: skip
     # 3. the images: a closed loop needs them here; without one, collect them a step later
     return {name: pending.result() for name, pending in sent.items()}
 
@@ -132,7 +135,7 @@ def draw_step_in_turn(server, views, stage, utc, dt, engine, k_rgb, reply="raw",
         answers[v.name] = server.compose(
             v.pose, v.K, v.width, v.height, stage, utc, rgba, k_rgb, scale=1.0,
             supersample=v.supersample, sequence="" if one_name else v.name, dt=dt, reply=reply,
-            out=out(v) if out else None)  # fmt: skip
+            out=out(v) if out else None, sensor=v.sensor)  # fmt: skip
     return answers
 
 
@@ -168,6 +171,8 @@ def main():
     parser.add_argument("--cameras", type=int, default=3, help="the exterior one and the wrists'")
     parser.add_argument("--size", type=int, nargs=2, default=(1920, 1080), help="the exterior's")
     parser.add_argument("--wrist-size", type=int, nargs=2, default=(1280, 720))
+    parser.add_argument("--wrist-sensor", help="the wrists' cameras as real ones: a profile of "
+                        "orbital_worlds.sensor (navcam, navcam-rgb); the exterior stays a picture")
     parser.add_argument("--supersample", type=int, default=2,
                         help="rays a pixel and side where the reuse has no samples")
     parser.add_argument("--engine-ms", type=float, default=10.0,
@@ -187,7 +192,8 @@ def main():
     a = parser.parse_args()
     if a.steps <= a.warm_up:
         parser.error("--steps: more than --warm-up")
-    views = servicer(a.cameras, *a.size, *a.wrist_size, a.supersample)
+    views = servicer(a.cameras, *a.size, *a.wrist_size, a.supersample,
+                     a.wrist_sensor)  # fmt: skip
     frames = panels(views)
 
     def engine(view):  # your engine's render of this view goes here

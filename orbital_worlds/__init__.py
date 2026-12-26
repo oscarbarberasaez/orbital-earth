@@ -18,6 +18,7 @@ _LAZY = {
     "Camera": "frames", "eci_to_ecef": "frames", "enu_axes": "frames", "look_at": "frames",
     "spherical_to_ecef": "frames", "sun_direction": "frames", "sun_irradiance": "frames",
     "CameraModel": "radiometry", "fit_k_rgb": "radiometry",
+    "AutoExposure": "sensor", "Sensor": "sensor", "SensorProfile": "sensor",
     "EarthRenderer": "render", "composite_hdr": "render", "composite_ldr": "render",
     "sunlight": "render", "write_hdr": "render",
 }  # fmt: skip
@@ -33,9 +34,12 @@ def __getattr__(name):
 __version__ = "2.0.0"
 __all__ = [
     "Atmosphere",
+    "AutoExposure",
     "Camera",
     "CameraModel",
     "EarthRenderer",
+    "Sensor",
+    "SensorProfile",
     "composite_hdr",
     "composite_ldr",
     "sunlight",

@@ -79,6 +79,7 @@ select = ["E", "W", "F", "I", "B", "UP", "SIM"]
 "orbital_worlds/fast/reuse.py" = ["SIM102", "SIM108", "UP018"]
 "orbital_worlds/fast/advect.py" = ["SIM102", "SIM108", "UP018"]
 "orbital_worlds/fast/look.py" = ["SIM102", "SIM108", "UP018"]
+"orbital_worlds/fast/sensor.py" = ["UP018"]
 "orbital_worlds/moon/kernels.py" = ["SIM102", "SIM108", "UP018"]
 "orbital_worlds/mars/kernels.py" = ["SIM102", "SIM108", "UP018"]
 

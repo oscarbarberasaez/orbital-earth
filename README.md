@@ -212,6 +212,9 @@ finer than ~490 m, so a 1080p camera that sees ~160 m a pixel keeps nearly all o
 at 0.5 (0.2–0.5 % of luminance off over 4 × 4 blocks). A new patch costs ~2 s, hidden by
 `prefetch`; patches replace each other without anything changing on screen.
 
+For what a sensor would read (motion blur, noise, saturation, automatic exposure; many
+environments at once on the GPU), instead of a picture to look at: [docs/sensor.md](docs/sensor.md).
+
 ### Videos
 
 `examples/render_orbit.py` renders a camera on a circular orbit, looking ahead past the horizon,

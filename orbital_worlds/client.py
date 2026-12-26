@@ -593,7 +593,7 @@ class EarthServer:
     def compose_async(self, world_from_camera, K, width, height, frame, utc, rgba, k_rgb, out=None,
                       gain=1.0, sequence="", dt=0.0, lag=0.3, scale=0.5, supersample=1, earth=None,
                       bbox="auto", premultiplied=False, reply="png", profile=False,
-                      supersample_where="all", exposure=None):  # fmt: skip
+                      supersample_where="all", exposure=None, sensor=None):  # fmt: skip
         """Send a `compose` request without waiting for its answer; call `.result()` on the
         returned handle to collect the composed result (same dict as `compose`). Allows 1-frame
         pipelining where the engine renders the next frame while the server finishes composing."""
@@ -624,6 +624,10 @@ class EarthServer:
             req["supersample_where"] = supersample_where
         if exposure:
             req.update(exposure)
+        if sensor is not None:
+            if self.protocol < 2:
+                raise RuntimeError("sensor: this server is too old for it")
+            req["sensor"] = sensor
         shm_slot = None
         payload = None
         if rgba is not None and rgba.size:
@@ -679,7 +683,9 @@ class EarthServer:
                         "client_wait": 1e3 * (time.perf_counter() - t_w0),
                     }
                 data = answer.pop("_payload", None)
-                png = rgb = None
+                png = rgb = dn = None
+                if sensor is not None and "sensor" not in answer:
+                    raise RuntimeError("sensor: this server is too old for it")
                 out_p = out
                 if reply == "png":
                     png = bytes(data)
@@ -688,7 +694,13 @@ class EarthServer:
                         out_p.parent.mkdir(parents=True, exist_ok=True)
                         out_p.write_bytes(png)
                 elif reply == "raw":
-                    rgb = np.frombuffer(data, np.uint8).reshape(answer["shape"])
+                    if sensor is None:
+                        rgb = np.frombuffer(data, np.uint8).reshape(answer["shape"])
+                    else:
+                        kind = np.uint16 if answer["format"] == "dn16" else np.float32
+                        dn = np.frombuffer(data, kind).reshape(answer["shape"])
+                if sensor is not None:
+                    answer["dn"] = dn
                 return {**answer, "png": png, "rgb": rgb, "out": str(out_p) if out_p else None}
 
         return PendingCompose()
@@ -696,7 +708,7 @@ class EarthServer:
     def compose(self, world_from_camera, K, width, height, frame, utc, rgba, k_rgb, out=None,
                 gain=1.0, sequence="", dt=0.0, lag=0.3, scale=0.5, supersample=1, earth=None,
                 bbox="auto", premultiplied=False, reply="png", profile=False,
-                supersample_where="all", exposure=None):  # fmt: skip
+                supersample_where="all", exposure=None, sensor=None):  # fmt: skip
         """The Earth behind an engine's frame (`rgba`: linear RGBA, straight colour, in the
         units `k_rgb`, raised by `gain`; sent as half floats) for its camera, its rays at
         `scale` of the resolution (0.5: 4 x fewer, the fastest; for a video 1, with
@@ -719,14 +731,19 @@ class EarthServer:
         - `profile`: the server's time per stage in the answer's "profile" (ms);
         - `exposure`: {key: value} added to the request to tune the automatic exposure (the
           server's docstring: "exposure", "lag_steps", "lag_steps_up", "metering"), e.g.
-          {"metering": {"open_ev": 0.5}}; None: the server's defaults.
+          {"metering": {"open_ev": 0.5}}; None: the server's defaults;
+        - `sensor`: for a camera that stands for a real one: what its sensor reads instead of the
+          picture, e.g. "navcam" or {"profile": "navcam", "omega_cam": [0, 0.01, 0]} (the server's
+          docstring, docs/sensor.md). With "raw" it comes back as "dn", (H, W, 1 or 3) uint16
+          (float32 without `quantise`), and its exposure, black level and saturation in "sensor";
+          there is no "white". None: the picture.
 
         Returns {"png": bytes or None, "rgb": array or None, "white", "out", ...}."""
         return self.compose_async(
             world_from_camera, K, width, height, frame, utc, rgba, k_rgb, out=out, gain=gain,
             sequence=sequence, dt=dt, lag=lag, scale=scale, supersample=supersample, earth=earth,
             bbox=bbox, premultiplied=premultiplied, reply=reply, profile=profile,
-            supersample_where=supersample_where, exposure=exposure,
+            supersample_where=supersample_where, exposure=exposure, sensor=sensor,
         ).result()
 
     def flush(self):

@@ -659,3 +659,67 @@ while True:
             answer["png"])
     finally:
         server.close()
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_a_sensor_is_its_cameras_alone(tmp_path, device):
+    server = start(tmp_path, device)
+
+    def four(sensors, steps=3):
+        """The answers of four cameras of a scene, some with a sensor."""
+        got = []
+        for i in range(steps):
+            sent = {name: server.compose_async(
+                POSE, K, WIDTH, HEIGHT, STAGE, WHEN, target(), [0.5, 0.6, 0.7], scale=1.0,
+                gain=2.0, sequence=name, dt=0.1 * (i > 0), reply="raw", sensor=sensors.get(name))
+                for name in ("exterior", "wrist0", "wrist1", "approach")}  # fmt: skip
+            got.append({name: pending.result() for name, pending in sent.items()})
+        return got
+
+    try:
+        plain = four({})
+        sensors = {"wrist0": "navcam", "wrist1": {"profile": "navcam"},
+                   "approach": {"profile": "navcam-rgb", "changes": {"auto_exposure": None},
+                                "omega_cam": [0.0, 0.1, 0.0], "target_mask": True}}  # fmt: skip
+        mixed, again = four(sensors), four(sensors)
+        for a, b, c in zip(plain, mixed, again, strict=True):
+            # the view to look at is the one it was, to the bit
+            assert np.array_equal(a["exterior"]["rgb"], b["exterior"]["rgb"])
+            assert a["exterior"]["white"] == b["exterior"]["white"]
+            assert "dn" not in b["exterior"] and b["wrist0"]["rgb"] is None
+            assert b["wrist0"]["dn"].dtype == np.uint16
+            assert b["wrist0"]["dn"].shape == (HEIGHT, WIDTH, 1)
+            assert b["approach"]["dn"].shape == (HEIGHT, WIDTH, 3)
+            assert not np.array_equal(b["wrist0"]["dn"], b["wrist1"]["dn"])  # its own noise
+            # each its own exposure, that it follows or not; a frame with dt 0 is a new episode
+            assert b["approach"]["sensor"]["exposure_s"] == pytest.approx(2e-4)
+            assert c["wrist0"]["sensor"]["episode"] == b["wrist0"]["sensor"]["episode"] + 1
+            assert not np.array_equal(b["wrist0"]["dn"], c["wrist0"]["dn"])
+        times = [m["wrist0"]["sensor"]["exposure_s"] for m in mixed]
+        assert times[0] == pytest.approx(2e-4) and times[1] != times[0]
+        # its file has 16 bits, and what is not known is refused
+        out = tmp_path / "wrist.png"
+        a = compose(server, target(), sensor="navcam", out=out)
+        image = cv2.imread(str(out), cv2.IMREAD_UNCHANGED)
+        assert image.dtype == np.uint16 and image.shape == (HEIGHT, WIDTH)
+        assert image.max() > 255 and bytes(a["png"]) == out.read_bytes()
+        # the stray light of the Earth out of the image, by default; none of either source
+        lens = {"changes": {"stray_light": True, "pst": [[0.0, 0.01], [180.0, 0.01]]},
+                "profile": "ideal"}  # fmt: skip
+        veils = [compose(server, target(), reply="raw", sensor={**lens, **kw})["dn"].min()
+                 for kw in ({"sun_light": 0}, {"sun_light": 0, "body_light": 0.5},
+                            {"sun_light": 0, "body_light": 0})]  # fmt: skip
+        assert veils[0] - veils[2] == pytest.approx(2 * (veils[1] - veils[2]), rel=0.01)
+        assert veils[0] > veils[2]
+        ideal = compose(server, target(), sensor="ideal", reply="raw")
+        assert ideal["dn"].dtype == np.float32 and ideal["sensor"]["saturation_dn"] is None
+        # a wrong request does not take the camera's sensor away; a name may be a number
+        for step in range(3):
+            got = compose(server, target(), sequence=5, dt=0.1, reply="raw", sensor="navcam")
+            assert got["sensor"]["step"] == step
+            with pytest.raises(RuntimeError, match="zoom"):
+                compose(server, target(), sequence=5, dt=0.1, sensor={"changes": {"zoom": 1}})
+        with pytest.raises(RuntimeError, match="unknown"):
+            compose(server, target(), sensor={"profile": "navcam", "noise": 3})
+    finally:
+        server.close()
