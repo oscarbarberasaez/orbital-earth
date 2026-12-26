@@ -367,7 +367,8 @@ To match another renderer, fit *k_rgb* on a Lambertian panel rendered under the 
 month's clear composite also sees bright and grey; poleward of 60° the Blue Marble alone where
 the composite saw too little) and over the sea ice the day's MODIS saw there are no clouds of
 the data: the ice is surface. MODIS also takes some clouds at the coasts for ice: with the
-microwaves' analysis its ice counts only within 100 km of ice there (`sea_ice_near_km`). On
+microwaves' analysis its ice counts only within 100 km of ice there (`sea_ice_near_km`; a hemisphere without its file keeps
+all of it). On
 2026-09-22 that leaves out all it saw between 50° S and 60° N (squares of ice on the sea off
 Denmark and the Netherlands, each a hole in the clouds) and keeps 99 % of it south
 of 60° S and 95 % between 70 and 80° N. Elsewhere, the clouds' own reflectance *r* is the VIIRS day with

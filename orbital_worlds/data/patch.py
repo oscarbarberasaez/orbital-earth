@@ -1192,10 +1192,13 @@ def build_patch(tiles_dir, box, output, clear_tiles, clear_composite=None, terra
         if sea_ice_conc and o["sea_ice_near_km"] > 0 and sea_ice.any():
             # MODIS takes some clouds at the coasts for ice (off Denmark in September): squares
             # of ice on the sea and holes in the clouds, where the microwaves see no ice around
-            from .seaice import concentration_grid
+            # (a hemisphere without its file keeps MODIS's)
+            from .seaice import concentration_grid, covered
 
-            sea_ice &= concentration_grid(sea_ice_conc, lat_max, lon_min, h, w, deg,
-                                          grow_km=o["sea_ice_near_km"]) >= 0.15
+            near = concentration_grid(sea_ice_conc, lat_max, lon_min, h, w, deg,
+                                      grow_km=o["sea_ice_near_km"]) >= 0.15
+            sea_ice &= near | ~covered(sea_ice_conc, lat)[:, None]
+            del near
     # the sea ice's reflectance on the day, per hemisphere: a low percentile of the day over
     # what MODIS saw clear (the clouds that drifted over it since only brighten)
     sea_ice_rgb = {}

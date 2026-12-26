@@ -59,6 +59,13 @@ def read(path):
     return np.clip(conc, 0.0, 1.0), grid
 
 
+def covered(paths, lat):
+    """Whether each latitude (deg) is in the hemisphere of one of the files."""
+    lat = np.asarray(lat)
+    norths = [read(p)[1]["lat_0"] > 0 for p in paths]
+    return ((lat >= 0) & (True in norths)) | ((lat < 0) & (False in norths))
+
+
 def polar_stereographic(lat, lon, grid):
     """Projected (x, y) in m of latitudes and longitudes (deg) on the grid's polar stereographic
     (Snyder 1987, eqs. 21-30, 21-31, 21-34, 15-9 and 14-15; the south pole by symmetry)."""
@@ -126,5 +133,5 @@ def concentration_grid(paths, lat_max, lon_min, height, width, deg, rows_per_blo
     return out
 
 
-__all__ = ["ATTRIBUTION", "concentration_grid", "download", "files", "polar_stereographic",
-           "projection_error", "read"]
+__all__ = ["ATTRIBUTION", "concentration_grid", "covered", "download", "files",
+           "polar_stereographic", "projection_error", "read"]

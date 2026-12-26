@@ -487,7 +487,8 @@ def test_the_concentration_grid_reads_each_hemisphere_where_it_is(tmp_path):
 
 def test_sea_ice_modis_sees_far_from_the_microwaves_ice_is_cloud(tmp_path):
     # a grey cloud over the sea at 80 N that MODIS takes for ice: without ice in the microwaves'
-    # analysis within 100 km it stays cloud, with it it is ice; and it is ice without analysis
+    # analysis within 100 km it stays cloud, with it it is ice; and it is ice without analysis,
+    # or with the other hemisphere's only
     from PIL import Image
 
     from orbital_worlds.data.gibs import SEA_ICE_LEVEL
@@ -505,8 +506,9 @@ def test_sea_ice_modis_sees_far_from_the_microwaves_ice_is_cloud(tmp_path):
     n = 161
     _osisaf_file(tmp_path / "none.nc", "nh", np.zeros((n, n)))
     _osisaf_file(tmp_path / "all.nc", "nh", np.full((n, n), 0.9))
+    _osisaf_file(tmp_path / "south.nc", "sh", np.zeros((n, n)))
     inside = (slice(140, 340), slice(80, 260))
-    for conc, cloud in (("none.nc", True), ("all.nc", False), (None, False)):
+    for conc, cloud in (("none.nc", True), ("all.nc", False), ("south.nc", False), (None, False)):
         out = tmp_path / f"out-{conc}"
         build_patch(day, box, out, bm, sea_ice_tiles=folder,
                     sea_ice_conc=[tmp_path / conc] if conc else None, **kw)  # fmt: skip
