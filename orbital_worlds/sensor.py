@@ -177,6 +177,7 @@ class SensorProfile:
         for name in ("bits", "blur_samples", "blur_reach_px", "bloom_steps"):
             if getattr(self, name) != int(getattr(self, name)):
                 raise ValueError(f"{name}: whole, not {getattr(self, name)!r}")
+            object.__setattr__(self, name, int(getattr(self, name)))  # a JSON's 8.0 is 8
         if not 0 <= self.halo_share <= 1:
             raise ValueError(f"halo_share: from 0 to 1, not {self.halo_share!r}")
         if self.e_per_dn is not None and not self.e_per_dn > 0:
@@ -778,9 +779,10 @@ class Sensor:
 
         `radiance`: (B, 3, H, W) linear, in the units of `k_rgb` (`batch_of` for the renderer's
         images), or (B, 1, H, W): a scene as grey as a panel in the Sun, its luminance. A NaN is
-        taken as black and an infinity as `BRIGHTEST`; a NaN in the rest as if it were
-        not given. The directions are in the camera's optical axes, x right, y down, z ahead: a
-        world vector v is `camera.rotation.T @ v`.
+        taken as black and an infinity as `BRIGHTEST`; a NaN in the rest as if it were not
+        given, but for an `exposure_s` on the CPU, which raises `ValueError`. The directions are in
+        the camera's optical axes, x right, y down, z ahead: a world vector v is
+        `camera.rotation.T @ v`.
 
         `omega_cam`: (B, 3) rad/s, the camera's angular velocity. `flow_px_s`: (B, 2, H, W), the
         motion in the image that is not the camera's turn (`rigid_flow`). Either costs nothing

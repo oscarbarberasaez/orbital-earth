@@ -758,6 +758,9 @@ def test_wrong_profiles_and_images_are_refused():
         with pytest.raises(ValueError, match=name):
             navcam(**{name: value})
     navcam(psf_sigma_px=0, read_e=0, dark_e_s=0, prnu=0, dsnu=0, bloom_steps=0, halo_share=1)
+    whole = navcam(bits=12.0, blur_samples=8.0, blur_reach_px=32.0, bloom_steps=8.0)
+    for name in ("bits", "blur_samples", "blur_reach_px", "bloom_steps"):  # as from a JSON
+        assert type(getattr(whole, name)) is int, name
     for name, value in {"bits": 12.5, "blur_samples": 8.5, "exposure_s": math.inf,
                         "read_e": 5000.0}.items():  # fmt: skip
         with pytest.raises(ValueError, match=name):

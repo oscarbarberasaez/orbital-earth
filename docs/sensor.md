@@ -163,6 +163,8 @@ PyTorch alone gives the same images several times slower. `--stages` tells what 
   and the camera's translation enters only through the flow. Smears of more pixels than
   `blur_samples` show steps, and what a thing smears further than `blur_reach_px` out of its edge may
   be cut.
+- Without a `target_mask`, a glint of a few pixels hundreds of times brighter than a sunlit white
+  panel can hold the automatic exposure at its minimum, the target too dark to be metered.
 - A NaN in the radiance is taken as black, not marked; an infinity as brighter than the Sun's disc.
 - Light saturated in the input (a disc of the Sun drawn with less than its radiance) stays so: the
   veil of a Sun inside the image is `pst`'s at its smallest angle, not a drawn flare.

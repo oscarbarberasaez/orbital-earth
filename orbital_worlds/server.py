@@ -421,6 +421,7 @@ class Session:
         self.device = torch.device(getattr(renderer, "device", "cpu"))
         self.whites = {}
         self.sensors = OrderedDict()  # sequence -> [what it was made of, its Sensor]
+        self.sensors_full = False  # MAX_SENSORS passed, and said
         self.earths, self.keep_earths = OrderedDict(), keep_earths  # id -> (key, tensor)
         self.files = Files()
         self.env_files = Files(workers=1, backlog=4)  # never blocked behind PNG backlog
@@ -1008,9 +1009,11 @@ class Session:
         self.sensors[name] = kept
         self.sensors.move_to_end(name)
         while len(self.sensors) > MAX_SENSORS:
-            old, _ = self.sensors.popitem(last=False)
-            print(f"over {MAX_SENSORS} cameras with a sensor: that of {old!r} starts again when "
-                  "it is next asked for", file=sys.stderr, flush=True)  # fmt: skip
+            self.sensors.popitem(last=False)
+            if not self.sensors_full:  # once: many cameras in turn would say it at every image
+                self.sensors_full = True
+                print(f"over {MAX_SENSORS} sequences with a sensor: the one unused for longest "
+                      "starts again if it is asked for", file=sys.stderr, flush=True)  # fmt: skip
         sensor, given = kept[1], {}
         if spec.get("omega_cam") is not None:
             given["omega_cam"] = torch.tensor([spec["omega_cam"]], dtype=torch.float32)
